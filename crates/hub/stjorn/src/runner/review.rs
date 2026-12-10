@@ -2493,14 +2493,14 @@ mod tests {
                     })
                 }
             }
+            // the owners of its turns run on this test's runtime, in a strict tree that outlives `git` (its drop asks them)
+            let owners = saman::tree::Tree::strict("test-git", saman::tree::Mode::Together);
             let git = crate::runner::git::HubGit::new(
                 d.path().join("runs"),
                 crate::runner::TreeMode::Snapshot,
                 Box::new(NoPolicy),
                 None,
             );
-            // the owners of its turns run on this test's runtime
-            let owners = saman::tree::Tree::new("test-git", saman::tree::Mode::Together);
             git.start(&owners);
             for i in 0..8 {
                 let job = format!("J{i}");

@@ -424,12 +424,12 @@ mod openssh_impl {
             }
         }
 
-        /// A transport for the fleet's rows, which use it with no registry: its links' owners start in a tree the
-        /// transport keeps, which ends them when the transport drops with the row.
+        /// A transport for the fleet's rows, which use it with no registry: its links' owners start in a strict tree the
+        /// transport keeps; the transport's drop asks them to end (a tree dropped with owners that were asked is no leak).
         #[cfg(feature = "test-support")]
         pub fn for_fleet_row(runtime_dir: impl Into<PathBuf>) -> OpensshTransport {
             let t = OpensshTransport::new(runtime_dir);
-            let tree = saman::tree::Tree::new("fleet-row-links", saman::tree::Mode::Together);
+            let tree = saman::tree::Tree::strict("fleet-row-links", saman::tree::Mode::Together);
             Transport::start(&t, &tree);
             t
         }

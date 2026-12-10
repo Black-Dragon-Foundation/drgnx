@@ -697,6 +697,13 @@ impl Default for Lane {
     }
 }
 
+impl Drop for Lane {
+    /// Only asks: the owner of the moves ends by itself, and nothing waits for it here.
+    fn drop(&mut self) {
+        self.queue.stop();
+    }
+}
+
 impl Lane {
     /// The owner of the moves started in TREE, on the runtime the caller runs in, before the first move.
     pub fn start(&self, tree: &saman::tree::Tree) {

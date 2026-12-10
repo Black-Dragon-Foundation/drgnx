@@ -7,9 +7,11 @@
 //!
 //! - **Start.** An owner is made with [`Ordered::new`], where its part is made (no runtime needed), and started once by
 //!   [`Ordered::start`], which puts its task in the stop tree: the part's own start does it, never a first job. A
-//!   job queued before the start gets a [`villa::Kind::Unavailable`] error ("not started"), never a wait. A part that
-//!   is itself an owner in the stop tree starts its owner with [`Ordered::start_scoped`] and ends it with
-//!   [`Ordered::end`] in its own end.
+//!   job queued before the start gets a [`villa::Kind::Unavailable`] error ("not started"), never a wait. A part's drop
+//!   may ask its owner to end ([`Ordered::stop`]), never wait: a strict tree dropped with an owner that was asked is
+//!   no leak ([`Spec::asked`]).
+//! - **The barrier.** [`pending`] counts the jobs queued or running in every owner, so a test's barrier (`eykt`) waits
+//!   for them without each owner registering itself.
 //! - **Order.** [`Ordered::run`] queues the job after every job queued before it and returns its output.
 //! - **A caller that is dropped.** A job that was queued runs to its end: no half-done state. Work that must stop early
 //!   takes a [`crate::Cancel`] that the job checks at its awaits.
@@ -20,6 +22,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{mpsc, oneshot};
@@ -41,6 +44,31 @@ struct Shared {
 /// A handle to one ordered owner. A clone is another handle to the same owner.
 #[derive(Clone)]
 pub struct Ordered(Arc<Shared>);
+
+/// The jobs queued or running in every owner of the process.
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+
+/// How many jobs are queued or running in every [`Ordered`] of the process: a job counts from its `run` to its end (or
+/// to its drop, unrun). A test's barrier waits for it to reach none, so no owner hides work from it.
+pub fn pending() -> usize {
+    PENDING.load(Ordering::SeqCst)
+}
+
+/// One job counted in [`pending`], until it is dropped.
+struct Flight;
+
+impl Flight {
+    fn begin() -> Flight {
+        PENDING.fetch_add(1, Ordering::SeqCst);
+        Flight
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        PENDING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 fn ended() -> villa::Error {
     villa::Error::cancelled("The owner of this work has ended.")
@@ -75,26 +103,9 @@ impl Ordered {
         self.start_with(tree, |name, fut| handle.spawn(name, fut))
     }
 
-    /// The task started on the runtime the caller runs in, with no tree: for a part that is an owner in the stop tree
-    /// itself and ends this one with its own end ([`Ordered::end`]). The task also ends when the last handle is dropped
-    /// (the part's drop), never earlier. Once: a second start changes nothing and says so (false).
-    pub fn start_scoped(&self) -> bool {
-        self.begin(spawn)
-    }
-
-    /// The scoped owner ended: the job that runs finishes, the ones queued end, and the task is awaited. Nothing to wait
-    /// for when the owner never started or ended before.
-    pub async fn end(&self) -> End {
-        self.0.stop.cancel();
-        let task = lock(&self.0.task).take();
-        match task {
-            Some(task) => End::of_task(task.await),
-            None => End::Stopped,
-        }
-    }
-
-    fn begin(
+    fn start_with(
         &self,
+        tree: &Tree,
         spawn_task: impl FnOnce(&'static str, Pin<Box<dyn Future<Output = ()> + Send>>) -> Task<()>,
     ) -> bool {
         let (queue, rx) = mpsc::unbounded_channel();
@@ -103,19 +114,10 @@ impl Ordered {
         }
         let task = spawn_task(self.0.name, Box::pin(consume(rx, self.0.stop.clone())));
         *lock(&self.0.task) = Some(task);
-        true
-    }
-
-    fn start_with(
-        &self,
-        tree: &Tree,
-        spawn_task: impl FnOnce(&'static str, Pin<Box<dyn Future<Output = ()> + Send>>) -> Task<()>,
-    ) -> bool {
-        if !self.begin(spawn_task) {
-            return false;
-        }
         let shared = self.0.clone();
-        tree.add(Spec::new(self.0.name, Kind::Task), move || {
+        let asked = self.0.clone();
+        let spec = Spec::new(self.0.name, Kind::Task).asked(move || asked.stop.is_cancelled());
+        tree.add(spec, move || {
             shared.stop.cancel();
             let task = lock(&shared.task).take();
             Box::pin(async move {
@@ -141,9 +143,11 @@ impl Ordered {
             ));
         };
         let (reply, got) = oneshot::channel();
+        let flight = Flight::begin();
         let queued: Job = Box::pin(async move {
             let out = job.await;
             delivered(reply.send(out), "an ordered job's caller");
+            drop(flight);
         });
         if queue.send(queued).is_err() {
             return Err(ended());

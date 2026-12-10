@@ -162,6 +162,16 @@ pub struct HubGit {
     making: saman::ordered::Ordered,
     /// Where each new tree branched from (`work::bases`): the folder of the base snapshots and who is told.
     bases: Option<(PathBuf, BaseSink)>,
+    /// The stop tree the owners started in: kept, so it outlives them whoever drops first. The drop asks the owners.
+    owners: std::sync::OnceLock<saman::tree::Tree>,
+}
+
+impl Drop for HubGit {
+    /// Only asks: the owners end by themselves, and nothing waits for them here.
+    fn drop(&mut self) {
+        self.stores.stop();
+        self.making.stop();
+    }
 }
 
 /// Told, once per tree the hub makes, where it branched from.
@@ -222,11 +232,15 @@ impl HubGit {
             stores: saman::ordered::Ordered::new("runner-git-stores"),
             making: saman::ordered::Ordered::new("runner-git-making"),
             bases: None,
+            owners: std::sync::OnceLock::new(),
         }
     }
 
     /// The owners of the store and tree turns started in TREE, on the runtime the caller runs in, before the first one.
     pub fn start(&self, tree: &saman::tree::Tree) {
+        if self.owners.set(tree.clone()).is_err() {
+            return;
+        }
         self.stores.start(tree);
         self.making.start(tree);
     }

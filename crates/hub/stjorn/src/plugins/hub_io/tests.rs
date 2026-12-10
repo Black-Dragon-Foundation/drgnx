@@ -43,7 +43,7 @@ async fn rig(tier: &[&str]) -> Rig {
     .unwrap();
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
-    let owners = saman::tree::Tree::new("hub-io-test", saman::tree::Mode::Together);
+    let owners = saman::tree::Tree::strict("hub-io-test", saman::tree::Mode::Together);
     settings.start_turns(&owners);
     settings.refresh().await;
     settings

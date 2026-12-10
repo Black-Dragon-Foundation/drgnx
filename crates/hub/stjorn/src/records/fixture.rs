@@ -36,8 +36,9 @@ pub struct Fix {
     /// The settings the records read `records.adopt` from, over `<dir>/config`.
     pub settings: Arc<hattr::Settings>,
     pub _store: urdr::Store,
-    /// The tree of the owners of the records' and settings' turns ([`Fix::start`]): the fixture's own, not strict (a test
-    /// drops the fixture with its runtime, which ends them).
+    /// The tree of the owners of the records' and settings' turns ([`Fix::start`]): the fixture's own and strict; the drop
+    /// of the mirrors and of the settings asks their owners to end, so the fixture is dropped with none left live. It is
+    /// the last field: it drops after them.
     pub owners: saman::tree::Tree,
 }
 
@@ -124,7 +125,7 @@ pub fn fix(b: &saman::Blocking) -> Fix {
         settings,
         _store,
         _dir: dir,
-        owners: saman::tree::Tree::new("records-fixture", saman::tree::Mode::Together),
+        owners: saman::tree::Tree::strict("records-fixture", saman::tree::Mode::Together),
     }
 }
 

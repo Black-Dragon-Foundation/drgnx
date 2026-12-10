@@ -207,6 +207,19 @@ pub struct Gate {
     /// One registration change at a time: a row and memory change together, as one turn of this owner. It starts with the
     /// hub ([`Gate::start`]); before that, a change is refused.
     turns: saman::ordered::Ordered,
+    /// The stop tree the listener's task and the turns started in: kept, so the tree outlives them whoever drops first.
+    owners: OnceLock<saman::tree::Tree>,
+    /// Set by the drop: the listener was asked to end (the tree's drop then ends it; a strict tree sees no leak).
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Gate {
+    /// Only asks: the owners end by themselves, and nothing waits for them here.
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.turns.stop();
+    }
 }
 
 impl Gate {
@@ -233,12 +246,23 @@ impl Gate {
             errors: AtomicU64::new(0),
             fallbacks: AtomicU64::new(0),
             turns: saman::ordered::Ordered::new("gateway-registrations"),
+            owners: OnceLock::new(),
+            dropped: Arc::default(),
         }
     }
 
     /// The owner of the registration changes started in TREE, on the runtime the caller runs in, before the first one.
     pub fn start(&self, tree: &saman::tree::Tree) {
         self.turns.start(tree);
+        self.keep(tree);
+    }
+
+    /// TREE kept (the first one): it outlives the owners that started in it.
+    fn keep(&self, tree: &saman::tree::Tree) {
+        // a second tree is not kept: the owners in it are the caller's
+        if self.owners.set(tree.clone()).is_err() {
+            tracing::debug!("the gateway keeps its first stop tree");
+        }
     }
 
     /// Registrations and the provider table are kept in DB (`runtime.db`; once, at start).
@@ -343,8 +367,11 @@ impl Gate {
             module_path!(),
             bifrost::listen::serve_tcp(gw, listener, port),
         );
+        self.keep(tree);
+        let dropped = self.dropped.clone();
         tree.add(
-            saman::tree::Spec::new("gateway-tcp", saman::tree::Kind::Task),
+            saman::tree::Spec::new("gateway-tcp", saman::tree::Kind::Task)
+                .asked(move || dropped.load(std::sync::atomic::Ordering::SeqCst)),
             move || Box::pin(async move { saman::tree::End::of_task(serving.stop().await) }),
         );
         tracing::info!(port, "the gateway on 127.0.0.1:{port}");
@@ -1798,12 +1825,7 @@ mod tests {
         })
         .await
         .unwrap();
-            g.listen(
-                None,
-                &saman::tree::Tree::new("test", saman::tree::Mode::InOrder),
-            )
-            .await
-            .unwrap();
+            g.listen(None, &h.front.tree).await.unwrap();
             let now = g.status().port.unwrap();
             assert_ne!(now, u64::from(old));
             assert_eq!(kv_get(&db, KV_PORT).await, Some(now.to_string()));

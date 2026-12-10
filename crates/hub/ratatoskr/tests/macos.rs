@@ -475,7 +475,7 @@ mod macos {
                     store: dir.path().join("runtime.db"),
                 });
                 let store = Arc::new(MemStore::default());
-                let owners = saman::tree::Tree::new("mac-test", saman::tree::Mode::InOrder);
+                let owners = saman::tree::Tree::strict("mac-test", saman::tree::Mode::InOrder);
                 let reg = Arc::new(Registry::new(Cfg {
                     transport: Arc::new(MacHost {
                         bin,
@@ -549,7 +549,7 @@ mod macos {
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
             });
-            let owners = saman::tree::Tree::new("mac-test", saman::tree::Mode::InOrder);
+            let owners = saman::tree::Tree::strict("mac-test", saman::tree::Mode::InOrder);
             let reg = Arc::new(Registry::new(Cfg {
                 transport: Arc::new(MacHost {
                     bin,
@@ -605,7 +605,7 @@ mod macos {
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
                     });
-                    let owners = saman::tree::Tree::new("mac-test", saman::tree::Mode::InOrder);
+                    let owners = saman::tree::Tree::strict("mac-test", saman::tree::Mode::InOrder);
                     let reg = Arc::new(Registry::new(Cfg {
                         transport: Arc::new(MacHost { bin, home }),
                         store: Arc::new(MemStore::default()),
@@ -660,7 +660,7 @@ mod macos {
                     store: dir.path().join("runtime.db"),
                 });
                 let store = Arc::new(MemStore::default());
-                let owners = saman::tree::Tree::new("mac-test", saman::tree::Mode::InOrder);
+                let owners = saman::tree::Tree::strict("mac-test", saman::tree::Mode::InOrder);
                 let reg = Arc::new(Registry::new(Cfg {
                     transport: Arc::new(MacHost {
                         bin,

@@ -265,6 +265,13 @@ impl Default for Settings {
     }
 }
 
+impl Drop for Settings {
+    /// Only asks: the owner of the turns ends by itself, and nothing waits for it here.
+    fn drop(&mut self) {
+        self.stop_turns();
+    }
+}
+
 impl Settings {
     /// The shipped defaults only, until [`Settings::open`] and [`Settings::refresh`].
     pub fn new() -> Settings {
@@ -315,6 +322,12 @@ impl Settings {
         }
         *turns = saman::ordered::Ordered::new("settings-turns");
         turns.start(tree)
+    }
+
+    /// The owner of the turns asked to end: the job that runs finishes, the ones queued end. Only asks, never waits (the
+    /// drop of the settings does it too).
+    pub fn stop_turns(&self) {
+        saman::lock(&self.turns).stop();
     }
 
     /// The owner of the turns now.

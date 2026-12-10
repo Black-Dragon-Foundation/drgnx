@@ -560,7 +560,16 @@ impl Registry {
         self.turns.start(tree);
         self.cfg.transport.start(tree);
     }
+}
 
+impl Drop for Registry {
+    /// Only asks: the owner of the changes ends by itself, and nothing waits for it here.
+    fn drop(&mut self) {
+        self.turns.stop();
+    }
+}
+
+impl Registry {
     /// F as one change of the registry: after every change queued before it, and before the next. F gets the registry
     /// to work on. A change that was queued runs to its end when its caller is dropped; the owner's stop ends the ones
     /// still queued ([`RegError`] of the owner).
@@ -2322,7 +2331,6 @@ mod tests {
 
     /// A registry over [`Budgeted`] with runner `r1` recorded (not linked yet), its queue fed by its links' events.
     struct Rig {
-        _owners: saman::tree::Tree,
         reg: Arc<Registry>,
         q: crate::runners::queue::TestQueue,
         rec: Record,
@@ -2334,6 +2342,8 @@ mod tests {
         inputs: Arc<Mutex<Vec<(String, usize)>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
+        /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
+        _owners: saman::tree::Tree,
     }
 
     async fn rig() -> Rig {
@@ -2412,7 +2422,7 @@ mod tests {
             images: Arc::new(Vec::<String>::new),
             toolchains: Arc::new(Vec::<String>::new),
         }));
-        let owners = saman::tree::Tree::new("registry-test", saman::tree::Mode::InOrder);
+        let owners = saman::tree::Tree::strict("registry-test", saman::tree::Mode::InOrder);
         reg.start(&owners);
         Rig {
             _owners: owners,

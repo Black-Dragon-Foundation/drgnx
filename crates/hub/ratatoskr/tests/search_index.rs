@@ -326,7 +326,7 @@ fn rss_exit_is_not_a_crash_loop() {
 fn owners() -> saman::tree::Tree {
     static OWNERS: std::sync::OnceLock<saman::tree::Tree> = std::sync::OnceLock::new();
     OWNERS
-        .get_or_init(|| saman::tree::Tree::new("search-index-test", saman::tree::Mode::Together))
+        .get_or_init(|| saman::tree::Tree::strict("search-index-test", saman::tree::Mode::Together))
         .clone()
 }
 

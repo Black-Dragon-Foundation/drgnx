@@ -150,7 +150,7 @@ impl Hub {
             local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("runtime.db"),
         });
-        let owners = saman::tree::Tree::new("mac-runner-test", saman::tree::Mode::InOrder);
+        let owners = saman::tree::Tree::strict("mac-runner-test", saman::tree::Mode::InOrder);
         let reg = Arc::new(Registry::new(Cfg {
             transport: Arc::new(OpensshTransport::new(&run)),
             store: Arc::new(MemStore::default()),

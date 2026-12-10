@@ -158,34 +158,55 @@ fn an_owner_whose_runtime_ended_stays_ended() {
 }
 
 #[test]
-fn a_scoped_owner_runs_jobs_after_its_start_and_ends_with_its_part() {
-    let (before, running, after, ended, again) = run(async {
-        let owner = Ordered::new("scoped");
-        let before = owner.run(async { 1 }).await;
-        assert!(owner.start_scoped());
-        assert!(!owner.start_scoped(), "started once");
-        let running = owner.run(async { 2 }).await.unwrap();
-        let alive = owner.running();
-        let end = owner.end().await;
-        let after = owner.run(async { 3 }).await;
-        // a part that is dropped ends its owner with it: the task is gone when the last handle is
-        let other = Ordered::new("scoped-dropped");
-        assert!(other.start_scoped());
-        assert!(other.running());
-        drop(other);
-        (
-            before,
-            running,
-            after,
-            (alive, end.is_clean()),
-            owner.running(),
-        )
+fn a_strict_tree_dropped_with_an_owner_that_was_asked_is_no_leak() {
+    // the part's drop only asks: no panic; an owner that was never asked is still a leak
+    let asked = run(async {
+        let tree = Tree::strict("ordered-strict", Mode::InOrder);
+        let owner = Ordered::in_tree(&tree, "asked");
+        assert_eq!(owner.run(async { 1 }).await.unwrap(), 1);
+        owner.stop();
+        drop(tree);
+        owner.running()
     });
-    assert_eq!(before.unwrap_err().kind(), villa::Kind::Unavailable);
-    assert_eq!(running, 2);
-    assert_eq!(after.unwrap_err().kind(), villa::Kind::Cancelled);
-    assert_eq!(ended, (true, true));
-    assert!(!again, "an owner that ended does not run");
+    assert!(!asked);
+    let leaked = std::panic::catch_unwind(|| {
+        run(async {
+            let tree = Tree::strict("ordered-strict", Mode::InOrder);
+            let _owner = Ordered::in_tree(&tree, "never-asked");
+            drop(tree);
+        })
+    });
+    assert!(
+        leaked.is_err(),
+        "a strict tree dropped with a live owner panics"
+    );
+}
+
+#[test]
+fn the_jobs_of_every_owner_are_counted_while_they_are_queued_or_run() {
+    let during = run(async {
+        let (_tree, owner) = started("counted");
+        let (release, released) = oneshot::channel::<()>();
+        let (running, running_rx) = oneshot::channel::<()>();
+        let job = tokio::spawn({
+            let owner = owner.clone();
+            async move {
+                owner
+                    .run(async move {
+                        saman::delivered(running.send(()), "the test's start");
+                        released.await.unwrap();
+                    })
+                    .await
+            }
+        });
+        running_rx.await.unwrap();
+        let during = saman::ordered::pending();
+        release.send(()).unwrap();
+        job.await.unwrap().unwrap();
+        during
+    });
+    // other tests of this process may count too: the job is in it while it runs
+    assert!(during >= 1, "{during}");
 }
 
 #[test]

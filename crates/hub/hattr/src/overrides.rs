@@ -731,7 +731,7 @@ mod tests {
             kept,
             _store,
             _decisions,
-            owners: saman::tree::Tree::new("hattr-test", saman::tree::Mode::Together),
+            owners: saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together),
         }
     }
 
@@ -885,7 +885,7 @@ mod tests {
     fn the_sets_survive_a_rebuild_of_runtime_db() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let owners = saman::tree::Tree::new("hattr-test", saman::tree::Mode::Together);
+            let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
             let start = |dir: &std::path::Path| {
                 let dir = dir.to_path_buf();
                 let owners = owners.clone();

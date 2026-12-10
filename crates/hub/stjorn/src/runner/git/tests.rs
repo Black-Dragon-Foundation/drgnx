@@ -133,14 +133,13 @@ impl GatePolicy for Policy {
     }
 }
 
-/// The git, with its owners started on the runtime the test runs in (the tree that holds them lives as long as the test
-/// process: a test's runtime ends them).
+/// The git, with its owners started on the runtime the test runs in, in a strict tree that the git keeps and that drops
+/// with it (the git's drop asks the owners to end).
 fn started(h: HubGit) -> HubGit {
-    let tree: &'static saman::tree::Tree = Box::leak(Box::new(saman::tree::Tree::new(
+    h.start(&saman::tree::Tree::strict(
         "test-git",
         saman::tree::Mode::Together,
-    )));
-    h.start(tree);
+    ));
     h
 }
 
@@ -356,7 +355,7 @@ fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
         let (h, _) = shared_unstarted(&e, TreeMode::Snapshot, Policy::default(), None);
         let rt = saman::Executor::new(1).unwrap();
         // the owners run on the runtime this row makes
-        let owners = saman::tree::Tree::new("test-git", saman::tree::Mode::Together);
+        let owners = saman::tree::Tree::strict("test-git", saman::tree::Mode::Together);
         rt.block_on(async { h.start(&owners) });
         let a = rt
             .block_on(h.task_worktree(&e.repo, "r1", "a", &base_in(b, &e)))

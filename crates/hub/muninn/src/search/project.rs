@@ -443,6 +443,8 @@ struct Inner {
     state_bus: std::sync::OnceLock<(straumr::Volatile, Mutex<Option<RootState>>)>,
     /// Runs tier 1's passes, a worktree's seed or check and the drop of a tree, one at a time.
     tier1: saman::ordered::Ordered,
+    /// The project's own stop tree: tier 1's owner starts in it when the project opens, [`Project::close`] ends it.
+    owners: saman::tree::Tree,
     /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
     /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
     events: Mutex<Option<Vec<WatchEvent>>>,
@@ -491,6 +493,16 @@ struct Inner {
     history_held: Mutex<HashSet<String>>,
     #[cfg(feature = "test-hooks")]
     permits: Option<Arc<tokio::sync::Semaphore>>,
+    /// Test-hooks: the limits the stores judge their disk by ([`ProjectSpec::test_pressure`]).
+    #[cfg(feature = "test-hooks")]
+    test_pressure: Option<urdr::pressure::Limits>,
+}
+
+impl Drop for Inner {
+    /// Only asks: tier 1's owner ends by itself, and nothing waits for it here ([`Project::close`] waits).
+    fn drop(&mut self) {
+        self.tier1.stop();
+    }
 }
 
 /// What [`Project::feed`] reads of the edit history's `file-version` event (`ratatoskr::history::FileVersion`, which
@@ -580,9 +592,11 @@ impl Project {
             tier2: Tier2::Waiting(Wait::User),
             embedded: 0,
         });
-        // tier 1's owner starts with the project and is the project's own: its close ends it (and its drop)
+        // tier 1's owner starts with the project, in the project's own strict stop tree, which its close ends; a drop
+        // before the close only asks the owner to end
+        let owners = saman::tree::Tree::strict("search-project", saman::tree::Mode::InOrder);
         let tier1 = saman::ordered::Ordered::new("search-tier1");
-        tier1.start_scoped();
+        tier1.start(&owners);
         let p = Project {
             inner: Arc::new(Inner {
                 root,
@@ -614,6 +628,7 @@ impl Project {
                 status,
                 state_bus: std::sync::OnceLock::new(),
                 tier1,
+                owners,
                 events: Mutex::new(None),
                 arrived: watch::channel(0).0,
                 watcher: Mutex::new(None),
@@ -638,6 +653,8 @@ impl Project {
                 history_held: Mutex::new(HashSet::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
+                #[cfg(feature = "test-hooks")]
+                test_pressure: spec.test_pressure,
             }),
             tier2: Mutex::new(None),
         };
@@ -663,7 +680,7 @@ impl Project {
         .await;
         if let Err(e) = caught_up {
             // the project is not returned: its owner ends here, and the store is closed by the caller's drop
-            p.inner.tier1.end().await;
+            p.inner.owners.stop(&saman::Cancel::new()).await;
             return Err(e);
         }
         Ok(p)
@@ -1202,9 +1219,9 @@ impl Project {
             "project",
         );
         // tier 1's owner: the job it runs finishes (it needs the store, still open), the ones queued end
-        let end = self.inner.tier1.end().await;
-        if !end.is_clean() {
-            tracing::warn!("search: tier 1's owner did not end cleanly: {end}");
+        let ends = self.inner.owners.stop(&saman::Cancel::new()).await;
+        if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
+            tracing::warn!("search: {name} did not end cleanly: {end}");
         }
         if !self.inner.store.is_closed() {
             self.inner.caches.note_ended();
@@ -2343,6 +2360,15 @@ impl Inner {
         };
         take(format!("code/{}.db", self.id), self.store.pressure_watch());
         for c in self.caches.opened().await {
+            // a test that took the disk's speed out of the code store's judgement takes it out of the vectors' too
+            #[cfg(feature = "test-hooks")]
+            if let Some(limits) = self.test_pressure
+                && let Err(e) = c
+                    .observe_pressure(urdr::pressure::Event::JudgeBy(limits))
+                    .await
+            {
+                tracing::warn!("search: a vector cache would not judge by the test's limits: {e}");
+            }
             let file = c
                 .path()
                 .file_name()

@@ -58,9 +58,11 @@ fn hub(b: &saman::Blocking) -> Hub {
     s.keep_overrides(kept.clone());
     let first = s.clone();
     saman::apart(b, "settings-refresh", async move {
-        let owners = saman::tree::Tree::new("hattr-test", saman::tree::Mode::Together);
+        let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
         first.start_turns(&owners);
-        first.refresh().await
+        let told = first.refresh().await;
+        owners.stop(&saman::Cancel::new()).await;
+        told
     })
     .unwrap();
     Hub {
@@ -378,9 +380,11 @@ fn ask(
 /// it), and ends with it.
 fn on<T>(s: &std::sync::Arc<Settings>, f: impl std::future::Future<Output = T>) -> T {
     saman::block_on_current(async {
-        let owners = saman::tree::Tree::new("hattr-test", saman::tree::Mode::Together);
+        let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
         s.start_turns(&owners);
-        f.await
+        let out = f.await;
+        owners.stop(&saman::Cancel::new()).await;
+        out
     })
 }
 

@@ -1321,7 +1321,9 @@ mod virt {
                 let (outside, waited, held) = {
                     let mut st = self.state();
                     // what is in flight outside first: what it sends wakes a task, which the look below then sees
-                    let outside = st.outside.iter().any(|(_, pending)| pending() > 0);
+                    // (the jobs of every ordered owner are in flight outside the tasks too: no owner hides its work)
+                    let outside = saman::ordered::pending() > 0
+                        || st.outside.iter().any(|(_, pending)| pending() > 0);
                     st.live.retain(|t| !t.flags().ended);
                     let mine = |t: &&Arc<Task>| !ok.iter().any(|o| o == t.origin.as_str());
                     // a task spawned that no worker has run yet looks parked (it holds no flag) while its worker is

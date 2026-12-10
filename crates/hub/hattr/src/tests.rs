@@ -751,9 +751,11 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
 /// earlier one with it), and ends with it.
 fn refreshed(s: &std::sync::Arc<Settings>) -> Vec<serde_json::Value> {
     saman::block_on_current(async {
-        let owners = saman::tree::Tree::new("hattr-test", saman::tree::Mode::Together);
+        let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
         s.start_turns(&owners);
-        s.refresh().await
+        let told = s.refresh().await;
+        owners.stop(&saman::Cancel::new()).await;
+        told
     })
 }
 

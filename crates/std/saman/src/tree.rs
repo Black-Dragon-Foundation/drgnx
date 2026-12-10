@@ -127,6 +127,7 @@ pub struct Spec {
     bound: Bound,
     state: Option<StateNote>,
     forced: Option<Forced>,
+    asked: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// What the forced end of a process runs for an owner, with no runtime: asks it to end (once) and says whether it has.
@@ -139,7 +140,15 @@ impl Spec {
             bound: kind.bound(),
             state: None,
             forced: None,
+            asked: None,
         }
+    }
+
+    /// Whether the owner was asked to end already (F): a tree dropped with such an owner is no leak, because its end is
+    /// under way and nothing waits for it. The part's drop may ask, never wait.
+    pub fn asked(mut self, f: impl Fn() -> bool + Send + Sync + 'static) -> Spec {
+        self.asked = Some(Box::new(f));
+        self
     }
 
     /// What the forced end runs for this owner (a thread of a store: its stopper) when the stop does not come in time:
@@ -442,7 +451,14 @@ impl Drop for Inner {
         if !matches!(core.phase, Phase::Running) || core.items.is_empty() {
             return;
         }
-        let names: Vec<&str> = core.items.iter().map(Item::name).collect();
+        let live = |item: &&Item| match item {
+            Item::Owner(spec, _) => !spec.asked.as_ref().is_some_and(|asked| asked()),
+            _ => true,
+        };
+        if !core.items.iter().any(|item| live(&item)) {
+            return;
+        }
+        let names: Vec<&str> = core.items.iter().filter(live).map(Item::name).collect();
         if self.strict && !std::thread::panicking() {
             panic!(
                 "the stop tree `{}` was dropped with live owners: {}",

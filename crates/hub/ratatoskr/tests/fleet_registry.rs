@@ -94,7 +94,7 @@ fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
     let run = dir.path().join("run");
     std::fs::create_dir_all(&run).unwrap();
     let store = Arc::new(MemStore::default());
-    let owners = saman::tree::Tree::new("fleet-test", saman::tree::Mode::InOrder);
+    let owners = saman::tree::Tree::strict("fleet-test", saman::tree::Mode::InOrder);
     let reg = Arc::new(Registry::new(Cfg {
         transport: Arc::new(OpensshTransport::new(&run)),
         store: store.clone(),

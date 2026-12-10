@@ -817,6 +817,9 @@ pub struct Runner {
     opening: Mutex<()>,
     live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
+    /// The runner's own strict stop tree: the freezes' turns start in it when the runner opens, [`Runner::stop_tasks`] ends
+    /// it. The runner's drop only asks the owner to end (a tree dropped with an owner that was asked is no leak).
+    owners: saman::tree::Tree,
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
     starting: Mutex<Vec<PathBuf>>,
     unsettled: Arc<Unsettled>,
@@ -843,8 +846,18 @@ impl Runner {
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
             unsettled: Arc::default(),
+            owners: saman::tree::Tree::strict("exec-owners", saman::tree::Mode::InOrder),
             #[cfg(feature = "test-hooks")]
             gate_waited: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+impl Drop for Runner {
+    /// Only asks: the freezes' owner ends by itself, and nothing waits for it here.
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.get() {
+            inner.freezing.stop();
         }
     }
 }
@@ -1121,8 +1134,7 @@ impl Runner {
                 tasks: crate::clock::Shots::unowned(),
                 owner: Mutex::new(Some(owner)),
             });
-            // the freezes' turns: the runner's own owner, ended by `stop_tasks` (or the runner's drop)
-            inner.freezing.start_scoped();
+            inner.freezing.start(&self.owners);
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
             let editors = inner.hooks.editors.clone();
@@ -1158,10 +1170,7 @@ impl Runner {
         let Some(inner) = self.inner.get() else {
             return;
         };
-        let freezing = inner.freezing.end().await;
-        if !freezing.is_clean() {
-            tracing::warn!("runners: the freezes' owner did not end cleanly: {freezing}");
-        }
+        self.owners.stop(&saman::Cancel::new()).await;
         let end = inner.tasks.stop().await;
         if !end.is_clean() {
             tracing::warn!("runners: a task did not end cleanly: {end}");
