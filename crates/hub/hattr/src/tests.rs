@@ -25,52 +25,43 @@ fn ids(l: &Loaded) -> Vec<&str> {
 // [D] pure: `jobs.wait-limit` takes seconds, at least one: a zero would end every wait at once
 #[test]
 fn the_wait_limit_refuses_zero() {
-    saman::entry(|b| {
-        let mut v = defaults(b).values.clone();
-        assert!(overrides::from_json(b, "jobs.wait-limit", &json!(0), &mut v).is_err());
-        overrides::from_json(b, "jobs.wait-limit", &json!(600), &mut v).unwrap();
-        assert_eq!(v.jobs_wait_limit, 600);
-        assert_eq!(overrides::to_json("jobs.wait-limit", &v), Some(json!(600)));
-    })
-    .unwrap();
+    let mut v = defaults().values.clone();
+    assert!(overrides::from_json("jobs.wait-limit", &json!(0), &mut v).is_err());
+    overrides::from_json("jobs.wait-limit", &json!(600), &mut v).unwrap();
+    assert_eq!(v.jobs_wait_limit, 600);
+    assert_eq!(overrides::to_json("jobs.wait-limit", &v), Some(json!(600)));
 }
 
 // [D] pure: `jobs.quiet-minutes` takes whole minutes, at least one, and ships as 10
 #[test]
 fn quiet_minutes_is_a_setting() {
-    saman::entry(|b| {
-        let mut v = defaults(b).values.clone();
-        assert_eq!(v.jobs_quiet_minutes, 10);
-        assert!(overrides::from_json(b, "jobs.quiet-minutes", &json!(0), &mut v).is_err());
-        overrides::from_json(b, "jobs.quiet-minutes", &json!(25), &mut v).unwrap();
-        assert_eq!(v.jobs_quiet_minutes, 25);
-        assert_eq!(
-            overrides::to_json("jobs.quiet-minutes", &v),
-            Some(json!(25))
-        );
-    })
-    .unwrap();
+    let mut v = defaults().values.clone();
+    assert_eq!(v.jobs_quiet_minutes, 10);
+    assert!(overrides::from_json("jobs.quiet-minutes", &json!(0), &mut v).is_err());
+    overrides::from_json("jobs.quiet-minutes", &json!(25), &mut v).unwrap();
+    assert_eq!(v.jobs_quiet_minutes, 25);
+    assert_eq!(
+        overrides::to_json("jobs.quiet-minutes", &v),
+        Some(json!(25))
+    );
 }
 
 // [D] pure (D8): `jobs.checks-shown` takes a whole number of checks from 1 to 200, and ships as 20
 #[test]
 fn checks_shown_is_a_setting() {
-    saman::entry(|b| {
-        let mut v = defaults(b).values.clone();
-        assert_eq!(v.jobs_checks_shown, 20);
-        assert!(overrides::from_json(b, "jobs.checks-shown", &json!(0), &mut v).is_err());
-        assert!(overrides::from_json(b, "jobs.checks-shown", &json!(201), &mut v).is_err());
-        overrides::from_json(b, "jobs.checks-shown", &json!(50), &mut v).unwrap();
-        assert_eq!(v.jobs_checks_shown, 50);
-        assert_eq!(overrides::to_json("jobs.checks-shown", &v), Some(json!(50)));
-    })
-    .unwrap();
+    let mut v = defaults().values.clone();
+    assert_eq!(v.jobs_checks_shown, 20);
+    assert!(overrides::from_json("jobs.checks-shown", &json!(0), &mut v).is_err());
+    assert!(overrides::from_json("jobs.checks-shown", &json!(201), &mut v).is_err());
+    overrides::from_json("jobs.checks-shown", &json!(50), &mut v).unwrap();
+    assert_eq!(v.jobs_checks_shown, 50);
+    assert_eq!(overrides::to_json("jobs.checks-shown", &v), Some(json!(50)));
 }
 
 #[test]
 fn defaults_parse() {
     saman::entry(|b| {
-        let d = defaults(b);
+        let d = defaults();
         assert_eq!(d.problems, Vec::<String>::new());
         assert_eq!(d.presets.len(), 17);
         assert_eq!(d.presets[0].id, "openrouter");
@@ -127,7 +118,7 @@ fn defaults_parse() {
         let l = Settings::load(b, none.path(), &Kv::default());
         assert_eq!(l.file, FileState::Absent);
         assert_eq!(l.providers.len(), 16);
-        assert_eq!(l.values.profile_names(b).len(), 7);
+        assert_eq!(l.values.profile_names().len(), 7);
         assert!(l.problems.is_empty());
     })
     .unwrap();
@@ -136,18 +127,15 @@ fn defaults_parse() {
 /// Every runtime setting has a default that decodes, and every key the defaults file names is one.
 #[test]
 fn every_runtime_setting_has_a_decoding_default() {
-    saman::entry(|b| {
-        let d = defaults(b);
-        assert_eq!(d.json.len(), RUNTIME.len());
-        for s in RUNTIME {
-            assert!(!s.doc.is_empty(), "{} has no doc", s.name);
-            let mut v = RuntimeValues::default();
-            let got = d.json.get(s.name).unwrap();
-            overrides::from_json(b, s.name, got, &mut v)
-                .unwrap_or_else(|e| panic!("{}: {}", s.name, e.message));
-        }
-    })
-    .unwrap();
+    let d = defaults();
+    assert_eq!(d.json.len(), RUNTIME.len());
+    for s in RUNTIME {
+        assert!(!s.doc.is_empty(), "{} has no doc", s.name);
+        let mut v = RuntimeValues::default();
+        let got = d.json.get(s.name).unwrap();
+        overrides::from_json(s.name, got, &mut v)
+            .unwrap_or_else(|e| panic!("{}: {}", s.name, e.message));
+    }
 }
 
 #[test]
@@ -200,7 +188,7 @@ fn browser_settings_refuse_bad_values() {
         // the editor's override is refused the same way
         let mut values = RuntimeValues::default();
         assert!(
-            overrides::from_json(b, name, &json, &mut values).is_err(),
+            overrides::from_json(name, &json, &mut values).is_err(),
             "{name} {toml}"
         );
     }
@@ -251,7 +239,7 @@ fn a_negative_price_falls_back_to_the_shipped_table() {
         assert_eq!(l.problems.len(), 1, "{:?}", l.problems);
         assert_eq!(
             l.values.agents_model_prices,
-            defaults(b).values.agents_model_prices
+            defaults().values.agents_model_prices
         );
     })
     .unwrap();
@@ -692,7 +680,7 @@ fn a_bad_profile_has_a_path() {
         )
     );
     assert_eq!(p.ai.as_deref(), Some("claude-openrouter"));
-    assert_eq!(l.values.profile_names(b).len(), 8);
+    assert_eq!(l.values.profile_names().len(), 8);
 }).unwrap();
 }
 
@@ -702,7 +690,7 @@ fn a_repositorys_file_is_refused_a_deny_listed_key_at_set_level() {
         let dir = tempfile::tempdir().unwrap();
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new(b);
+        let s = Settings::new();
         s.open(dir.path().to_path_buf(), db);
         let folder = tempfile::tempdir().unwrap();
         let e = s
@@ -729,7 +717,7 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
         let config = home.path().join("data").join("config");
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new(b);
+        let s = Settings::new();
         s.open(config.clone(), db);
         for (level, file) in [("user", load::FILE), ("machine", load::MACHINE_FILE)] {
             let r = s.set_level(
@@ -741,18 +729,18 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
             );
             assert!(r.is_ok(), "{level}: {r:?}");
             assert_eq!(r.unwrap(), config.join(file));
-            let text = eitri::read_string(b, &config.join(file), 1 << 20).unwrap_or_default();
+            let text = eitri::read_string(&config.join(file), 1 << 20).unwrap_or_default();
             assert!(text.contains("only-user-closes = true"), "{level}: {text}");
         }
         // `graph settings only-user-closes on` writes the user's file the same way
         let fresh = home.path().join("other").join("config");
         let db_dir2 = tempfile::tempdir().unwrap();
         let (_store2, db2) = vitni::runtime_db::open(b, db_dir2.path()).unwrap();
-        let s = Settings::new(b);
+        let s = Settings::new();
         s.open(fresh.clone(), db2);
         let r = s.set_only_user_closes(b, true, None);
         assert!(r.is_ok(), "{r:?}");
-        let text = eitri::read_string(b, &fresh.join(load::FILE), 1 << 20).unwrap_or_default();
+        let text = eitri::read_string(&fresh.join(load::FILE), 1 << 20).unwrap_or_default();
         assert!(text.contains("only-user-closes = true"), "{text}");
     })
     .unwrap();
@@ -768,7 +756,7 @@ fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
         let config = home.path().join("config");
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new(b);
+        let s = Settings::new();
         s.open(config.clone(), db);
         let bus = straumr::Bus::new(straumr::Limits::default());
         s.publish_to(bus.clone());
@@ -781,7 +769,7 @@ fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
             .unwrap();
         assert_eq!(file, config.join(load::FILE));
         saman::block_on_current(s.refresh());
-        let text = eitri::read_string(b, &file, 1 << 20).unwrap_or_default();
+        let text = eitri::read_string(&file, 1 << 20).unwrap_or_default();
         // the file keeps the key as a table (`[ui]`, `zoom = 1.5`)
         assert!(text.contains("zoom = 1.5"), "{text}");
         assert_eq!(version(), before + 1, "one change of `settings`");
@@ -806,7 +794,7 @@ fn an_edit_of_a_settings_file_shows_until_the_next_read() {
         let dir = config(b, "agents.mcp = [\"bogus\"]\n");
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new(b);
+        let s = Settings::new();
         assert!(!s.files_changed(), "nothing is read before open");
         s.open(dir.path().to_path_buf(), db);
         saman::block_on_current(s.refresh());
@@ -825,7 +813,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
         let dir = config(b, "agents.mcp = [\"bogus\"]\n");
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new(b);
+        let s = Settings::new();
         assert!(
             saman::block_on_current(s.refresh()).is_empty(),
             "nothing before open"
@@ -849,7 +837,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
             saman::block_on_current(s.refresh()).is_empty(),
             "the same problem is not told again"
         );
-        assert_eq!(s.current().status(b).presets, 17);
+        assert_eq!(s.current().status().presets, 17);
         let kept = saman::block_on_current(vitni::kv::kv_get(&db, load::KV_LAST_GOOD)).unwrap();
         assert!(kept.contains("m.example"), "{kept}");
     })
@@ -861,7 +849,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
 fn acp_v2_defaults_per_profile() {
     saman::entry(|b| {
     use profiles::AcpV2;
-    let d = defaults(b);
+    let d = defaults();
     for p in &d.profiles {
         let want = if p.name == "claude" || p.name == "codex" {
             AcpV2::Auto
@@ -905,7 +893,7 @@ fn a_failed_write_of_the_overrides_is_an_error_and_changes_nothing() {
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
         let (decisions, kept) = vitni::decisions_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new(b);
+        let s = Settings::new();
         let bus = straumr::Bus::new(straumr::Limits::default());
         saman::block_on_current(async {
             s.open(config.clone(), db);
@@ -941,35 +929,32 @@ fn a_failed_write_of_the_overrides_is_an_error_and_changes_nothing() {
 /// came before an older one would be counted by the bus as a restart.
 #[test]
 fn the_versions_of_the_settings_are_published_in_order() {
-    saman::entry(|b| {
-        const THREADS: u64 = 4;
-        const EACH: u64 = 2000;
-        let s = Settings::new(b);
-        let bus = straumr::Bus::new(straumr::Limits::default());
-        s.publish_to(bus.clone());
-        let id = straumr::StoreId::from(crate::BUS_STORE);
-        let start = bus.head(&id).map_or(0, |c| c.version);
-        std::thread::scope(|scope| {
-            for _ in 0..THREADS {
-                scope.spawn(|| {
-                    for _ in 0..EACH {
-                        s.moved();
-                    }
-                });
-            }
-        });
-        let m = bus.metrics();
-        assert_eq!(
-            m.restarts, 0,
-            "no version was published before an older one"
-        );
-        assert_eq!(m.duplicates, 0);
-        assert_eq!(
-            bus.head(&id).map(|c| c.version),
-            Some(start + THREADS * EACH)
-        );
-    })
-    .unwrap();
+    const THREADS: u64 = 4;
+    const EACH: u64 = 2000;
+    let s = Settings::new();
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    s.publish_to(bus.clone());
+    let id = straumr::StoreId::from(crate::BUS_STORE);
+    let start = bus.head(&id).map_or(0, |c| c.version);
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                for _ in 0..EACH {
+                    s.moved();
+                }
+            });
+        }
+    });
+    let m = bus.metrics();
+    assert_eq!(
+        m.restarts, 0,
+        "no version was published before an older one"
+    );
+    assert_eq!(m.duplicates, 0);
+    assert_eq!(
+        bus.head(&id).map(|c| c.version),
+        Some(start + THREADS * EACH)
+    );
 }
 
 /// `search.rules` reads as a table of the three lists, from the file and from the editor's JSON alike; a key that is
@@ -988,17 +973,10 @@ fn search_rules_read_the_three_lists() {
         assert_eq!(r.no_embed, ["*.json"]);
         assert!(r.include.is_empty());
         let mut values = RuntimeValues::default();
-        overrides::from_json(
-            b,
-            "search.rules",
-            &json!({"include": ["src/**"]}),
-            &mut values,
-        )
-        .unwrap();
+        overrides::from_json("search.rules", &json!({"include": ["src/**"]}), &mut values).unwrap();
         assert_eq!(values.search_rules.include, ["src/**"]);
         assert!(
-            overrides::from_json(b, "search.rules", &json!({"exclude": ["x"]}), &mut values)
-                .is_err()
+            overrides::from_json("search.rules", &json!({"exclude": ["x"]}), &mut values).is_err()
         );
         assert_eq!(
             overrides::to_json("search.rules", &values),

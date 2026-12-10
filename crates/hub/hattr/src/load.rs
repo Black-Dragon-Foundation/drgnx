@@ -130,8 +130,8 @@ pub fn stamp(path: &Path) -> Stamp {
 
 /// PATH's bytes, or none when there is no file, or why it is refused.  The checks are made on the file opened (a
 /// link followed), so what is checked is what is read; a FIFO or device is opened without waiting and refused.
-pub fn read_checked(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
-    let file = match eitri::open_following(b, path) {
+pub fn read_checked(path: &Path) -> villa::Result<Option<Vec<u8>>> {
+    let file = match eitri::open_following(path) {
         Ok(f) => f,
         Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(villa::Error::io(format!("cannot be opened: {e}"))),
@@ -171,9 +171,9 @@ pub fn read_checked(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Ve
 }
 
 /// The key's definition for the stack: a value of any shape, checked by the one decoder (`overrides::from_json`).
-fn decoder(b: &saman::Blocking, name: &'static str) -> skipan::Decoder {
+fn decoder(name: &'static str) -> skipan::Decoder {
     Arc::new(move |v| {
-        overrides::from_json(b, name, v, &mut RuntimeValues::default()).map_err(|r| {
+        overrides::from_json(name, v, &mut RuntimeValues::default()).map_err(|r| {
             if r.path.is_empty() {
                 villa::Error::invalid(r.message)
             } else {
@@ -185,10 +185,10 @@ fn decoder(b: &saman::Blocking, name: &'static str) -> skipan::Decoder {
 
 /// A stack with every runtime setting defined, the last good values of KV seeded at the user level, and the checks
 /// of the files in place.  No file is attached yet.
-pub(crate) fn build_stack(b: &saman::Blocking, kv: &Kv) -> skipan::Settings {
+pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
     let stack = skipan::Settings::new();
     stack.skip_unknown_keys();
-    let d = defaults(b);
+    let d = defaults();
     for s in RUNTIME {
         let default = d.json.get(s.name).cloned().unwrap_or(Value::Null);
         stack
@@ -202,7 +202,7 @@ pub(crate) fn build_stack(b: &saman::Blocking, kv: &Kv) -> skipan::Settings {
                         OnError::Strict => skipan::OnError::Strict,
                         OnError::LastGood => skipan::OnError::LastGood,
                     },
-                    decoder: Some(decoder(b, s.name)),
+                    decoder: Some(decoder(s.name)),
                 },
             )
             .expect("a runtime setting defines");
@@ -240,20 +240,20 @@ pub(crate) fn attach_config(stack: &skipan::Settings, config_dir: &Path) {
 
 /// The settings files in CONFIG_DIR with KV's last good values for the fallbacks (no file: the defaults).
 pub fn load(b: &saman::Blocking, config_dir: &Path, kv: &Kv) -> Loaded {
-    let stack = build_stack(b, kv);
+    let stack = build_stack(kv);
     attach_config(&stack, config_dir);
     let problems = stack
         .reload(b)
         .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
-    assemble(b, &stack, Some(&config_dir.join(FILE)), problems)
+    assemble(&stack, Some(&config_dir.join(FILE)), problems)
 }
 
 /// The user's file at PATH (none: a front with no config folder), as the last read found it.
-pub(crate) fn file_state(b: &saman::Blocking, path: Option<&Path>) -> FileState {
+pub(crate) fn file_state(path: Option<&Path>) -> FileState {
     let Some(path) = path else {
         return FileState::Absent;
     };
-    match read_checked(b, path) {
+    match read_checked(path) {
         Ok(None) => FileState::Absent,
         Err(_) => FileState::Failed,
         Ok(Some(bytes)) => match std::str::from_utf8(&bytes)
@@ -268,14 +268,13 @@ pub(crate) fn file_state(b: &saman::Blocking, path: Option<&Path>) -> FileState 
 
 /// STACK's global values as one read of USER_FILE and its PROBLEMS (skipan's messages).
 pub(crate) fn assemble(
-    b: &saman::Blocking,
     stack: &skipan::Settings,
     user_file: Option<&Path>,
     problems: Vec<String>,
 ) -> Loaded {
     let snap = stack.snapshot();
-    let values = values_in(b, &snap, &Scope::default());
-    let d = defaults(b);
+    let values = values_in(&snap, &Scope::default());
+    let d = defaults();
     let (providers, skipped) = providers::table(&d.presets, &values.ai_providers);
     let mut problems: Vec<Problem> = problems.into_iter().map(|t| problem(&t)).collect();
     problems.extend(skipped_problems(skipped));
@@ -290,7 +289,7 @@ pub(crate) fn assemble(
         }
     }
     Loaded {
-        file: file_state(b, user_file),
+        file: file_state(user_file),
         values,
         providers,
         problems,
@@ -300,15 +299,11 @@ pub(crate) fn assemble(
 
 /// SNAP's runtime values for SCOPE: each setting's value in effect, decoded.  A value that does not decode (only a
 /// seeded one can not) leaves the shipped default.
-pub(crate) fn values_in(
-    b: &saman::Blocking,
-    snap: &SettingsSnapshot,
-    scope: &Scope,
-) -> RuntimeValues {
-    let mut values = defaults(b).values.clone();
+pub(crate) fn values_in(snap: &SettingsSnapshot, scope: &Scope) -> RuntimeValues {
+    let mut values = defaults().values.clone();
     for s in RUNTIME {
         if let Ok(v) = snap.value_in(s.name, scope)
-            && let Err(e) = overrides::from_json(b, s.name, &v, &mut values)
+            && let Err(e) = overrides::from_json(s.name, &v, &mut values)
         {
             tracing::warn!("the value of {} is not used: {}", s.name, e.message);
         }
