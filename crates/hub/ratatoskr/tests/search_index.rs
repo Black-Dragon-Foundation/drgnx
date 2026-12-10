@@ -1266,6 +1266,51 @@ fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
     .unwrap()
 }
 
+/// Pattern D. Tier 1 is behind (git holds its lock, the base moved): the answer says `git-locked`, and when the store
+/// thread says its disk is saturated it says `store-busy` too (an answer is exact or says it lags). A calm store never
+/// says it.
+#[test]
+fn a_saturated_store_with_tier_1_behind_says_store_busy() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let _tx = quiet_watch(b, &p);
+            edit(b, &f.root, "core/f0.el", "new-base-fn");
+            git(b, &f.root, &["add", "-A"]);
+            git(b, &f.root, &["commit", "-q", "-m", "two"]);
+            eitri::fs::write(b, f.root.join(".git/index.lock"), "").unwrap();
+            let v = p.view_for(&f.root, false).await.unwrap();
+            let why = |v: &muninn::search::project::ViewOf| {
+                v.fresh.lags.iter().map(|l| l.why).collect::<Vec<_>>()
+            };
+            assert!(why(&v).contains(&hrafn::LagWhy::GitLocked), "{:?}", v.fresh);
+            assert!(
+                !why(&v).contains(&hrafn::LagWhy::StoreBusy),
+                "a calm store: {:?}",
+                v.fresh
+            );
+            p.store()
+                .observe_pressure(urdr::pressure::Event::Wal(80 << 20))
+                .await
+                .unwrap();
+            let mut watch = p.store().pressure_watch();
+            stund::real::timeout(std::time::Duration::from_secs(60), async {
+                while watch.borrow_and_update().pressure == urdr::pressure::Pressure::Normal {
+                    if watch.changed().await.is_err() {
+                        return;
+                    }
+                }
+            })
+            .await
+            .expect("the store thread took the measurement");
+            let v = p.view_for(&f.root, false).await.unwrap();
+            assert!(why(&v).contains(&hrafn::LagWhy::GitLocked), "{:?}", v.fresh);
+            assert!(why(&v).contains(&hrafn::LagWhy::StoreBusy), "{:?}", v.fresh);
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. A stale tree (edits while the hub was down) has its edits in the first answer, not in the second: the
 /// query waits for the check it starts.
 #[test]

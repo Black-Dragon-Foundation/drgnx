@@ -31,6 +31,8 @@ pub struct Caches {
     /// The fingerprints (hex) whose cache has the repo stores registered as holders.
     registered: tokio::sync::Mutex<std::collections::HashSet<String>>,
     cap: Mutex<Option<u64>>,
+    /// The hub's change bus, once a project gave it: each cache's pressure is a fact there ([`Caches::publish_pressure_to`]).
+    bus: Arc<std::sync::OnceLock<straumr::Bus>>,
     last_sweep: Mutex<Option<stund::Pace>>,
     /// The repo stores open now: the one owner of which handle is on a store's file.
     stores: hrafn::CodeStores,
@@ -70,10 +72,21 @@ impl Caches {
             open: Default::default(),
             registered: Default::default(),
             cap: Mutex::new(None),
+            bus: Arc::default(),
             last_sweep: Mutex::new(None),
             stores: Default::default(),
             ended: Default::default(),
         })
+    }
+
+    /// Every cache's store thread publishes its pressure on BUS from now on, those open and those opened later (the first
+    /// bus given is the one; later calls change nothing).
+    pub fn publish_pressure_to(&self, bus: &straumr::Bus) {
+        if self.bus.set(bus.clone()).is_ok() {
+            for c in saman::lock(&self.open).values() {
+                c.publish_pressure(bus);
+            }
+        }
     }
 
     /// A project of this state was ended.
@@ -109,12 +122,16 @@ impl Caches {
         // the cache file is opened on a blocking thread, under the lock of the open caches
         let (dir, name, record) = (self.dir.clone(), hex.clone(), id.record.to_json());
         let open = Arc::clone(&self.open);
+        let bus = Arc::clone(&self.bus);
         let c = crate::clock::blocking(move |b| {
             let mut open = saman::lock(&open);
             if let Some(c) = open.get(&name) {
                 return Ok(c.clone());
             }
             let c = Arc::new(VectorCache::open_writer(b, &dir, &name, &record)?);
+            if let Some(bus) = bus.get() {
+                c.publish_pressure(bus);
+            }
             open.insert(name, c.clone());
             Ok::<_, StoreError>(c)
         })

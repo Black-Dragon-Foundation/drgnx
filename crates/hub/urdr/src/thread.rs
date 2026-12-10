@@ -92,17 +92,38 @@ fn wal_bytes(path: &std::path::Path) -> u64 {
 
 /// The store thread's one writer of its pressure: EVENT goes to the GAUGE, and the reading is published when the pressure
 /// moved (a reading that only got newer wakes nobody). A change is one log line.
-fn feed(gauge: &mut Gauge, tx: &watch::Sender<Reading>, store: &str, event: Event) {
+fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
     let now = Instant::now();
     let mut moved = false;
-    tx.send_if_modified(|r| {
+    out.watch.send_if_modified(|r| {
         moved = gauge.observe(now, event);
         *r = gauge.reading();
         moved
     });
     if moved {
-        tracing::info!(store, state = %gauge.reading().text(), "the store's pressure changed");
+        let reading = gauge.reading();
+        tracing::info!(store = out.name.as_str(), state = %reading.text(), "the store's pressure changed");
+        // the fact on the change bus, when the hub made this store a publisher: one change for each move of the pressure
+        if let Some(owner) = out.bus.get() {
+            let at = stund::wall()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            owner.transition(straumr::Delta::Pressure {
+                store: out.name.clone(),
+                state: reading.pressure.name().to_owned(),
+                why: reading.pressure.why().map(|w| w.text()),
+                at_ms: at,
+            });
+        }
     }
+}
+
+/// Where the store thread says its pressure: the watch every reader holds, and the change bus once the hub gives one.
+struct Out {
+    watch: watch::Sender<Reading>,
+    /// The store's folder and file (`code/ab12.db`): its name in the fact.
+    name: String,
+    bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
 }
 
 /// The checkpoint of the WAL, between two requests of the thread (the beat says `maintain`): PASSIVE, so a reader that
@@ -169,6 +190,10 @@ pub struct Handle {
     checkpoints: Arc<std::sync::atomic::AtomicU64>,
     /// What the thread says of its disk ([`Handle::pressure`]): the thread is its one writer.
     pressure: watch::Receiver<Reading>,
+    /// The thread's owner of its pressure fact on the bus, once the hub gives a bus ([`Handle::publish_pressure`]).
+    sink: Arc<std::sync::OnceLock<straumr::Volatile>>,
+    /// The store's folder and file (`code/ab12.db`): the name of its fact.
+    name: Arc<str>,
 }
 
 impl Store {
@@ -198,10 +223,24 @@ impl Store {
         let checkpoints = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let counted = checkpoints.clone();
         let path = spec.path.clone();
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        // the store's folder and file (`code/ab12.db`): its name in the pressure's fact
+        let name = {
+            let part = |p: Option<&std::ffi::OsStr>| {
+                p.map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            match path.parent().and_then(std::path::Path::file_name) {
+                Some(dir) => format!("{}/{}", part(Some(dir)), part(path.file_name())),
+                None => part(path.file_name()),
+            }
+        };
         let (pressure_tx, pressure) = watch::channel(Reading::UNSEEN);
+        let sink = Arc::new(std::sync::OnceLock::new());
+        let out = Out {
+            watch: pressure_tx,
+            name: name.clone(),
+            bus: sink.clone(),
+        };
         let asker = tx.clone();
         let thread = ThreadEnd::start(
             "urdr",
@@ -237,12 +276,7 @@ impl Store {
                             due = false;
                             counted.fetch_add(1, Ordering::Relaxed);
                             checkpoint(&conn, &mine);
-                            feed(
-                                &mut gauge,
-                                &pressure_tx,
-                                &name,
-                                Event::Wal(wal_bytes(&path)),
-                            );
+                            feed(&mut gauge, &out, Event::Wal(wal_bytes(&path)));
                             continue;
                         }
                         None => {
@@ -250,13 +284,9 @@ impl Store {
                             let req = waiting.background.pop_front();
                             if let Some(req) = &req {
                                 // what a background request waited, and how many wait with it: the pressure's evidence
-                                feed(
-                                    &mut gauge,
-                                    &pressure_tx,
-                                    &name,
-                                    Event::QueueAge(req.queued.since(Instant::now())),
-                                );
-                                feed(&mut gauge, &pressure_tx, &name, Event::Depth(depth));
+                                let age = req.queued.since(Instant::now());
+                                feed(&mut gauge, &out, Event::QueueAge(age));
+                                feed(&mut gauge, &out, Event::Depth(depth));
                             }
                             req
                         }
@@ -283,11 +313,11 @@ impl Store {
                     mine.idle();
                     *saman::lock(&seen) = None;
                     if let Some(event) = measured {
-                        feed(&mut gauge, &pressure_tx, &name, event);
+                        feed(&mut gauge, &out, event);
                     }
                     if write {
                         let wal = wal_bytes(&path);
-                        feed(&mut gauge, &pressure_tx, &name, Event::Wal(wal));
+                        feed(&mut gauge, &out, Event::Wal(wal));
                         if wal > WAL_SOFT {
                             due = true;
                         }
@@ -307,6 +337,8 @@ impl Store {
             room: Arc::new(tokio::sync::Semaphore::new(BACKGROUND)),
             checkpoints,
             pressure,
+            sink,
+            name: name.into(),
         };
         Ok((Store { tx, thread, beat }, handle))
     }
@@ -359,6 +391,21 @@ impl Handle {
     /// the pressure moves, never for a reading that only got newer.
     pub fn pressure_watch(&self) -> watch::Receiver<Reading> {
         self.pressure.clone()
+    }
+
+    /// The store's pressure is the fact `store-pressure/<folder>/<file>` on BUS from now on: the store thread publishes one
+    /// change for each move of its pressure (never a repeat), as the owner of that fact (made for this run of the hub).
+    /// A store whose pressure never leaves `normal` publishes nothing: the fact is absent. Once only; a second call
+    /// changes nothing.
+    pub fn publish_pressure(&self, bus: &straumr::Bus) {
+        // two handles of one store race here: the first sets the owner, the other's is dropped before it publishes
+        if self.sink.get().is_none() {
+            let fact = format!("store-pressure/{}", self.name);
+            let owner = straumr::Volatile::new(bus, &fact, crate::migrate::new_instance());
+            if self.sink.set(owner).is_err() {
+                tracing::debug!(fact, "the store's pressure fact has an owner already");
+            }
+        }
     }
 
     /// The thread takes EVENT as a measurement of its own (a test's way to put a store under pressure without a slow disk).
@@ -1059,6 +1106,58 @@ mod pressure_tests {
             });
             let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
             assert_eq!(h.pressure(), Reading::UNSEEN, "a restart measures again");
+            store.shutdown();
+        })
+        .unwrap();
+    }
+
+    /// A store the hub made a publisher gives each move of its pressure as one change on the bus, with the reason and
+    /// the time; a commit that leaves the pressure where it is publishes nothing; before the first move there is no fact.
+    #[test]
+    fn a_store_publishes_each_move_of_its_pressure_once_on_the_bus() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                commit_slow: Duration::ZERO,
+                commit_stall: Duration::from_secs(3600),
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            let folder = dir
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let id = straumr::StoreId::from(format!("store-pressure/{folder}/p.db").as_str());
+            saman::block_on_current(async {
+                h.publish_pressure(&bus);
+                h.publish_pressure(&bus);
+                assert!(bus.last(&id).is_none(), "nothing moved yet");
+                for _ in 0..4 {
+                    h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                        .await
+                        .unwrap();
+                }
+                // the thread has fed the earlier writes before it takes this request
+                h.read(|_| Ok(())).await.unwrap();
+                let last = bus.last(&id).expect("the pressure moved once");
+                assert_eq!(last.version, 1, "four slow commits are one move");
+                let straumr::Delta::Pressure {
+                    store: file,
+                    state,
+                    why,
+                    at_ms,
+                } = last.delta
+                else {
+                    panic!("{:?}", last.delta);
+                };
+                assert_eq!(file, format!("{folder}/p.db"));
+                assert_eq!(state, "elevated");
+                assert!(why.is_some_and(|w| w.contains("commits take")));
+                assert!(at_ms > 0);
+            });
             store.shutdown();
         })
         .unwrap();

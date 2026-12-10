@@ -254,6 +254,11 @@ pub struct HubStatus {
     /// Hrafn's file watches: what is watched and which projects run unwatched (none from a Lisp hub).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<WatchStatus>,
+    /// The pressure of the stores whose thread has said it moved: the newest `store-pressure/*` fact of each, read from
+    /// the change bus (each store thread is the one publisher of its own). A store whose pressure never left `normal`
+    /// is not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pressure: Vec<StorePressure>,
 }
 
 /// One store thread's pressure (`urdr::pressure`): the state its thread judged from its own commits, and when.
@@ -268,9 +273,37 @@ pub struct StorePressure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// Seconds since the thread last measured (none: it has not yet). A reading past a minute is no evidence of the disk
-    /// now: producers no longer wait on it.
+    /// now: producers no longer wait on it. `search/status` gives it, from the thread's own reading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_ago_s: Option<u64>,
+    /// Seconds since the state was entered, as the fact on the bus says it (`hub/status`, `doctor`): the bus carries
+    /// the moves of the state, so this is the age of the move, not of the last measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_s: Option<u64>,
+}
+
+/// The hub's pressure facts: the newest `store-pressure/*` change of each store, from the bus.
+pub const PRESSURE_FACTS: &str = "store-pressure/";
+
+impl StorePressure {
+    /// The entry the fact CHANGE says, at the time of day NOW_MS (milliseconds since the epoch); none for another change.
+    pub fn from_change(change: &straumr::Change, now_ms: u64) -> Option<StorePressure> {
+        match &change.delta {
+            straumr::Delta::Pressure {
+                store,
+                state,
+                why,
+                at_ms,
+            } => Some(StorePressure {
+                store: store.clone(),
+                state: state.clone(),
+                why: why.clone(),
+                seen_ago_s: None,
+                since_s: Some(now_ms.saturating_sub(*at_ms) / 1000),
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// `status.watch`: the inotify budget and each open project's watches.
@@ -510,4 +543,41 @@ pub(crate) fn methods() -> Vec<Method> {
             check: check_env,
         ),
     ]
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    //! test-pattern: pure (no store, no clock, no process): the hub status entry a pressure fact on the bus makes.
+    use super::*;
+
+    /// A pressure fact makes one entry, with the age of the move at the time asked; a change of another kind makes none.
+    #[test]
+    fn a_pressure_fact_is_one_entry_with_the_age_of_its_move() {
+        let fact = straumr::Change::new(
+            straumr::StoreId::from("store-pressure/code/ab.db"),
+            "i1".into(),
+            3,
+            None,
+            straumr::Delta::Pressure {
+                store: "code/ab.db".into(),
+                state: "saturated".into(),
+                why: Some("the WAL holds 80 MiB".into()),
+                at_ms: 10_000,
+            },
+        );
+        let got = StorePressure::from_change(&fact, 52_500).unwrap();
+        assert_eq!(got.store, "code/ab.db");
+        assert_eq!(got.state, "saturated");
+        assert_eq!(got.why.as_deref(), Some("the WAL holds 80 MiB"));
+        assert_eq!((got.since_s, got.seen_ago_s), (Some(42), None));
+        let other = straumr::Change::new(
+            straumr::StoreId::from("docs"),
+            "i1".into(),
+            1,
+            None,
+            straumr::Delta::Snapshot,
+        );
+        assert!(StorePressure::from_change(&other, 0).is_none());
+        assert!(fact.store.as_str().starts_with(PRESSURE_FACTS));
+    }
 }

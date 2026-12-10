@@ -3,6 +3,8 @@
 //! `doctor --json` is
 //! `{binary: {path, commit, test_hooks}, running: {commit, pid}?, gateway: {port, registrations, providers, keys_held,
 //! warnings, keys_refused?}?, store: {schema, writer, failed, instance?, reset?}?, watch: {max_user_watches?, projects: [{root, watched, error?}]}?,
+//! pressure: [{store, state, why?, since_s?}]? (the store threads' pressure facts from the change bus: `normal`, `elevated`
+//! or `saturated`, the reason, and the seconds since the state was entered; a store that never left `normal` is not listed),
 //! socket_dir: {path, mode, ok}, sqlite,
 //! engine ({installed, asset, missing_libs, devices, backend, gpu, why_not} of the first installed build, `asset` null with none; and
 //! assets: [{asset, backend, installed, bytes, ...its check}], vendors, plan, more_gpus, on_battery, limits, settings_errors}),
@@ -55,6 +57,8 @@ pub struct Running {
     pub store: Option<Value>,
     /// Its `watch`: Hrafn's file watches.
     pub watch: Option<Value>,
+    /// Its `pressure`: the store threads' pressure facts from the change bus, with the reason and the age of the move.
+    pub pressure: Option<Value>,
 }
 
 /// The socket directory's state.
@@ -257,6 +261,9 @@ pub fn report(
         }
         if let Some(w) = r.watch {
             v["watch"] = w;
+        }
+        if let Some(p) = r.pressure {
+            v["pressure"] = p;
         }
         if let Some(s) = r.store {
             v["store"] = json!({
@@ -836,6 +843,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             gateway: s.get("gateway").cloned(),
             store: s.get("store").cloned(),
             watch: s.get("watch").cloned(),
+            pressure: s.get("pressure").cloned(),
         })
         .or_else(|| {
             client::ping(&socket, left().max(DOCTOR_PING)).map(|pid| Running {
@@ -844,6 +852,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
                 gateway: None,
                 store: None,
                 watch: None,
+                pressure: None,
             })
         });
     let sandbox = check.wait();
@@ -1189,10 +1198,14 @@ mod tests {
                 store: Some(json!({"schema": 6, "writer": "not-ready", "writes": 0,
                     "failed": "work.db: cannot make the schema: x", "instance": "i1", "rebuilt": "{\"from\":19}"})),
                 watch: Some(watch_json()),
+                pressure: Some(json!([{"store": "code/ab.db", "state": "elevated",
+                    "why": "commits take 400 ms", "since_s": 40}])),
             }),
             &working(),
         );
         assert_eq!(up["watch"], watch_json());
+        assert_eq!(up["pressure"][0]["state"], "elevated");
+        assert_eq!(up["pressure"][0]["since_s"], 40);
         for (k, want) in [
             ("schema", json!(6)),
             ("writer", json!("not-ready")),
@@ -1628,6 +1641,7 @@ mod tests {
                 ),
                 store: None,
                 watch: None,
+                pressure: None,
             }),
             &working(),
         );
@@ -1649,6 +1663,7 @@ mod tests {
                 gateway: Some(json!({"port": 4100, "registrations": 0, "providers": 0})),
                 store: None,
                 watch: None,
+                pressure: None,
             }),
             &working(),
         );
