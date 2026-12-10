@@ -434,6 +434,19 @@ fn a_call_in_a_closure_of_a_callee_that_gives_no_token_takes_the_outer_token() {
     assert!(report.errors.is_empty(), "{report:?}");
 }
 
+/// The reverse of `blocking`: a helper gave its token up, so each call that still passes it drops the argument, and a
+/// function whose token no step uses any more drops the parameter, up the call graph to a fixed point. A token that a
+/// step still uses (`keeps`), and one kept on purpose (`_b`), stay.
+#[test]
+fn a_token_that_no_blocking_step_uses_is_taken_away_up_the_call_graph() {
+    let dir = copy_case("unblock/unwind");
+    let report = run(&[&super::rules::unblock()], dir.path(), &[]).unwrap();
+    let lib = lib_of(dir.path());
+    assert_eq!(squash(&lib), squash(&expected("unblock/unwind")), "{lib}");
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
 #[test]
 fn a_trait_method_takes_the_token_in_its_declaration_and_every_impl_at_once() {
     let dir = copy_case("blocking/trait_unit");

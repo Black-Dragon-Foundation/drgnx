@@ -46,6 +46,9 @@ use super::super::{Diag, Edit, Outcome, Rule, Tree};
 
 mod class;
 mod form;
+mod unblock;
+
+pub use unblock::Unblock;
 
 /// Where the token type lives for the code that the rule writes.
 const TOKEN_TYPE: &str = "saman::Blocking";
