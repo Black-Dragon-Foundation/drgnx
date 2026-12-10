@@ -65,8 +65,14 @@ fn stage(
     root: &Path,
     copy: &str,
     item: &str,
-    (project, variant, kind, key): (&str, Variant, &str, &ArtifactKey),
+    of: &export::Of<'_>,
 ) -> villa::Result<Staged> {
+    let export::Of {
+        project,
+        variant,
+        kind,
+        key,
+    } = *of;
     let dir = Store::at(root)
         .path(project, variant, kind, key)
         .ok_or_else(|| villa::Error::not_found(format!("the artifact {item} is gone")))?;
@@ -84,24 +90,12 @@ fn stage(
         export::stage(
             b,
             &mut reg,
-            project,
-            variant,
-            kind,
-            key,
+            &of,
             &|at| crate::artifact::image::save(b, &rec.id, at),
             now,
         )
     } else {
-        export::stage(
-            b,
-            &mut reg,
-            project,
-            variant,
-            kind,
-            key,
-            &|at| export::tar_into(b, &dir, at),
-            now,
-        )
+        export::stage(b, &mut reg, &of, &|at| export::tar_into(b, &dir, at), now)
     };
     match made {
         Ok(s) => {
@@ -309,7 +303,13 @@ impl<W: Write + 'static> Serve<W> {
             "export-stage",
             Some(copy_key(&copy)),
             move |b| {
-                let staged = stage(b, &root, &c, &item, (&project, variant, &kind, &key))?;
+                let of = export::Of {
+                    project: &project,
+                    variant,
+                    kind: &kind,
+                    key: &key,
+                };
+                let staged = stage(b, &root, &c, &item, &of)?;
                 let digest = Register::open(b, &root)
                     .ok()
                     .and_then(|reg| reg.digest_of(&item))

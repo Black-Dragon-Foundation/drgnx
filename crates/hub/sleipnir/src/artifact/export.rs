@@ -106,21 +106,38 @@ pub fn stage_image(
     save: &dyn Fn(&Path) -> villa::Result<()>,
     now: u64,
 ) -> villa::Result<Staged> {
-    stage(b, reg, project, variant, "image", key, save, now)
+    let of = Of {
+        project,
+        variant,
+        kind: "image",
+        key,
+    };
+    stage(b, reg, &of, save, now)
 }
 
-/// Makes the staging file of artifact KEY of PROJECT, VARIANT and KIND: WRITE writes the stream (a folder's tar, an
-/// image's archive) at the path it is given, which no file holds then; the file is added to REG as its own item at NOW.
+/// The artifact a staging file is made of: its project, variant, kind and key.
+pub struct Of<'a> {
+    pub project: &'a str,
+    pub variant: Variant,
+    pub kind: &'a str,
+    pub key: &'a ArtifactKey,
+}
+
+/// Makes the staging file of artifact OF: SAVE writes the stream (a folder's tar, an image's archive) at the path it
+/// is given, which no file holds then; the file is added to REG as its own item at NOW.
 pub fn stage(
     b: &saman::Blocking,
     reg: &mut Register,
-    project: &str,
-    variant: Variant,
-    kind: &str,
-    key: &ArtifactKey,
+    of: &Of<'_>,
     save: &dyn Fn(&Path) -> villa::Result<()>,
     now: u64,
 ) -> villa::Result<Staged> {
+    let Of {
+        project,
+        variant,
+        kind,
+        key,
+    } = *of;
     let io = |p: &Path, e: std::io::Error| {
         villa::Error::io(format!("{}: {e}", p.display())).with_source(e)
     };
