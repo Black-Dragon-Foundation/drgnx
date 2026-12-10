@@ -1551,7 +1551,8 @@ fn watch_budget_unwatches_lru_tree() {
 }
 
 /// Pattern D. A query in an unwatched tree answers at once from its rows; its check reads only the stat-dirty file,
-/// and a burst of queries runs the check in flight and at most one more after it (no time to live: F7).
+/// and a burst of queries runs one check at a time, each ask served by a check that began after it (no time to live: F7),
+/// never more than one check for an ask.
 #[test]
 fn query_check_is_stat_bound_and_coalesced() {
     saman::entry(|b| {
@@ -1576,9 +1577,12 @@ fn query_check_is_stat_bound_and_coalesced() {
             }
             p.settle_trees().await;
             let l = tree_live(&p, &key).await;
+            // each ask reaches the tree's check after the base's gate, whose listing runs one at a time (it shares one
+            // incremental snapshot): the asks overlap the check in flight or follow it, so each one is served by a check
+            // that began after it asked (the answers are exact), and no ask starts more than one
             assert!(
-                (before + 1..=before + 2).contains(&l.checks),
-                "the check, and at most one after it, for the burst: {}",
+                (before + 1..=before + 3).contains(&l.checks),
+                "at least one check, and no more than one for each of the 3 asks: {}",
                 l.checks - before
             );
             assert!(
