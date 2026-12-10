@@ -770,7 +770,7 @@ fn a_join_in_a_drop_is_refused() {
             "[concurrency/join-in-drop]",
         );
         let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
-        assert_eq!(at, ["5", "11"], "{out}");
+        assert_eq!(at, ["5", "12"], "{out}");
         assert!(
             !out.lines()
                 .any(|l| l.starts_with("crates/villa/") && l.contains("join-in-drop")),

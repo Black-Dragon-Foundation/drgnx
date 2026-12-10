@@ -782,6 +782,11 @@ mod tests {
             s.seal();
             s.flush();
             let (jobs, version, rev, epoch) = (s.jobs(), s.version(), s.rev("xa"), s.epoch());
+            // a drop does not wait for the writer: the file is free again after the close
+            assert!(matches!(
+                s.close(super::super::store::CLOSE_BOUND),
+                WriterState::Ended { .. }
+            ));
             drop(s);
             let mut again = Store::open_writer(b, &file).unwrap();
             assert_eq!(again.jobs(), jobs, "the jobs");
