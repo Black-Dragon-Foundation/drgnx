@@ -68,7 +68,8 @@ snapshot, whatever you edit meanwhile.
 
 `ratatoskr jobs` (and `--once`) show each waiting job's place under it (`3rd of 7, oldest first; the head needs 8000
 MiB`), and under a machine its notes: the btrfs allocation with an alarm line when under 4 GiB is unallocated (a heavy
-job then waits; `runner disk` shows the balance command).
+job then waits; `runner disk` shows the balance command). A job that waits for disk space says "the disk is below its
+floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
 
 When no machine can take a job because of a missing device, `jobs why` names each machine and what it lacks:
 `desktop: no /dev/kvm; local: no /dev/kvm, gpu`.

@@ -12,9 +12,9 @@ use runstav::methods::jobs_q::{
 };
 use runstav::methods::runners::{
     AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
-    DiskParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk, PinParams, ProbeParams,
-    Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner, Runners, SetParams,
-    TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
+    DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk,
+    PinParams, ProbeParams, Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner,
+    Runners, SetParams, TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
@@ -657,6 +657,20 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
         })
         .collect();
     Ok(Disks { machines })
+}
+
+/// `runners/disk/why`: why one item is in its state.
+pub async fn disk_why(f: &Front, _: &Caller, p: DiskWhyParams) -> Result<DiskWhy, Error> {
+    let q = crate::exec::queue(f)?;
+    let lines = q
+        .disk_why(
+            p.name.as_str(),
+            p.id.as_str(),
+            crate::clock::wall_secs() as u64,
+        )
+        .await
+        .map_err(disk_error)?;
+    Ok(DiskWhy { lines })
 }
 
 /// `runners/reclaim`: a runner's items past their age, not pinned or in use, ordered removed (or listed, dry).

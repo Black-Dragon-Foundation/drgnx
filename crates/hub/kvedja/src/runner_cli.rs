@@ -287,7 +287,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "telemetry" => &["since", "level", "ids", "step", "json"],
         "reclaim" => &["dry-run"],
         "cloud" => &["hub", "regions", "sizes", "project", "member", "yes"],
-        "check" | "bench" | "upgrade" | "trust" | "unbench" | "pin" => &[],
+        "check" | "bench" | "upgrade" | "trust" | "unbench" | "pin" | "disk-why" => &[],
         other => {
             return Err(villa::Error::invalid(format!(
                 "unknown runner subcommand {other:?}"
@@ -609,6 +609,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             Ok(RunnerCommand::Call {
                 method: "runners/reclaim",
                 params: json!({"name": words[0], "dry_run": dry_run}),
+            })
+        }
+        "disk-why" => {
+            want(2, "disk-why NAME ID")?;
+            Ok(RunnerCommand::Call {
+                method: "runners/disk/why",
+                params: json!({"name": words[0], "id": words[1]}),
             })
         }
         "pin" => {

@@ -489,6 +489,7 @@ params! {
     AgentsUnfollow(editor::UnfollowParams),
     // a runner's disk (runners W1, §4.8)
     RunnersDisk(runners::DiskParams),
+    RunnersDiskWhy(runners::DiskWhyParams),
     RunnersReclaim(runners::ReclaimParams),
     RunnersTelemetrySubscribe(runners::TelemetrySubscribe),
     RunnersTelemetryRange(runners::TelemetryRange),

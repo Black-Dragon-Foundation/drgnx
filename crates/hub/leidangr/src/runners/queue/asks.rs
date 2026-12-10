@@ -248,6 +248,13 @@ impl Queue {
             .await?
     }
 
+    /// The lines that say why item ID of MACHINE is in its state, at NOW.
+    pub async fn disk_why(&self, machine: &str, id: &str, now: u64) -> villa::Result<Vec<String>> {
+        let (machine, id) = (machine.to_string(), id.to_string());
+        self.ask_owner(move |_, _q, st| st.disk.why(&machine, &id, now))
+            .await?
+    }
+
     /// The user's `runner reclaim`: MACHINE's runner plans it (DRY_RUN: only the plan, nothing removed) and answers.
     /// What goes, in order.
     pub async fn disk_reclaim(
