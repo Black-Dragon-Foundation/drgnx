@@ -2,14 +2,17 @@
 # The runner bundle (sleipnir, drgnx-key, drgnx-px): static musl binaries, into target/bundle/<arch>/
 # (docs/develop/sleipnir.md). Run from the repository root:  bash xtask/runner-bundle.sh [--arch x86_64|aarch64]
 # [--install [DIR]]  (DIR: the whole build for `ratatoskr update --from DIR`; target/install without one)
+# [--check]  (clippy -D warnings on the same packages and targets, no build: the check script's `ship` stage)
 # Needs the Rust target <arch>-unknown-linux-musl (rustup target add …); another architecture links with rust-lld.
 set -euo pipefail
 manifest=Cargo.toml
 target=target
 arch=$(uname -m)
 install=
+check=
 while (($#)); do
   case $1 in
+    --check) check=1 ;;
     --arch) arch=${2:?--arch needs x86_64 or aarch64}; shift ;;
     --install)
       install=$target/install
@@ -38,6 +41,18 @@ if [ -z "${!cc_var:-}" ] && ! command -v "$arch-linux-musl-gcc" >/dev/null && co
   printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > "$zcc-ar.new"
   chmod 755 "$zcc.new" "$zcc-ar.new" && mv -f "$zcc.new" "$zcc" && mv -f "$zcc-ar.new" "$zcc-ar"
   export "$cc_var=$zcc" "AR_$tv=$zcc-ar"
+fi
+if [ -n "$check" ]; then
+  # --check: the same packages, targets and flags as the build below, type-checked and linted instead of built (the
+  # check script's `ship` stage). The shipped packages build alone, so they get their own feature set; a path that only
+  # compiles in it is seen here and nowhere in the workspace build.
+  CARGO_TARGET_DIR=$target/bundle-build cargo clippy --locked --keep-going --target "$triple" --manifest-path "$manifest" \
+    -p sleipnir -p ferja --bins -- -D warnings
+  if [ "$arch" = "$(uname -m)" ]; then
+    cargo clippy --locked --keep-going --manifest-path "$manifest" -p ratatoskr --bin ratatoskr -- -D warnings
+  fi
+  echo "runner-bundle: $arch checked"
+  exit 0
 fi
 CARGO_TARGET_DIR=$target/bundle-build cargo build --release --locked --target "$triple" --manifest-path "$manifest" \
   -p sleipnir -p ferja --bins
