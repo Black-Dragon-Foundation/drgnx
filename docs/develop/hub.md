@@ -384,7 +384,7 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   the next start's reap leaves its row. The job store then adopts it by pid and start time (`exec` `reattach` registers
   the group again as the job store's, so the writer makes its row again, and removes it when the job ends); the job rows
   no live job-store group matches are ended (their group killed) and deleted, so no job process is left that nobody will
-  reap (`proc_record::end_unadopted_jobs`, run when the runner opens). The
+  reap (`proc_record::end_unadopted_jobs`, run when the runner opens, which is at the hub's start: `exec::ensure_open`). The
   terminal worker (`spawn_std`) is not recorded: it outlives the hub by design. **The window left open:** a hub killed
   between a child's spawn and its row's commit leaves that one child unrecorded.
 - **The orphan reaper:** at start Ratatoskr reaps the process rows (pid, start time, pgid, boot id) a crashed run
