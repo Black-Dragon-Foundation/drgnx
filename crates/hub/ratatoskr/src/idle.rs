@@ -55,21 +55,21 @@ pub struct ExeWatch {
 
 impl ExeWatch {
     /// Watch PATH, recording its stamp now.
-    pub fn new(path: &Path) -> std::io::Result<ExeWatch> {
+    pub fn new(b: &saman::Blocking, path: &Path) -> std::io::Result<ExeWatch> {
         Ok(ExeWatch {
             path: path.to_path_buf(),
-            start: Stamp::of(path)?,
+            start: Stamp::of(b, path)?,
         })
     }
 
     /// The stamp of the path now (none while it is missing).
-    pub fn stamp(&self) -> Option<Stamp> {
-        Stamp::of(&self.path).ok()
+    pub fn stamp(&self, b: &saman::Blocking) -> Option<Stamp> {
+        Stamp::of(b, &self.path).ok()
     }
 
     /// Does the file at the path differ from the one at start?  A missing file has not changed.
-    pub fn changed(&self) -> bool {
-        self.stamp().is_some_and(|s| s != self.start)
+    pub fn changed(&self, b: &saman::Blocking) -> bool {
+        self.stamp(b).is_some_and(|s| s != self.start)
     }
 
     /// The stamp at start.
@@ -94,7 +94,7 @@ pub enum Build {
 #[allow(async_fn_in_trait)]
 pub trait Source {
     /// The stamp of the path now.
-    fn stamp(&self) -> Option<Stamp>;
+    fn stamp(&self, b: &saman::Blocking) -> Option<Stamp>;
     /// What the build at the path is.
     async fn build(&self) -> Build;
     /// The turns running; none when that cannot be told.
@@ -244,8 +244,8 @@ struct Real {
 }
 
 impl Source for Real {
-    fn stamp(&self) -> Option<Stamp> {
-        self.watch.stamp()
+    fn stamp(&self, b: &saman::Blocking) -> Option<Stamp> {
+        self.watch.stamp(b)
     }
 
     async fn build(&self) -> Build {
@@ -345,7 +345,7 @@ mod tests {
     }
 
     impl Source for Fake {
-        fn stamp(&self) -> Option<Stamp> {
+        fn stamp(&self, _b: &saman::Blocking) -> Option<Stamp> {
             self.stamp.get()
         }
         async fn build(&self) -> Build {
@@ -454,7 +454,7 @@ mod tests {
     fn the_same_build_again_becomes_the_baseline() {
         struct Same(Cell<u32>);
         impl Source for Same {
-            fn stamp(&self) -> Option<Stamp> {
+            fn stamp(&self, _b: &saman::Blocking) -> Option<Stamp> {
                 Some(stamp(2))
             }
             async fn build(&self) -> Build {

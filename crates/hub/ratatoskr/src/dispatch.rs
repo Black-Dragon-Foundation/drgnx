@@ -408,6 +408,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refusal_log_has_no_params() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             const CANARY: &str = "sk-canary-1f2e3d";
             let dir = tempfile::tempdir().unwrap();
@@ -448,7 +449,7 @@ pub(crate) mod tests {
                 !logged.contains("canary"),
                 "the log has the params: {logged}"
             );
-            let status = serde_json::to_string(&f.status()).unwrap();
+            let status = serde_json::to_string(&f.status(b)).unwrap();
             assert!(status.contains("\"count\":2"), "{status}");
             assert!(
                 !status.contains("canary"),
@@ -456,6 +457,7 @@ pub(crate) mod tests {
             );
             f.end_now().await;
         })
+    }).unwrap();
     }
 
     /// Review m2 (design §6.2, fail closed): a hub that could not be hardened (on macOS, started under a debugger)

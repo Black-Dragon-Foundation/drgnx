@@ -468,7 +468,7 @@ impl Front {
         }
     }
 
-    pub fn status(&self) -> HubStatus {
+    pub fn status(&self, b: &saman::Blocking) -> HubStatus {
         let schema = self.schema.load(Ordering::Relaxed);
         HubStatus {
             pid: u64::from(self.pid),
@@ -479,7 +479,7 @@ impl Front {
             records: Some(u64::from(registry::RECORDS)),
             drgnx_version: Some(COMMIT.into()),
             schema: Some(u64::from(schema)),
-            store: Some(self.store_status(schema)),
+            store: Some(self.store_status(b, schema)),
             mcp: Some(self.mcp.status()),
             runtime: Some(Runtime {
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -1666,7 +1666,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let f = front(b, dir.path());
             opened(&f);
-            let v = serde_json::to_value(f.status()).unwrap();
+            let v = serde_json::to_value(f.status(b)).unwrap();
             assert_eq!(v["pid"], std::process::id());
             assert_eq!(
                 v["socket"],
@@ -1721,7 +1721,7 @@ mod tests {
             opened(&f);
             for schema in [6, 99] {
                 f.set_schema(schema);
-                let v = serde_json::to_value(f.status()).unwrap();
+                let v = serde_json::to_value(f.status(b)).unwrap();
                 assert_eq!(v["schema"], json!(schema));
                 assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
                 assert!(v.get("read_only").is_none(), "{v}");
@@ -1963,7 +1963,7 @@ mod tests {
         saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let f = front(b, dir.path());
-        let v = serde_json::to_value(f.status()).unwrap();
+        let v = serde_json::to_value(f.status(b)).unwrap();
         assert!(v.get("backend").is_none(), "{v}");
         // the gateway's numbers are the front's own, counted since start; the Lisp hub's keys are gone; a front no
         // one hardened (`serve` does, review m2) refuses keys and says so
@@ -1990,7 +1990,7 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let f = front(b, dir.path());
-            assert!(f.status().pressure.is_empty(), "no store moved yet");
+            assert!(f.status(b).pressure.is_empty(), "no store moved yet");
             let bus = f.bus.bus();
             let owner = straumr::Volatile::new(bus, "store-pressure/code/ab12.db", "i".into());
             let other = straumr::Volatile::new(bus, "machines", "i".into());
@@ -2007,14 +2007,14 @@ mod tests {
             other.transition(straumr::Delta::Machines {
                 names: Default::default(),
             });
-            let got = f.status().pressure;
+            let got = f.status(b).pressure;
             assert_eq!(got.len(), 1, "{got:?}");
             assert_eq!(got[0].store, "code/ab12.db");
             assert_eq!(got[0].state, "elevated");
             assert_eq!(got[0].why.as_deref(), Some("commits take 400 ms"));
             // a later move replaces the earlier one: the status says the newest
             owner.transition(moved("normal", None));
-            let got = f.status().pressure;
+            let got = f.status(b).pressure;
             assert_eq!((got.len(), got[0].state.as_str()), (1, "normal"), "{got:?}");
             saman::block_on_current(f.end_now());
         })
@@ -2130,6 +2130,7 @@ mod tests {
 
     #[test]
     fn a_hello_is_answered_and_sets_the_session() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let f = front_on(dir.path()).await;
@@ -2148,9 +2149,10 @@ mod tests {
             t.hub_nonce = runstav::proof::nonce().unwrap();
             f.line(&mut t, &out, &line.to_string()).await;
             assert_eq!(answers(&out)[0]["error"]["code"], "not-allowed");
-            assert_eq!(f.status().refusals.map(|r| r.count), Some(1));
+            assert_eq!(f.status(b).refusals.map(|r| r.count), Some(1));
             f.end_now().await;
         })
+    }).unwrap();
     }
 
     #[test]

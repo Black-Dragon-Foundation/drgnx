@@ -394,214 +394,247 @@ fn run(
 
 #[test]
 fn every_order_a_send_during_a_revert_runs_once_after_it() {
-    let pd = pending(true);
-    let mut p = Partial::new();
-    let shell = p.source("shell", chain(&pd));
-    let user = p.source("user", vec![Ev::Other(RevertEvent::UserSend)]);
-    p.before((shell, 0), (user, 0));
-    let n = run(
-        &p,
-        || World::running(pending(true)),
-        |w, _| {
-            finished_once(w)?;
-            let hi: Vec<&(String, String)> = w.started.iter().filter(|(t, _)| t == "hi").collect();
-            if hi.len() != 1 || hi[0].1 != "acp-2" {
-                return Err(format!("hi started {hi:?}"));
-            }
-            if w.rewinds != 1 {
-                return Err(format!("{} rewinds", w.rewinds));
-            }
-            Ok(())
-        },
-    );
-    assert!(n >= 9, "{n} orders");
-}
-
-#[test]
-fn every_order_a_stop_during_a_revert_leaves_no_turn() {
-    let pd = pending(true);
-    let mut p = Partial::new();
-    let shell = p.source("shell", chain(&pd));
-    let user = p.source(
-        "user",
-        vec![
-            Ev::Other(RevertEvent::UserSend),
-            Ev::Other(RevertEvent::UserStop),
-        ],
-    );
-    p.before((shell, 0), (user, 0));
-    p.before((user, 1), (shell, done_at(&pd, RevertStep::Conversation)));
-    let n = run(
-        &p,
-        || World::running(pending(true)),
-        |w, _| {
-            finished_once(w)?;
-            if w.running.is_some() || w.started.iter().any(|(t, _)| t != "old") {
-                return Err(format!(
-                    "a turn runs: {:?}, started {:?}",
-                    w.running, w.started
-                ));
-            }
-            Ok(())
-        },
-    );
-    assert!(n >= 9, "{n} orders");
-}
-
-#[test]
-fn every_order_a_crash_at_any_step_finishes_once() {
-    for live in [true, false] {
-        let pd = pending(live);
+    saman::entry(|b| {
+        let pd = pending(true);
         let mut p = Partial::new();
         let shell = p.source("shell", chain(&pd));
-        let hub = p.source("hub", vec![Ev::Other(RevertEvent::Crash)]);
-        p.before((shell, 0), (hub, 0));
+        let user = p.source("user", vec![Ev::Other(RevertEvent::UserSend)]);
+        p.before((shell, 0), (user, 0));
         let n = run(
+            b,
             &p,
-            || World::new(pending(live)),
+            || World::running(pending(true)),
             |w, _| {
                 finished_once(w)?;
-                let want = u32::from(live);
-                if w.rewinds != want {
-                    return Err(format!("{} rewinds", w.rewinds));
+                let hi: Vec<&(String, String)> =
+                    w.started.iter().filter(|(t, _)| t == "hi").collect();
+                if hi.len() != 1 || hi[0].1 != "acp-2" {
+                    return Err(format!("hi started {hi:?}"));
                 }
-                if w.commits != 1 {
-                    return Err(format!("{} commits", w.commits));
+                if w.rewinds != 1 {
+                    return Err(format!("{} rewinds", w.rewinds));
                 }
                 Ok(())
             },
         );
-        // a crash after each event of the chain
-        assert_eq!(n, chain(&pd).len() as u64, "live {live}");
-    }
+        assert!(n >= 9, "{n} orders");
+    })
+    .unwrap();
+}
+
+#[test]
+fn every_order_a_stop_during_a_revert_leaves_no_turn() {
+    saman::entry(|b| {
+        let pd = pending(true);
+        let mut p = Partial::new();
+        let shell = p.source("shell", chain(&pd));
+        let user = p.source(
+            "user",
+            vec![
+                Ev::Other(RevertEvent::UserSend),
+                Ev::Other(RevertEvent::UserStop),
+            ],
+        );
+        p.before((shell, 0), (user, 0));
+        p.before((user, 1), (shell, done_at(&pd, RevertStep::Conversation)));
+        let n = run(
+            b,
+            &p,
+            || World::running(pending(true)),
+            |w, _| {
+                finished_once(w)?;
+                if w.running.is_some() || w.started.iter().any(|(t, _)| t != "old") {
+                    return Err(format!(
+                        "a turn runs: {:?}, started {:?}",
+                        w.running, w.started
+                    ));
+                }
+                Ok(())
+            },
+        );
+        assert!(n >= 9, "{n} orders");
+    })
+    .unwrap();
+}
+
+#[test]
+fn every_order_a_crash_at_any_step_finishes_once() {
+    saman::entry(|b| {
+        for live in [true, false] {
+            let pd = pending(live);
+            let mut p = Partial::new();
+            let shell = p.source("shell", chain(&pd));
+            let hub = p.source("hub", vec![Ev::Other(RevertEvent::Crash)]);
+            p.before((shell, 0), (hub, 0));
+            let n = run(
+                b,
+                &p,
+                || World::new(pending(live)),
+                |w, _| {
+                    finished_once(w)?;
+                    let want = u32::from(live);
+                    if w.rewinds != want {
+                        return Err(format!("{} rewinds", w.rewinds));
+                    }
+                    if w.commits != 1 {
+                        return Err(format!("{} commits", w.commits));
+                    }
+                    Ok(())
+                },
+            );
+            // a crash after each event of the chain
+            assert_eq!(n, chain(&pd).len() as u64, "live {live}");
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_order_the_cancelled_turns_end_changes_nothing() {
-    let pd = pending(true);
-    let mut p = Partial::new();
-    let shell = p.source("shell", chain(&pd));
-    let agent = p.source("agent", vec![Ev::Other(RevertEvent::OldTurnDone)]);
-    p.before((shell, 0), (agent, 0));
-    let n = run(
-        &p,
-        || World::running(pending(true)),
-        |w, _| {
-            finished_once(w)?;
-            if w.started != [("old".to_string(), "acp-1".to_string())] || w.running.is_some() {
-                return Err(format!("started {:?}, running {:?}", w.started, w.running));
-            }
-            if w.rewinds != 1 {
-                return Err(format!("{} rewinds", w.rewinds));
-            }
-            Ok(())
-        },
-    );
-    assert!(n >= 9, "{n} orders");
+    saman::entry(|b| {
+        let pd = pending(true);
+        let mut p = Partial::new();
+        let shell = p.source("shell", chain(&pd));
+        let agent = p.source("agent", vec![Ev::Other(RevertEvent::OldTurnDone)]);
+        p.before((shell, 0), (agent, 0));
+        let n = run(
+            b,
+            &p,
+            || World::running(pending(true)),
+            |w, _| {
+                finished_once(w)?;
+                if w.started != [("old".to_string(), "acp-1".to_string())] || w.running.is_some() {
+                    return Err(format!("started {:?}, running {:?}", w.started, w.running));
+                }
+                if w.rewinds != 1 {
+                    return Err(format!("{} rewinds", w.rewinds));
+                }
+                Ok(())
+            },
+        );
+        assert!(n >= 9, "{n} orders");
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_order_a_job_ending_during_a_revert_writes_nothing_after_it() {
-    let pd = pending(true);
-    let mut p = Partial::new();
-    let shell = p.source("shell", chain(&pd));
-    let job = p.source("job", vec![Ev::Other(RevertEvent::JobEnded)]);
-    p.before((shell, 0), (job, 0));
-    let n = run(
-        &p,
-        || World::new(pending(true)),
-        |w, _| {
-            finished_once(w)?;
-            if w.job_writes != 0 {
-                return Err(format!("the job wrote {} times", w.job_writes));
-            }
-            Ok(())
-        },
-    );
-    assert!(n >= 9, "{n} orders");
+    saman::entry(|b| {
+        let pd = pending(true);
+        let mut p = Partial::new();
+        let shell = p.source("shell", chain(&pd));
+        let job = p.source("job", vec![Ev::Other(RevertEvent::JobEnded)]);
+        p.before((shell, 0), (job, 0));
+        let n = run(
+            b,
+            &p,
+            || World::new(pending(true)),
+            |w, _| {
+                finished_once(w)?;
+                if w.job_writes != 0 {
+                    return Err(format!("the job wrote {} times", w.job_writes));
+                }
+                Ok(())
+            },
+        );
+        assert!(n >= 9, "{n} orders");
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_order_a_runners_patch_during_a_revert_is_kept() {
-    let pd = pending(true);
-    let mut p = Partial::new();
-    let shell = p.source("shell", chain(&pd));
-    let runner = p.source(
-        "runner",
-        vec![Ev::Other(RevertEvent::RunnerPatch("r1".into()))],
-    );
-    p.before((shell, 0), (runner, 0));
-    p.before((runner, 0), (shell, done_at(&pd, RevertStep::Clear)));
-    let n = run(
-        &p,
-        || World::new(pending(true)),
-        |w, _| {
-            finished_once(w)?;
-            if w.kept != ["r1"] || !w.applied.is_empty() {
-                return Err(format!("kept {:?}, applied {:?}", w.kept, w.applied));
-            }
-            Ok(())
-        },
-    );
-    assert!(n >= 8, "{n} orders");
+    saman::entry(|b| {
+        let pd = pending(true);
+        let mut p = Partial::new();
+        let shell = p.source("shell", chain(&pd));
+        let runner = p.source(
+            "runner",
+            vec![Ev::Other(RevertEvent::RunnerPatch("r1".into()))],
+        );
+        p.before((shell, 0), (runner, 0));
+        p.before((runner, 0), (shell, done_at(&pd, RevertStep::Clear)));
+        let n = run(
+            b,
+            &p,
+            || World::new(pending(true)),
+            |w, _| {
+                finished_once(w)?;
+                if w.kept != ["r1"] || !w.applied.is_empty() {
+                    return Err(format!("kept {:?}, applied {:?}", w.kept, w.applied));
+                }
+                Ok(())
+            },
+        );
+        assert!(n >= 8, "{n} orders");
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_order_the_restores_own_write_is_not_an_outside_edit() {
-    let pd = pending(true);
-    let mut p = Partial::new();
-    let shell = p.source("shell", chain(&pd));
-    let watch = p.source(
-        "watch",
-        PATHS
-            .iter()
-            .map(|x| Ev::Other(RevertEvent::OwnWrite(PathBuf::from(x))))
-            .collect(),
-    );
-    p.before((shell, 0), (watch, 0));
-    let n = run(
-        &p,
-        || World::new(pending(true)),
-        |w, _| {
-            finished_once(w)?;
-            let mut v = w.versions.clone();
-            v.sort_by(|a, b| a.0.cmp(&b.0));
-            let want: Vec<(String, Owner)> =
-                PATHS.iter().map(|p| (p.to_string(), Owner::Hub)).collect();
-            if v != want {
-                return Err(format!("versions {v:?}"));
-            }
-            Ok(())
-        },
-    );
-    assert!(n >= 30, "{n} orders");
+    saman::entry(|b2| {
+        let pd = pending(true);
+        let mut p = Partial::new();
+        let shell = p.source("shell", chain(&pd));
+        let watch = p.source(
+            "watch",
+            PATHS
+                .iter()
+                .map(|x| Ev::Other(RevertEvent::OwnWrite(PathBuf::from(x))))
+                .collect(),
+        );
+        p.before((shell, 0), (watch, 0));
+        let n = run(
+            b2,
+            &p,
+            || World::new(pending(true)),
+            |w, _| {
+                finished_once(w)?;
+                let mut v = w.versions.clone();
+                v.sort_by(|a, b| a.0.cmp(&b.0));
+                let want: Vec<(String, Owner)> =
+                    PATHS.iter().map(|p| (p.to_string(), Owner::Hub)).collect();
+                if v != want {
+                    return Err(format!("versions {v:?}"));
+                }
+                Ok(())
+            },
+        );
+        assert!(n >= 30, "{n} orders");
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_order_a_finished_worker_skips_only_the_conversation() {
-    let pd = pending(false);
-    let mut p = Partial::new();
-    let shell = p.source("shell", chain(&pd));
-    let job = p.source("job", vec![Ev::Other(RevertEvent::JobEnded)]);
-    p.before((shell, 0), (job, 0));
-    let n = run(
-        &p,
-        || World::new(pending(false)),
-        |w, _| {
-            finished_once(w)?;
-            if w.rewinds != 0 || w.not_restored != 1 || w.ever_detached {
-                return Err(format!(
-                    "rewinds {}, not restored {}, detached {}",
-                    w.rewinds, w.not_restored, w.ever_detached
-                ));
-            }
-            if w.commits != 1 || w.graph != 1 {
-                return Err(format!("commits {}, graph {}", w.commits, w.graph));
-            }
-            Ok(())
-        },
-    );
-    assert!(n >= 8, "{n} orders");
+    saman::entry(|b| {
+        let pd = pending(false);
+        let mut p = Partial::new();
+        let shell = p.source("shell", chain(&pd));
+        let job = p.source("job", vec![Ev::Other(RevertEvent::JobEnded)]);
+        p.before((shell, 0), (job, 0));
+        let n = run(
+            b,
+            &p,
+            || World::new(pending(false)),
+            |w, _| {
+                finished_once(w)?;
+                if w.rewinds != 0 || w.not_restored != 1 || w.ever_detached {
+                    return Err(format!(
+                        "rewinds {}, not restored {}, detached {}",
+                        w.rewinds, w.not_restored, w.ever_detached
+                    ));
+                }
+                if w.commits != 1 || w.graph != 1 {
+                    return Err(format!("commits {}, graph {}", w.commits, w.graph));
+                }
+                Ok(())
+            },
+        );
+        assert!(n >= 8, "{n} orders");
+    })
+    .unwrap();
 }
 
 /// A failed step (pattern D, one order): before the record nothing is durable, so the session reattaches and the

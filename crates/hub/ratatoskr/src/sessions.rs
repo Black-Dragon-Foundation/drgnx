@@ -1360,7 +1360,7 @@ impl Sessions {
             if !kept {
                 // the session ended meanwhile (its token is cancelled with it): its directory is gone
                 annall::done(
-                    crate::clock::blocking(move |_b| remove_socket(&path)).await,
+                    crate::clock::blocking(move |b| remove_socket(b, &path)).await,
                     "crate::clock::blocking",
                 );
                 return Err(none());
@@ -1399,9 +1399,9 @@ impl Sessions {
             .collect();
         let dir = live.dir.clone();
         annall::done(
-            crate::clock::blocking(move |_b| {
-                socks.iter().for_each(|s| remove_socket(s));
-                remove_dir(&dir);
+            crate::clock::blocking(move |b| {
+                socks.iter().for_each(|s| remove_socket(b, s));
+                remove_dir(b, &dir);
             })
             .await,
             "crate::clock::blocking",
@@ -1785,98 +1785,106 @@ mod tests {
 
     #[test]
     fn the_row_is_written_before_the_bind() {
-        saman::block_on_current(async move {
-            let h = hub_on().await;
-            let db = h.dir.path().join("runtime.db");
-            let at_bind = Arc::new(Mutex::new(None));
-            let (seen, file) = (at_bind.clone(), db.clone());
-            let a = h
-                .front
-                .mcp
-                .open_with(
-                    params(json!({"agent": "s-0000000a", "job": "j1", "cwd": "/w", "owner": me()})),
-                    move |b, path| {
-                        let n = count(
-                            &file,
-                            "select count(*) from msession where agent = 's-0000000a'",
-                        );
-                        *saman::lock(&seen) = Some(n);
-                        bind_socket(b, path)
-                    },
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                *saman::lock(&at_bind),
-                Some(1),
-                "the row is there when the socket is bound"
-            );
-            assert!(
-                a.sid.len() == SID_HEX
-                    && a.sid
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-                "{}",
-                a.sid
-            );
-            let path = PathBuf::from(&a.socket);
-            assert_eq!(path.file_name().unwrap(), paths::SESSION_MCP_SOCKET);
-            assert_eq!(
-                path.parent().unwrap(),
-                paths::session_dir(&h.env, &h.socket, &a.sid).unwrap()
-            );
-            assert_eq!((mode(path.parent().unwrap()), mode(&path)), (0o700, 0o600));
-            assert_eq!(h.front.mcp.status().sessions, 1);
-            // a bind that fails takes its row (and the directory it made) back
-            let e = h
-                .front
-                .mcp
-                .open_with(params(json!({"agent": "s-b", "owner": me()})), |_b, _| {
-                    Err(io::Error::other("no"))
-                })
-                .await
-                .unwrap_err();
-            assert_eq!(e.code, ErrorCode::Internal);
-            assert_eq!(count(&db, "select count(*) from msession"), 1);
-            assert_eq!(h.front.mcp.status().sessions, 1);
-            // what the socket's tools act as is the row's
-            {
-                let live = saman::lock(&h.front.mcp.live);
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub_on().await;
+                let db = h.dir.path().join("runtime.db");
+                let at_bind = Arc::new(Mutex::new(None));
+                let (seen, file) = (at_bind.clone(), db.clone());
+                let a = h
+                    .front
+                    .mcp
+                    .open_with(
+                        params(
+                            json!({"agent": "s-0000000a", "job": "j1", "cwd": "/w", "owner": me()}),
+                        ),
+                        move |b, path| {
+                            let n = count(
+                                &file,
+                                "select count(*) from msession where agent = 's-0000000a'",
+                            );
+                            *saman::lock(&seen) = Some(n);
+                            bind_socket(b, path)
+                        },
+                    )
+                    .await
+                    .unwrap();
                 assert_eq!(
-                    live[&a.sid].row.identity(),
-                    Identity::Session {
-                        agent: "s-0000000a".into(),
-                        sid: a.sid.clone(),
-                        profile: None,
-                        job: Some("j1".into()),
-                        task: None,
-                        home: PathBuf::from("/w"),
-                    }
+                    *saman::lock(&at_bind),
+                    Some(1),
+                    "the row is there when the socket is bound"
                 );
-            }
-            // a profile and its tool sets are kept with the row, and the profile is the identity's
-            let p = h
-                .front
-                .mcp
-                .open(params(
-                    json!({"agent": "s-c", "owner": me(), "job": "j2", "task": "3",
+                assert!(
+                    a.sid.len() == SID_HEX
+                        && a.sid
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                    "{}",
+                    a.sid
+                );
+                let path = PathBuf::from(&a.socket);
+                assert_eq!(path.file_name().unwrap(), paths::SESSION_MCP_SOCKET);
+                assert_eq!(
+                    path.parent().unwrap(),
+                    paths::session_dir(&h.env, &h.socket, &a.sid).unwrap()
+                );
+                assert_eq!(
+                    (mode(b2, path.parent().unwrap()), mode(b2, &path)),
+                    (0o700, 0o600)
+                );
+                assert_eq!(h.front.mcp.status().sessions, 1);
+                // a bind that fails takes its row (and the directory it made) back
+                let e = h
+                    .front
+                    .mcp
+                    .open_with(params(json!({"agent": "s-b", "owner": me()})), |_b, _| {
+                        Err(io::Error::other("no"))
+                    })
+                    .await
+                    .unwrap_err();
+                assert_eq!(e.code, ErrorCode::Internal);
+                assert_eq!(count(&db, "select count(*) from msession"), 1);
+                assert_eq!(h.front.mcp.status().sessions, 1);
+                // what the socket's tools act as is the row's
+                {
+                    let live = saman::lock(&h.front.mcp.live);
+                    assert_eq!(
+                        live[&a.sid].row.identity(),
+                        Identity::Session {
+                            agent: "s-0000000a".into(),
+                            sid: a.sid.clone(),
+                            profile: None,
+                            job: Some("j1".into()),
+                            task: None,
+                            home: PathBuf::from("/w"),
+                        }
+                    );
+                }
+                // a profile and its tool sets are kept with the row, and the profile is the identity's
+                let p = h
+                    .front
+                    .mcp
+                    .open(params(
+                        json!({"agent": "s-c", "owner": me(), "job": "j2", "task": "3",
                                 "profile": "p1", "tools": {"tracker": false}}),
-                ))
-                .await
-                .unwrap();
-            let kept = rows(&h.db).await.unwrap();
-            let row = kept.iter().find(|r| r.sid == p.sid).unwrap();
-            assert_eq!(
-                (row.profile.as_deref(), row.tracker),
-                (Some("p1"), Some(false))
-            );
-            assert_eq!(row.task_entity().as_deref(), Some("task:j2#3"));
-            assert!(matches!(
-                row.identity(),
-                Identity::Session { profile: Some(ref n), .. } if n == "p1"
-            ));
-            h.front.end_now().await;
+                    ))
+                    .await
+                    .unwrap();
+                let kept = rows(&h.db).await.unwrap();
+                let row = kept.iter().find(|r| r.sid == p.sid).unwrap();
+                assert_eq!(
+                    (row.profile.as_deref(), row.tracker),
+                    (Some("p1"), Some(false))
+                );
+                assert_eq!(row.task_entity().as_deref(), Some("task:j2#3"));
+                assert!(matches!(
+                    row.identity(),
+                    Identity::Session { profile: Some(ref n), .. } if n == "p1"
+                ));
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -2183,32 +2191,35 @@ mod tests {
     // prune, the status). Each removal looks at the table with a try, so a held table answers none and never waits.
     #[test]
     fn the_stop_removes_the_sockets_outside_the_session_table() {
-        saman::block_on_current(async move {
-            let h = hub_on().await;
-            let a = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "owner": me()})))
-                .await
-                .unwrap();
-            let seen = std::cell::RefCell::new(Vec::new());
-            h.front.mcp.unbind_all_with(|p| {
-                seen.borrow_mut()
-                    .push((p.to_owned(), h.front.mcp.sessions_now()));
-                remove_socket(p);
-            });
-            let seen = seen.into_inner();
-            assert!(
-                seen.iter().any(|(p, _)| p.to_string_lossy() == a.socket),
-                "the session's socket was not removed: {seen:?}"
-            );
-            assert!(
-                seen.iter().all(|(_, n)| *n == Some(1)),
-                "a socket was removed while the table was held: {seen:?}"
-            );
-            assert!(!Path::new(&a.socket).exists());
-            h.front.end_now().await;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = hub_on().await;
+                let a = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "owner": me()})))
+                    .await
+                    .unwrap();
+                let seen = std::cell::RefCell::new(Vec::new());
+                h.front.mcp.unbind_all_with(|p| {
+                    seen.borrow_mut()
+                        .push((p.to_owned(), h.front.mcp.sessions_now()));
+                    remove_socket(b, p);
+                });
+                let seen = seen.into_inner();
+                assert!(
+                    seen.iter().any(|(p, _)| p.to_string_lossy() == a.socket),
+                    "the session's socket was not removed: {seen:?}"
+                );
+                assert!(
+                    seen.iter().all(|(_, n)| *n == Some(1)),
+                    "a socket was removed while the table was held: {seen:?}"
+                );
+                assert!(!Path::new(&a.socket).exists());
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     #[test]

@@ -384,7 +384,7 @@ fn dump_at(
         std::process::id(),
         crate::version::COMMIT
     );
-    let text = render(&header, parts, wait);
+    let text = render(b, &header, parts, wait);
     let path = dump_path(dir, now);
     eitri::fs::write(b, &path, text.as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;

@@ -65,7 +65,7 @@ fn files_below(b: &saman::Blocking, dir: &Path, rel: &Path, out: &mut BTreeSet<P
     for e in rd.flatten() {
         let r = rel.join(e.file_name());
         match e.file_type() {
-            Ok(t) if t.is_dir() => files_below(dir, &r, out),
+            Ok(t) if t.is_dir() => files_below(b, dir, &r, out),
             Ok(t) if t.is_file() => {
                 out.insert(r);
             }
@@ -83,7 +83,7 @@ fn unlogged(
     dir: &Path,
 ) -> villa::Result<Vec<PathBuf>> {
     let mut on_disk = BTreeSet::new();
-    files_below(dir, Path::new(""), &mut on_disk);
+    files_below(b, dir, Path::new(""), &mut on_disk);
     let in_stream: BTreeSet<PathBuf> = st.paths(b, s)?.into_keys().collect();
     let mut diff = Vec::new();
     for path in on_disk.union(&in_stream) {

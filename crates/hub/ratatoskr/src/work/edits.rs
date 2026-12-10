@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn hunks_of_one_file_against_the_base() {
         saman::entry(|b| {
-            let (_d, root, wt) = dirs();
+            let (_d, root, wt) = dirs(b);
             eitri::fs::write(b, wt.join("a.txt"), "one\ntwo\n").unwrap();
             eitri::fs::write(b, wt.join("b.txt"), "x\n").unwrap();
             let base = take_base(b, &root, &wt, "k").unwrap();
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn file_at_a_step_is_the_snapshot_blob() {
         saman::entry(|b| {
-            let (_d, root, wt) = dirs();
+            let (_d, root, wt) = dirs(b);
             eitri::fs::write(b, wt.join("a.bin"), [0u8, 159, 146, 150, 10]).unwrap();
             let t1 = take(b, &root, &wt, "s1", 1, &[]).unwrap();
             eitri::fs::write(b, wt.join("a.bin"), "later\n").unwrap();

@@ -272,9 +272,9 @@ fn a_kill_during_a_resume_leaves_no_process() {
         );
         // the group is ended at once; its reaping is the kernel's
         let dir = fx.dir.path().to_path_buf();
-        let gone = crate::clock::blocking(move |_b| {
+        let gone = crate::clock::blocking(move |b| {
             skuld::wait_until("the agent's process gone", 30, || {
-                (!mock_runs_in(&dir)).then_some(())
+                (!mock_runs_in(b, &dir)).then_some(())
             })
         })
         .await;

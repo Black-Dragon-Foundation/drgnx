@@ -160,12 +160,12 @@ impl Hub {
     /// The index as the files are now, with PLUGINS (the hub's plugins as rows) in place of the last ones.
     async fn index_with(&self, plugins: Option<Vec<w::Row>>) -> Result<Arc<Index>, Error> {
         let (cache, files) = (self.cache.clone(), self.files()?);
-        crate::clock::blocking(move |_b| {
+        crate::clock::blocking(move |b| {
             let mut cache = saman::lock(&cache);
             if let Some(rows) = plugins {
                 cache.set_plugins(rows);
             }
-            cache.refresh(&*files)
+            cache.refresh(b, &*files)
         })
         .await
         .map_err(internal)
@@ -250,8 +250,8 @@ impl Hub {
         })?;
         let row = e.row.clone();
         let readme = (row.kind == w::Kind::Package).then(|| (row.source.clone(), row.name.clone()));
-        let readme = crate::clock::blocking(move |_b| {
-            readme.and_then(|(archive, name)| files.readme(&archive, &name))
+        let readme = crate::clock::blocking(move |b| {
+            readme.and_then(|(archive, name)| files.readme(b, &archive, &name))
         })
         .await
         .map_err(internal)?;

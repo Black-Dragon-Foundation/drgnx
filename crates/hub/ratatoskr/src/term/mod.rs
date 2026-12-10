@@ -395,7 +395,7 @@ impl Terms {
     }
 
     /// A line from worker ID; true when it ended.
-    fn on_line(&self, id: &str, out: Out) -> bool {
+    fn on_line(&self, b: &saman::Blocking, id: &str, out: Out) -> bool {
         let (owner, rows_in_sja) = lock(&self.inner.state)
             .terms
             .get(id)
@@ -467,7 +467,7 @@ impl Terms {
             }
             Out::Exit { code, signal } => {
                 self.exited(id, code.or(signal.map(|s| 128 + s)));
-                self.ended(id, json!({"id": id, "code": code, "signal": signal}));
+                self.ended(b, id, json!({"id": id, "code": code, "signal": signal}));
                 return true;
             }
         }

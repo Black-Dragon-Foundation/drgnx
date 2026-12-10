@@ -217,7 +217,7 @@ impl TreeHistory for InTree {
         let bases: Vec<(PathBuf, Option<String>, bool)> = paths
             .iter()
             .map(|p| {
-                let before = self.older_than_session(p);
+                let before = self.older_than_session(b2, p);
                 let head = (plain_git && !before)
                     .then(|| self.head_text(b2, p))
                     .flatten();

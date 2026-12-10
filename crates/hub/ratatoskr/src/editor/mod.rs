@@ -525,8 +525,8 @@ impl Buffers {
             };
             if user.is_none() {
                 let (path, m) = (file.to_string(), mirror.take());
-                user = crate::clock::blocking(move |_b| {
-                    project::user_text(m, || read_capped(Path::new(&path)))
+                user = crate::clock::blocking(move |b| {
+                    project::user_text(m, || read_capped(b, Path::new(&path)))
                 })
                 .await
                 .ok()
@@ -541,8 +541,8 @@ impl Buffers {
                 .and_then(|e| e.line)
                 .map(|line| project::Pos { line });
             let has_entry = entry.is_some();
-            let Ok(Some(p)) = crate::clock::blocking(move |_b| {
-                let agent = read_capped(Path::new(&theirs))?;
+            let Ok(Some(p)) = crate::clock::blocking(move |b| {
+                let agent = read_capped(b, Path::new(&theirs))?;
                 if !has_entry && agent == *base {
                     return None;
                 }

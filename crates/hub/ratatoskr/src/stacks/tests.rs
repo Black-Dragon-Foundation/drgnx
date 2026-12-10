@@ -7,23 +7,27 @@ fn part(title: &'static str, text: &'static str) -> Part {
 // [D] a stuck part never blocks the dump: the others go in and the stuck one is named, within one wait
 #[test]
 fn a_part_that_does_not_answer_is_named_and_the_others_are_written() {
-    let stuck = Part::new("stuck", || {
-        stund::real::sleep_blocking(Duration::from_secs(3));
-        "never read".into()
-    });
-    let text = render(
-        "header",
-        &[part("first", "one"), stuck, part("last", "two")],
-        Duration::from_millis(200),
-    );
-    assert!(text.starts_with("header\n"), "{text}");
-    assert!(text.contains("== first ==\none"), "{text}");
-    assert!(text.contains("== last ==\ntwo"), "{text}");
-    assert!(
-        text.contains("== stuck ==\nno answer within 200 ms"),
-        "{text}"
-    );
-    assert!(!text.contains("never read"), "{text}");
+    saman::entry(|b| {
+        let stuck = Part::new("stuck", || {
+            stund::real::sleep_blocking(Duration::from_secs(3));
+            "never read".into()
+        });
+        let text = render(
+            b,
+            "header",
+            &[part("first", "one"), stuck, part("last", "two")],
+            Duration::from_millis(200),
+        );
+        assert!(text.starts_with("header\n"), "{text}");
+        assert!(text.contains("== first ==\none"), "{text}");
+        assert!(text.contains("== last ==\ntwo"), "{text}");
+        assert!(
+            text.contains("== stuck ==\nno answer within 200 ms"),
+            "{text}"
+        );
+        assert!(!text.contains("never read"), "{text}");
+    })
+    .unwrap();
 }
 
 // [D] the hub's own parts, as one file: every part has its title, the threads are listed (this test's own among them),
@@ -142,31 +146,34 @@ fn a_worker_inside_a_poll_is_named_with_its_task_and_time() {
 // a part whose thread from an earlier dump has not ended is not asked again: one thread at most, the part named as such
 #[test]
 fn a_stuck_part_is_not_asked_again_while_its_thread_runs() {
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let started = Arc::new(AtomicUsize::new(0));
-    let s = started.clone();
-    let released = std::sync::Mutex::new(released);
-    static FLAG: AtomicBool = AtomicBool::new(false);
-    let stuck = Part::flagged("stuck-twice", &FLAG, move |b| {
-        s.fetch_add(1, Ordering::SeqCst);
-        saman::delivered(saman::recv(b, &saman::lock(&released)), "test: the release");
-        "late".into()
-    });
-    let parts = [stuck];
-    let first = render("h", &parts, Duration::from_millis(100));
-    assert!(first.contains("no answer within 100 ms"), "{first}");
-    let second = render("h", &parts, Duration::from_millis(100));
-    assert!(
-        second.contains("its thread from an earlier dump has not ended"),
-        "{second}"
-    );
-    assert_eq!(started.load(Ordering::SeqCst), 1, "no second thread");
-    // the thread ends: the part is asked again
-    release.send(()).unwrap();
-    skuld::wait_until("the stuck part's thread ended", 10, || {
-        let again = render("h", &parts, Duration::from_millis(100));
-        (!again.contains("has not ended")).then_some(())
-    });
+    saman::entry(|b2| {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let started = Arc::new(AtomicUsize::new(0));
+        let s = started.clone();
+        let released = std::sync::Mutex::new(released);
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let stuck = Part::flagged("stuck-twice", &FLAG, move |b| {
+            s.fetch_add(1, Ordering::SeqCst);
+            saman::delivered(saman::recv(b, &saman::lock(&released)), "test: the release");
+            "late".into()
+        });
+        let parts = [stuck];
+        let first = render(b2, "h", &parts, Duration::from_millis(100));
+        assert!(first.contains("no answer within 100 ms"), "{first}");
+        let second = render(b2, "h", &parts, Duration::from_millis(100));
+        assert!(
+            second.contains("its thread from an earlier dump has not ended"),
+            "{second}"
+        );
+        assert_eq!(started.load(Ordering::SeqCst), 1, "no second thread");
+        // the thread ends: the part is asked again
+        release.send(()).unwrap();
+        skuld::wait_until("the stuck part's thread ended", 10, || {
+            let again = render(b2, "h", &parts, Duration::from_millis(100));
+            (!again.contains("has not ended")).then_some(())
+        });
+    })
+    .unwrap();
 }
 
 // the handler's write leaves `errno` as it was, also when the write fails (a full pipe)

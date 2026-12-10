@@ -312,7 +312,7 @@ pub fn report(
         v["gateway"]["port"]
             .as_u64()
             .and_then(|p| u16::try_from(p).ok()),
-        crate::browser::check::read(env),
+        crate::browser::check::read(b, env),
         crate::exec::unit::systemd_user(),
         now_secs(),
     );
@@ -875,7 +875,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
                 pressure: None,
             })
         });
-    let sandbox = check.wait();
+    let sandbox = check.wait(b);
     let v = report(b, env, &binary, running, &sandbox);
     if json_out {
         annall::out_line(&v.to_string());
@@ -1131,14 +1131,14 @@ mod tests {
                 annall::done(saman::recv(b, &held), "doctor");
                 Check::failed("late".into(), None)
             })
-            .wait();
+            .wait(b);
             assert!(!slow.ok);
             assert!(slow.reason.unwrap().contains("did not answer within 20 ms"));
             drop(release);
             let fast = bounded(Duration::from_secs(5), || {
                 Check::failed("quick".into(), None)
             })
-            .wait();
+            .wait(b);
             assert_eq!(fast.reason.as_deref(), Some("quick"));
         })
         .unwrap();

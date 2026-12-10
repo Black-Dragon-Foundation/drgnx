@@ -1845,8 +1845,8 @@ mod tests {
             let done = Arc::new(AtomicBool::new(false));
             let d = done.clone();
             let tree = Tree::strict("test", Mode::InOrder);
-            tree.blocking(Spec::new("a test thread", Kind::Store), move |_b| {
-                annall::done(saman::recv(&released), "server");
+            tree.blocking(Spec::new("a test thread", Kind::Store), move |b| {
+                annall::done(saman::recv(b, &released), "server");
                 d.store(true, Ordering::SeqCst);
             });
             let abandon = saman::Cancel::new();

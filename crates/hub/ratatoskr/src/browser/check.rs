@@ -466,7 +466,7 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let env = env(dir.path());
-            assert!(read(&env).is_none());
+            assert!(read(b, &env).is_none());
             let r = CheckResult {
                 ok: true,
                 browser: Some(json!({"path": "/usr/bin/x", "kind": "headless-shell"})),
@@ -478,13 +478,13 @@ mod tests {
                 at: "2026-11-04T10:00:00Z".into(),
             };
             write(b, &env, &r).unwrap();
-            assert_eq!(read(&env), Some(r.clone()));
+            assert_eq!(read(b, &env), Some(r.clone()));
             // a newer result replaces it; a file that does not parse is no result
             let failed = failed(None, "no browser".into());
             write(b, &env, &failed).unwrap();
-            assert_eq!(read(&env).unwrap().why.as_deref(), Some("no browser"));
+            assert_eq!(read(b, &env).unwrap().why.as_deref(), Some("no browser"));
             eitri::fs::write(b, result_path(&env), b"{").unwrap();
-            assert!(read(&env).is_none());
+            assert!(read(b, &env).is_none());
         })
         .unwrap();
     }

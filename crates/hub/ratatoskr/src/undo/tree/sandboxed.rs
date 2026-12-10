@@ -112,7 +112,7 @@ fn sandbox(b: &saman::Blocking) -> Sandbox {
 fn commit_runs_inside_the_sandbox() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let wt = fx.repo("wt").await;
             eitri::fs::write_async(wt.join("a.txt"), "two")
                 .await
@@ -154,7 +154,7 @@ fn commit_runs_inside_the_sandbox() {
 fn commit_for_a_finished_worker_uses_its_entity() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let wt = fx.repo("wt").await;
             eitri::fs::remove_file_async(wt.join("a.txt"))
                 .await
@@ -185,7 +185,7 @@ fn commit_for_a_finished_worker_uses_its_entity() {
 fn commit_in_a_linked_worktree_is_reported_not_fatal() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let main = fx.repo("main").await;
             let lw = fx.p("lw");
             git_on(
@@ -226,7 +226,7 @@ fn commit_in_a_linked_worktree_is_reported_not_fatal() {
 fn commit_failure_is_reported_not_fatal() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let wt = fx.p("wt");
             eitri::fs::create_dir_all_async(&wt).await.unwrap();
             git_on(&wt, &["init", "-q", "-b", "main"]).await;

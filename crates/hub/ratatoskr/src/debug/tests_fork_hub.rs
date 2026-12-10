@@ -747,7 +747,7 @@ fn a_plain_run_takes_only_a_tree_strictly_under_the_slots_root() {
         let outside = dir.path().join("elsewhere");
         eitri::fs::create_dir_all(b, &outside).unwrap();
         eitri::fs::symlink(b, &outside, slots.join("b1/out")).unwrap();
-        let ok = super::fork_wire::in_slots(&slots, &nested).unwrap();
+        let ok = super::fork_wire::in_slots(b, &slots, &nested).unwrap();
         assert_eq!(ok, eitri::fs::canonicalize(b, &nested).unwrap());
         // the root itself, a link out of it, a path outside, a missing one: refused
         for bad in [
@@ -757,7 +757,10 @@ fn a_plain_run_takes_only_a_tree_strictly_under_the_slots_root() {
             slots.join("b1/../../elsewhere"),
             slots.join("nope"),
         ] {
-            assert!(super::fork_wire::in_slots(&slots, &bad).is_err(), "{bad:?}");
+            assert!(
+                super::fork_wire::in_slots(b, &slots, &bad).is_err(),
+                "{bad:?}"
+            );
         }
     })
     .unwrap();

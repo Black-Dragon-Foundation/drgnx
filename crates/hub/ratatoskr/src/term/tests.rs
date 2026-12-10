@@ -384,9 +384,9 @@ fn an_editor_holding_rows_in_sja_gets_them_on_the_raw_line() {
             };
             // the env says where the rows are held; the worker hears the epoch either way
             assert!(t.env("aa", 2, false));
-            t.on_line("aa", patch());
+            t.on_line(b, "aa", patch());
             assert!(t.env("aa", 2, true));
-            t.on_line("aa", patch());
+            t.on_line(b, "aa", patch());
             // the worker hears the hello's attach, then each env
             while !matches!(next(&mut rx).await, In::Env { env_epoch: 2 }) {}
             let got: Vec<(u64, String, Value)> = saman::lock(&ev.0).clone();

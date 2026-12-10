@@ -120,7 +120,7 @@ pub(super) fn start(
 ) -> villa::Result<Control> {
     let path = runstav::paths::ctl_path(socket);
     published.fd_limit.store(raise_nofile(), Ordering::Relaxed);
-    let listener = bind(&path)?;
+    let listener = bind(b2, &path)?;
     let notifier = Arc::new(notifier);
     // the file is read here, once; the control thread reads and writes none after this
     let hangs = Hangs::start(b2, state_dir);
@@ -232,10 +232,10 @@ impl Server {
                 panic!("--test-control-panic");
             }
             self.wait();
-            self.accept();
+            self.accept(b);
             self.serve_clients();
             self.look(b);
-            self.count_fds();
+            self.count_fds(b);
             self.stopping(b);
         }
     }

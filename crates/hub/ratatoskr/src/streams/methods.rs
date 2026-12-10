@@ -50,7 +50,7 @@ impl Hub {
         let held = s.clone();
         tree.blocking(
             saman::tree::Spec::new("streams", saman::tree::Kind::Store),
-            move |_b| held.stop(),
+            move |b| held.stop(b),
         );
         Ok(self.service.get_or_init(|| s).clone())
     }
@@ -367,7 +367,7 @@ impl Service {
             .call(
                 move |b, st| -> villa::Result<(Vec<Taken>, skra::WriterId, u64, Vec<JournalDoc>)> {
                     let mut out = Vec::new();
-                    for doc in docs_in(&at)? {
+                    for doc in docs_in(b, &at)? {
                         if let Some(pos) = st.journal_pos(&at, doc)? {
                             out.push(Taken {
                                 doc: doc.0,

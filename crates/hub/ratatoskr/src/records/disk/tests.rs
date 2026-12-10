@@ -73,7 +73,7 @@ impl Fx {
         let d = self.hub.join("records-backup").join(name);
         put(b, &d.join("plans/a.org"), 20_000);
         put(b, &d.join("outside/specs/b.org"), 20_000);
-        age(&d, age_s);
+        age(b, &d, age_s);
         d
     }
 
@@ -81,7 +81,7 @@ impl Fx {
     fn nightly(&self, b: &saman::Blocking, date: &str, age_s: u64) -> PathBuf {
         let f = self.backup.join(format!("work-{date}.db"));
         put(b, &f, 50_000);
-        age(&f, age_s);
+        age(b, &f, age_s);
         f
     }
 }
@@ -90,7 +90,7 @@ impl Fx {
 #[test]
 fn backups_report_as_register_items_with_their_sizes() {
     saman::entry(|b2| {
-        let fx = Fx::new();
+        let fx = Fx::new(b2);
         fx.records_backup(b2, "2026-11-20", 5 * DAY);
         fx.records_backup(b2, "2026-11-21-2", 4 * DAY);
         fx.nightly(b2, "20261120", 5 * DAY);
@@ -118,7 +118,7 @@ fn backups_report_as_register_items_with_their_sizes() {
         assert!(items[2].bytes >= 50_000, "{}", items[2].bytes);
         assert!(items[0].last_used <= now() - 5 * DAY + 5);
         // a state folder with nothing in it reports nothing
-        let empty = Fx::new();
+        let empty = Fx::new(b2);
         assert!(empty.source().items(b2, now()).unwrap().is_empty());
     })
     .unwrap();
@@ -129,7 +129,7 @@ fn backups_report_as_register_items_with_their_sizes() {
 #[test]
 fn the_engine_never_removes_a_backup() {
     saman::entry(|b| {
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let old = fx.records_backup(b, "2026-11-01", 40 * DAY);
         let nightly: Vec<PathBuf> = ["20261001", "20261002", "20261003"]
             .iter()
@@ -228,7 +228,7 @@ impl Rx {
             &self.repo,
             &format!("git add -A && git commit -q -m {name}"),
         );
-        age(&d, age_s);
+        age(b, &d, age_s);
         d
     }
 

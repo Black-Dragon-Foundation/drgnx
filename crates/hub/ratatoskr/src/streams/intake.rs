@@ -215,7 +215,7 @@ pub(super) fn intake_all(
     let mut sum = Taken::default();
     for (root, branch) in projects {
         let cause = saman::lock(noted).get(root).cloned().unwrap_or_default();
-        let docs = match docs_in(root) {
+        let docs = match docs_in(b, root) {
             Ok(d) => d,
             Err(e) => {
                 tracing::warn!(root = %root.display(), "streams: a journal folder is not read: {e}");
