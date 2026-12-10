@@ -121,7 +121,7 @@ pub fn provider_hosts(
 /// Session SID's network for PROFILE under the cell NET, bound in its session dir (made when it is not there, as the
 /// sandbox spec makes it, so the relay's socket is this one): none for `NetCell::Open`.  The providers are those the
 /// profile's gateway chain names in the provider table in effect.
-pub fn start_session(
+pub async fn start_session(
     front: &dyn Host,
     profile: &AgentProfile,
     sid: &str,
@@ -149,9 +149,16 @@ pub fn start_session(
         net,
     );
     let env = front.shell_env().paths_env();
-    let dir = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)?;
+    let at = sid.to_owned();
+    let dir = crate::clock::blocking(move |_b| {
+        runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), &at)
+    })
+    .await
+    .map_err(io::Error::other)??;
     let pinned = pins(&cur.loaded.values);
-    SessionNet::start(&dir, sid, allow, pinned, Some(front.writer().clone())).map(Some)
+    SessionNet::start(&dir, sid, allow, pinned, Some(front.writer().clone()))
+        .await
+        .map(Some)
 }
 
 /// A provider's base URL as the `host:port` a CONNECT names: the URL's host, and its port or the scheme's (443 for
@@ -352,8 +359,8 @@ pub fn no_browser_notice(front: &dyn Host, n: &crate::sandbox::NoBrowser) {
 impl SessionNet {
     /// Session SID's provider proxy in its session dir DIR, allowing ALLOW, with PINNED names resolved to a fixed
     /// address (none in a shipped build).  Each denied host is written once as a `proxy-denied` store event through
-    /// WRITER (none: only logged).  Call it inside a tokio runtime.
-    pub fn start(
+    /// WRITER (none: only logged).  The socket's (dev, inode) is read on a blocking thread.
+    pub async fn start(
         dir: &Path,
         sid: &str,
         allow: Vec<Target>,
@@ -363,7 +370,10 @@ impl SessionNet {
         let (tx, rx) = mpsc::channel(16);
         let provider = bind_provider(dir, allow, pinned, tx)?;
         let socket = dir.join(runstav::paths::SESSION_PROXY_SOCKET);
-        let m = std::fs::symlink_metadata(&socket)?;
+        let at = socket.clone();
+        let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&at))
+            .await
+            .map_err(io::Error::other)??;
         let mut tasks = JoinSet::new();
         tasks.spawn(record(rx, sid.to_string(), writer));
         Ok(SessionNet {

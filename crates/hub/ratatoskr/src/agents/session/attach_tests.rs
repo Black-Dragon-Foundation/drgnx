@@ -212,9 +212,9 @@ fn fork_of(source: &str, at: Option<&str>) -> Attach {
 fn fork_keeps_the_lock() {
     saman::block_on_current(async move {
         let fx = Fx::open().await;
-        let (src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
+        let (mut src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
         let source = src.acp.0.to_string();
-        let (l, _rx2) = fx
+        let (mut l, _rx2) = fx
             .launch("mock-claude", &fork_of(&source, None))
             .await
             .expect("a fork");
@@ -240,6 +240,8 @@ fn fork_keeps_the_lock() {
             1,
             "it was a fork"
         );
+        src.end_net().await;
+        l.end_net().await;
         fx.front.end_now().await;
     })
 }
@@ -248,12 +250,13 @@ fn fork_keeps_the_lock() {
 fn fork_failure_falls_back_to_summary() {
     saman::block_on_current(async move {
         let fx = Fx::open().await;
-        let (src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
+        let (mut src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
         let source = src.acp.0.to_string();
         // the provider's transcript is gone
         std::fs::remove_file(fx.dir.path().join("state").join(format!("{source}.json"))).unwrap();
+        src.end_net().await;
         drop(src);
-        let (l, _rx2) = fx
+        let (mut l, _rx2) = fx
             .launch("mock-claude", &fork_of(&source, Some("a-1-1")))
             .await
             .expect("the session lands though its fork does not");
@@ -270,6 +273,7 @@ fn fork_failure_falls_back_to_summary() {
             .prompt(&l.acp, vec![block], None)
             .await
             .expect("the session is alive");
+        l.end_net().await;
         fx.front.end_now().await;
     })
 }
@@ -278,13 +282,14 @@ fn fork_failure_falls_back_to_summary() {
 fn gemini_lands_as_summary() {
     saman::block_on_current(async move {
         let fx = Fx::open().await;
-        let (l, _rx) = fx
+        let (mut l, _rx) = fx
             .launch("mock-gemini", &fork_of("s1", None))
             .await
             .expect("a session");
         assert_eq!(l.level, Some(RestoreLevel::Summary));
         assert!(l.level_why.is_some());
         assert_eq!(fx.logged("g.log", "session/new").await.len(), 1);
+        l.end_net().await;
         fx.front.end_now().await;
     })
 }
@@ -392,6 +397,38 @@ fn a_session_is_busy_until_its_last_step_is_written() {
         // the writer wrote it
         s.flow.written.send_modify(|w| *w += 1);
         assert_eq!(agents.busy_count(), 0, "written: idle again");
+        fx.front.end_now().await;
+    })
+}
+
+/// The hub's end ends each session's network: once `shutdown` returns, the session's `proxy.sock` is gone (the
+/// agent's exit, when it is seen, leaves the network to the hub's end).
+#[test]
+fn the_hubs_end_ends_each_sessions_network() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let p: runstav::methods::agents::StartParams =
+            serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
+        let agents = &fx.front.core.agents;
+        let sid = agents
+            .start(&fx.front, p, &crate::runner::user())
+            .await
+            .expect("a session")
+            .id;
+        let env = fx.front.shell_env.paths_env();
+        let sock = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid)
+            .unwrap()
+            .join(runstav::paths::SESSION_PROXY_SOCKET);
+        assert!(
+            std::fs::symlink_metadata(&sock).is_ok(),
+            "no proxy socket at {}",
+            sock.display()
+        );
+        agents.shutdown().await;
+        assert!(
+            std::fs::symlink_metadata(&sock).is_err(),
+            "the session's proxy socket stays after the hub's end"
+        );
         fx.front.end_now().await;
     })
 }

@@ -1105,6 +1105,7 @@ pub(super) async fn launch_steps(
     // the provider proxy the spec's relay reaches, bound before the spawn; a start that fails below ends it, and its
     // socket with it.  So are the browser's web proxy and CDP broker, for a session with the browser
     let mut net = super::super::net::start_session(front, profile, sid, SESSION_NET)
+        .await
         .map_err(|e| internal(format!("the session's provider proxy: {e}")))?;
     // the steps after the network: a step that fails ends it (its sockets removed on a blocking thread), and a launch
     // that succeeds hands it to the session

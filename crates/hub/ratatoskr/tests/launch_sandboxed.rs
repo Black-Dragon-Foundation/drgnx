@@ -513,7 +513,9 @@ fn a_session_reaches_its_provider_through_the_proxy() {
             let allow =
                 vec![gleipnir::net::host::parse_target(&format!("llm.test:{port}")).unwrap()];
             let pinned = vec![("llm.test".to_string(), std::net::Ipv4Addr::LOCALHOST.into())];
-            let net = SessionNet::start(&dir, &shape.sid, allow, pinned, None).expect("the proxy");
+            let net = SessionNet::start(&dir, &shape.sid, allow, pinned, None)
+                .await
+                .expect("the proxy");
             let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
             if let Some(fd) = launch.status {
                 gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))

@@ -295,6 +295,26 @@ fn a_base_url_is_its_host_and_port() {
     }
 }
 
+/// A network dropped without its end is its owner's bug: the drop panics and does no file work (the socket stays).
+#[test]
+fn an_unended_network_is_reported_not_cleaned_by_its_drop() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = d.path();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sock = dir.join(runstav::paths::SESSION_PROXY_SOCKET);
+        let net = SessionNet::start(dir, "s1", vec![], vec![], None)
+            .await
+            .unwrap();
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(net)));
+        assert!(dropped.is_err(), "an unended network was dropped quietly");
+        assert!(
+            std::fs::symlink_metadata(&sock).is_ok(),
+            "the drop removed the socket"
+        );
+    })
+}
+
 /// The socket is 0600 and serves CONNECT to an allowed (pinned) host; the end closes its listener and its open
 /// tunnels and removes the socket, never a newer session's on the same path; a stale file is replaced.
 #[test]
@@ -310,7 +330,9 @@ fn socket_is_0600_and_closed_with_the_session() {
         let port = upstream.local_addr().unwrap().port();
         let host = format!("allowed.test:{port}");
         let pinned = vec![("allowed.test".to_string(), IpAddr::V4(Ipv4Addr::LOCALHOST))];
-        let net = SessionNet::start(dir, "s1", vec![t(&host)], pinned.clone(), None).unwrap();
+        let net = SessionNet::start(dir, "s1", vec![t(&host)], pinned.clone(), None)
+            .await
+            .unwrap();
         assert_eq!(net.socket(), sock.as_path());
         let mode = std::fs::symlink_metadata(&sock)
             .unwrap()
@@ -350,8 +372,12 @@ fn socket_is_0600_and_closed_with_the_session() {
         assert!(end.is_ok(), "the tunnel outlived the session");
 
         // a session bound again on the same path keeps its socket when the older one goes
-        let old = SessionNet::start(dir, "s1", vec![], vec![], None).unwrap();
-        let new = SessionNet::start(dir, "s1", vec![], vec![], None).unwrap();
+        let old = SessionNet::start(dir, "s1", vec![], vec![], None)
+            .await
+            .unwrap();
+        let new = SessionNet::start(dir, "s1", vec![], vec![], None)
+            .await
+            .unwrap();
         old.end().await;
         assert!(
             std::fs::symlink_metadata(&sock).is_ok(),

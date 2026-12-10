@@ -208,6 +208,7 @@ async fn session(
     };
     let pinned = pins(&front.settings.current().loaded.values);
     let mut net = SessionNet::start(dir, sid, Vec::new(), pinned, None)
+        .await
         .map_err(|e| format!("the check's network: {e}"))?;
     // the check's steps; their network ends after them, whatever they answer (its end removes its sockets on a blocking
     // thread, never in a drop)

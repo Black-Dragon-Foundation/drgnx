@@ -593,6 +593,15 @@ pub struct Launched {
     style: Option<runstav::methods::agents::SessionStyle>,
 }
 
+impl Launched {
+    /// Its network ended: what a launch that no session takes (a test's) does before it goes.
+    pub async fn end_net(&mut self) {
+        if let Some(n) = self.net.take() {
+            n.end().await;
+        }
+    }
+}
+
 async fn insert_row(db: &urdr::Handle, s: &Session) {
     let r = store::record(
         db,
