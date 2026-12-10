@@ -1389,7 +1389,7 @@ fn serve_start_resumes_what_was_paused() {
         fs::remove_file(dir.join(crate::linux::result::RESULT)).unwrap();
         crate::linux::jobexec::disturbed(b, &dir, "paused").unwrap();
         s.paused = vec!["j9".into()];
-        drop(s);
+        s.end(b);
         assert_eq!(
             saman::lock(&calls).unpaused,
             ["j9"],

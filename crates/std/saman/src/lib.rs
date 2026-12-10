@@ -11,6 +11,8 @@
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
 //! - [`Blocking`] and [`entry`]: the token that a call which blocks its thread takes (the helpers of `eitri`, `draugr`
 //!   and `stofn`); an async caller awaits the helper's async form instead.
+//! - [`unwinding`]: a token while the thread unwinds from a panic, the one place a `Drop` may clean up; a guard that
+//!   holds a resource has an explicit end that takes the token.
 //! - [`apart`]: the one way a token step runs async work: on a thread and a runtime of its own, so under any caller
 //!   (never a `block_on` in a function that takes the token; `no-runtime-under-token` refuses it).
 //! - Every starter ([`spawn_thread`], [`spawn_blocking`] and the classes, [`spawn`], [`Executor::spawn`],
@@ -40,7 +42,7 @@ mod carry_tests;
 pub mod tree;
 pub mod wait;
 
-pub use token::{Blocking, entry};
+pub use token::{Blocking, entry, unwinding};
 
 use std::collections::BTreeMap;
 use std::future::Future;

@@ -622,7 +622,24 @@ impl Fixture {
 }
 
 impl Drop for Fixture {
+    /// A fixture ends through [`Fixture::end`] (it reaps a child and removes directories, which a drop never does). A
+    /// row that panics leaves it unended, and its drop cleans up on that unwind only; an unended fixture on the normal
+    /// path is a bug of the row, and fails it.
     fn drop(&mut self) {
+        if self.rt.is_some() && saman::unwinding(|_| self.clean()).is_none() {
+            panic!("a Fixture was dropped without its `end`");
+        }
+    }
+}
+
+impl Fixture {
+    /// The end of the fixture: its sleep is reaped, the directories made as root and the fixture's own are removed, the
+    /// runtime is shut down.
+    pub fn end(mut self) {
+        self.clean();
+    }
+
+    fn clean(&mut self) {
         if let Some(rt) = self.rt.take() {
             if let Some(mut c) = self.sleep.take() {
                 // the group is ended and reaped
@@ -1023,7 +1040,8 @@ mod tests {
                 );
             }
             let root = a.root.clone();
-            drop(a);
+            a.end();
+            b.end();
             assert!(!root.exists(), "the fixture removes itself");
         })
         .unwrap();
@@ -1044,6 +1062,7 @@ mod tests {
                     assert!(!e.message().starts_with("undefined"), "{p}: {e}");
                 }
             }
+            f.end();
         })
         .unwrap();
     }
@@ -1062,6 +1081,7 @@ mod tests {
                 (1, 1),
                 "its own trips are not counted"
             );
+            f.end();
         })
         .unwrap();
     }
@@ -1075,6 +1095,7 @@ mod tests {
             assert!(ask_proxy(&socket, "x.test:443").unwrap().contains(" 403 "));
             assert_eq!(f.proxy_events(), vec!["Denied x.test:443".to_string()]);
             assert_eq!(f.proxy_events(), vec!["Denied x.test:443".to_string()]);
+            f.end();
         })
         .unwrap();
     }
@@ -1117,6 +1138,7 @@ mod tests {
                     format!("Refused Loopback {HOST_LAN}:80"),
                 ]
             );
+            f.end();
         })
         .unwrap();
     }

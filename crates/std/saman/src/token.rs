@@ -39,9 +39,48 @@ pub fn entry<T>(f: impl FnOnce(&Blocking) -> T) -> villa::Result<T> {
     Ok(f(&Blocking::new()))
 }
 
+/// F with a token, only while this thread unwinds from a panic: the one place a `Drop` may clean up. Else (a drop that
+/// runs in the normal course) `None` and F does not run: a guard that holds a resource has an explicit end that takes a
+/// token, and its drop reports an unended guard (a panic unless the thread already panics).
+pub fn unwinding<T>(f: impl FnOnce(&Blocking) -> T) -> Option<T> {
+    std::thread::panicking().then(|| f(&Blocking::new()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A guard whose drop cleans up through `unwinding`.
+    struct Guard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let cleaned = unwinding(|_| self.0.store(true, std::sync::atomic::Ordering::SeqCst));
+            if cleaned.is_none() {
+                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn unwinding_gives_none_outside_a_panic_and_a_token_inside_one() {
+        use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+        assert!(unwinding(|_| ()).is_none());
+        let calm = Arc::new(AtomicBool::new(true));
+        drop(Guard(calm.clone()));
+        assert!(!calm.load(Ordering::SeqCst), "a normal drop ran no cleanup");
+        let hit = Arc::new(AtomicBool::new(false));
+        let guard_flag = hit.clone();
+        let panicked = std::panic::catch_unwind(move || {
+            let _guard = Guard(guard_flag);
+            panic!("the unwind");
+        });
+        assert!(panicked.is_err());
+        assert!(
+            hit.load(Ordering::SeqCst),
+            "the unwinding drop ran its cleanup"
+        );
+    }
 
     #[test]
     fn a_plain_thread_gets_a_token() {

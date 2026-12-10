@@ -1821,7 +1821,7 @@ mod tests {
         .unwrap();
     }
 
-    /// A `sleep` the parent started, for the /proc rows; killed when dropped.
+    /// A `sleep` the parent started, for the /proc rows; ended by [`Sleeper::end`].
     struct Sleeper {
         pool: saman::Executor,
         child: draugr::Child,
@@ -1850,11 +1850,9 @@ mod tests {
         fn pid(&self) -> String {
             self.child.id().to_string()
         }
-    }
-
-    impl Drop for Sleeper {
-        fn drop(&mut self) {
-            // the group is ended and reaped
+        /// The end of the sleeper: its group is ended and reaped (a test that fails before it leaves a `sleep` that ends
+        /// itself after a minute).
+        fn end(mut self) {
             if let Err(e) = self
                 .pool
                 .block_on(self.child.wait_deadline(std::time::Duration::ZERO))
@@ -1882,6 +1880,9 @@ mod tests {
                 restrict(b, &reduced_plan_in(dir.path()), None).unwrap();
                 assert_eq!(errno(std::fs::read(&environ)), Some(libc::EACCES));
             });
+            if let Some(s) = s {
+                s.end();
+            }
         })
         .unwrap();
     }
@@ -1903,6 +1904,9 @@ mod tests {
                     .expect("the gap: cmdline readable");
                 assert_eq!(cmdline, b"sleep\x0060\x00");
             });
+            if let Some(s) = s {
+                s.end();
+            }
         })
         .unwrap();
     }

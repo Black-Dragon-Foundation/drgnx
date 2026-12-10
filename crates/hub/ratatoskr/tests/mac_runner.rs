@@ -73,11 +73,8 @@ struct Report {
 
 impl Drop for Report {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
-        // the drop runs on the test's own thread, so it may hold a token
-        annall::done(saman::entry(|b| self.print(b)), "mac_runner");
+        // a report is for a failed wait: the unwind of the test's own thread is the one place a drop holds a token
+        saman::unwinding(|b| self.print(b));
     }
 }
 
