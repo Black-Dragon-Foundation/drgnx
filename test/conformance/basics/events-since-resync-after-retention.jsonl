@@ -1,0 +1,11 @@
+{"scenario": "basics/events-since-resync-after-retention", "requires": ["v1"], "doc": "events/since tells a cursor below the highest event id the retention removed (kv event-floor) to read the log again: resync true. A cursor at the floor, or at 0, gets no flag."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql", "sql": ["insert into kv (key, value) values ('event-floor', '5')", "insert into event (id, at, kind, summary) values (6, 1.5, 'note', 'six')", "insert into event (id, at, kind, summary) values (7, 2.5, 'note', 'seven')"]}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "events/since", "params": {"since": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"since": 2, "last": 7, "resync": true, "events": [{"id": 6, "kind": "note", "summary": "six"}, {"id": 7, "kind": "note", "summary": "seven"}]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "events/since", "params": {"since": 5}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"since": 5, "last": 7, "resync": "$absent", "events": [{"id": 6}, {"id": 7}]}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "events/since", "params": {"since": 0}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"since": 0, "last": 7, "resync": "$absent", "events": [{"id": 6}, {"id": 7}]}}}

@@ -511,7 +511,7 @@ impl Queue {
     }
 
     /// Looks at the graph now: every edge that appeared or went since the last look is one event, written to
-    /// `graph_event` (migration 19), not kept in memory; the events older than 14 days are dropped daily.
+    /// `graph_event` (migration 19), not kept in memory; the retention drops the old ones ([`jb::retention`]).
     pub(super) fn graph_tick_in(&self, st: &mut Core, now: u64) {
         self.graph_in(st, now);
     }
@@ -539,17 +539,10 @@ impl Queue {
         if events.is_empty() {
             return;
         }
-        let prune = now.saturating_sub(st.graph_pruned) >= 24 * 3600;
-        if prune {
-            st.graph_pruned = now;
-        }
         Self::persist(
             st,
             Box::new(move |c| {
                 super::graph::save(c, &events)?;
-                if prune {
-                    super::graph::prune(c, now)?;
-                }
                 Ok(())
             }),
         );

@@ -428,6 +428,10 @@ pub struct EventsPage {
     pub last: u64,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub events: Vec<EventRow>,
+    /// `true` when the retention removed events after `since`: the client reads the log again from 0 (retention, hub
+    /// supervisor design S4). Absent when its cursor is whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resync: Option<bool>,
 }
 
 /// One variable from the user's login shell.

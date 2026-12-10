@@ -1,4 +1,4 @@
--- work.db as the hub makes it (norn::schema, schema 20): the graph, the coordination tables, the views.
+-- work.db as the hub makes it (norn::schema, schema 21): the graph, the coordination tables, the views.
 -- A test or conformance case that puts a work.db in place before the hub starts runs this first (`sql_file`); the hub
 -- then opens it as it is. `the_fixture_is_the_schema` (norn::schema) fails when it drifts from the code.
 
@@ -187,6 +187,10 @@ create table held_copy (
   at real not null default 0
 );
 
+create table spend_day (day integer not null, job text, task text, agent text, provider text, model text,
+  input integer not null, output integer not null, cost real not null, requests integer not null, tx integer);
+create index spend_day_job on spend_day(job);
+
 create view node as
 select e.id as id, e.kind as kind, e.title as title,
   json_extract(e.data, '$.path') as path,
@@ -254,6 +258,6 @@ select json_extract(e.data, '$.n') as n,
 from entity e
 where e.retired_tx is null and e.kind = 'decision';
 
-insert into kv (key, value) values ('schema', '20');
+insert into kv (key, value) values ('schema', '21');
 insert into kv (key, value) values ('compat-read', '6');
 insert into kv (key, value) values ('instance', 'fixture');

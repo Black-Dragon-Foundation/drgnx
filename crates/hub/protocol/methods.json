@@ -3178,6 +3178,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "resync": {
+            "description": "`true` when the retention removed events after `since`: the client reads the log again from 0 (retention, hub\nsupervisor design S4). Absent when its cursor is whole.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "since": {
             "format": "uint64",
             "minimum": 0,
@@ -17995,6 +18002,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "resync": {
+            "description": "`true` when the retention removed events after `since`: the client reads the log again from 0 (retention, hub\nsupervisor design S4). Absent when its cursor is whole.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "since": {
             "format": "uint64",
@@ -61093,5 +61107,5 @@
   "proto": 1,
   "proto_min": 1,
   "records": 2,
-  "schema": 20
+  "schema": 21
 }

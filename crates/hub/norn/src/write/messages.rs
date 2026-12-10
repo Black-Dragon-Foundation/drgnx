@@ -14,6 +14,15 @@ pub const PAIR_RATE: i64 = 6;
 /// Message states in order; `held` stands apart (`drgnx-coord--states`).
 const STATES: [&str; 5] = ["queued", "sending", "delivered", "read", "acted"];
 
+/// Message ID removed once it is in the archive (retention): only one older than BEFORE that is not `queued` or `sending`.
+/// How many rows.
+pub(crate) fn delete_archived(tx: &WTx<'_>, id: i64, before: f64) -> Result<usize, CoordError> {
+    Ok(tx.sql().execute(
+        "delete from message where id = ?1 and at < ?2 and state not in ('queued', 'sending')",
+        (id, before),
+    )?)
+}
+
 /// What `drgnx-coord-send` takes.  `sender` `None` is the user's own Emacs.
 #[derive(Debug, Clone, Default)]
 pub struct Send {

@@ -337,6 +337,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             super::check_memory_high(n).map_err(|m| refused("", m.message()))?;
             values.agents_browser_memory_high = n;
         }
+        other if super::retention::is_key(other) => {
+            let n: u64 = de(v)?;
+            if n == 0 {
+                return Err(refused("", "days or rows, at least 1"));
+            }
+            super::retention::set(other, n, &mut values.retention);
+        }
         other => return Err(refused("", format!("{other} is not a runtime setting"))),
     }
     Ok(())
@@ -506,6 +513,9 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.browser-once-window" => json!(values.agents_browser_once_window),
         "agents.session-memory" => json!(values.agents_session_memory),
         "agents.browser-memory-high" => json!(values.agents_browser_memory_high),
+        other if super::retention::is_key(other) => {
+            json!(super::retention::get(other, &values.retention)?)
+        }
         _ => return None,
     })
 }

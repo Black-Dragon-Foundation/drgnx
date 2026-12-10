@@ -733,6 +733,7 @@ impl Queue {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         fresh.sizing = st.sizing.take();
         fresh.wait_limit = st.wait_limit.take();
+        fresh.retention = st.retention.take();
         // what no store holds carries over: the ends given outside a tick, the disk register's sources and the
         // telemetry watchers (the hub's start gave them, and the runners' links stay)
         fresh.outbox = std::mem::take(&mut st.outbox);

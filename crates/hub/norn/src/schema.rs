@@ -148,6 +148,15 @@ create table held_copy (
 );
 "#;
 
+/// 20 to 21 (hub supervisor design, S4): the spend of the days past `retention.spend-days`, one row for each day, job, task,
+/// agent, provider and model, written only by the retention (`write::spend::roll_up`). `requests` is the count of requests
+/// the row stands for; every reader of the budgets adds this table to `spend` (`read::spend`).
+const SPEND_DAY: &str = "
+create table spend_day (day integer not null, job text, task text, agent text, provider text, model text,
+  input integer not null, output integer not null, cost real not null, requests integer not null, tx integer);
+create index spend_day_job on spend_day(job);
+";
+
 /// Schema 6's five tables as views over the graph's current, non-retired rows, with their exact columns in order.
 fn views() -> String {
     format!(
@@ -226,7 +235,7 @@ where e.retired_tx is null and e.kind = 'decision';
 /// The manager adds `schema`, `instance`, `applied` and (after a rebuild) `rebuilt` to `kv`.
 fn create() -> String {
     format!(
-        "{GRAPH_DDL}\n{TABLES}\n{}\ninsert into kv (key, value) values ('compat-read', '{COMPAT_READ}');",
+        "{GRAPH_DDL}\n{TABLES}\n{SPEND_DAY}\n{}\ninsert into kv (key, value) values ('compat-read', '{COMPAT_READ}');",
         views()
     )
 }
@@ -239,9 +248,13 @@ pub static CHAIN: urdr::Schema = urdr::Schema {
     place: urdr::schema::Place::One(urdr::schema::Root::Data, "work.db"),
     class: urdr::schema::Class::Source,
     number: urdr::schema::NumberIn::WorkKv,
-    base: SCHEMA,
+    base: 20,
     create,
-    steps: &[],
+    steps: &[urdr::schema::Step {
+        to: 21,
+        up: urdr::schema::Up::Sql(SPEND_DAY),
+        foreign_keys_off: false,
+    }],
     refill: urdr::schema::Refill::Records,
 };
 
@@ -440,6 +453,38 @@ mod tests {
             urdr::meta(&fixture, "schema").unwrap(),
             Some(SCHEMA.to_string())
         );
+    }
+
+    /// A file of schema 20 (before `spend_day`) is moved forward by the schema manager, with its rows kept.
+    #[test]
+    fn a_file_of_schema_20_is_moved_forward_and_keeps_its_spend() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make_file(b, &file).unwrap();
+            let c = Connection::open(&file).unwrap();
+            c.execute_batch(
+                "drop table spend_day; update kv set value = '20' where key = 'schema';
+                 insert into spend (at, job, provider, input, output, cost, status) values (1, 'j', 'p', 3, 4, 0.5, 200);",
+            )
+            .unwrap();
+            drop(c);
+            let rule = open_rule(b, &file);
+            let mut conn = Connection::open(&file).unwrap();
+            assert_eq!(rule(b, &mut conn, &file), OpenOutcome::Ready { schema: SCHEMA });
+            let days: i64 = conn
+                .query_row("select count(*) from spend_day", [], |r| r.get(0))
+                .unwrap();
+            let spend: i64 = conn
+                .query_row("select input from spend", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!((days, spend), (0, 3));
+            assert_eq!(
+                urdr::meta(&conn, "schema").unwrap(),
+                Some(SCHEMA.to_string())
+            );
+        })
+        .unwrap();
     }
 
     /// work.db is a source store: a file of another schema, older or newer, is refused at hub start and left as it is

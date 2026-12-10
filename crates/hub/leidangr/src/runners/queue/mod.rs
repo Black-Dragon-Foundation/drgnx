@@ -795,8 +795,6 @@ fn is_canary(job: &str) -> bool {
 /// How often this machine's disk guard passes, seconds (a runner's serve does it as often).
 const LOCAL_DISK_EVERY_S: u64 = 600;
 
-/// How long an ended job stays in the job store (`jobs.ended-days`, until its setting comes): a week.
-const ENDED_KEPT_S: u64 = 7 * 24 * 3600;
 /// How long a pass is kept: it goes with its job ([`jb::Store::prune`]), so this is how old an ended job `jobs records
 /// prune` drops.
 const PASSES_KEPT_S: u64 = forseti::passkey::PRUNE_DAYS * 24 * 3600;
@@ -1225,6 +1223,10 @@ pub type QuietRead = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 /// How long a job may show no life before it is called quiet, minutes, when the settings are not read (the default of
 /// `jobs.quiet-minutes`).
 pub const QUIET_MINUTES: u64 = 10;
+
+/// The reader of the job store's `retention.*` and `jobs.ended-days` bounds as the settings say now
+/// ([`Queue::read_retention`]).
+pub type RetentionRead = std::sync::Arc<dyn Fn() -> jb::retention::Bounds + Send + Sync>;
 
 /// The reader of the `jobs.sizing` table as the settings say now ([`Queue::read_sizing`]).
 pub type SizingRead = std::sync::Arc<dyn Fn() -> Value + Send + Sync>;
@@ -2733,6 +2735,12 @@ impl Queue {
     /// once).
     pub fn read_quiet_minutes(&self, read: QuietRead) {
         self.setup_tell(move |_, _, st| st.quiet_minutes = Some(read));
+    }
+
+    /// The job store's bounds from now on, as READ says at each run of the retention (never kept: a change applies at
+    /// once).
+    pub fn read_retention(&self, read: RetentionRead) {
+        self.setup_tell(move |_, _, st| st.retention = Some(read));
     }
 
     /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).

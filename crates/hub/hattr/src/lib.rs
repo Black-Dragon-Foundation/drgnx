@@ -24,6 +24,7 @@ pub mod matrix;
 pub mod overrides;
 pub mod profiles;
 pub mod providers;
+pub mod retention;
 mod store;
 pub mod styles;
 pub mod trust;
@@ -516,6 +517,71 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         S,
         "The writing style every agent session and the chat role gets: a style's name, or empty for none.",
     ),
+    setting(
+        "retention.outbox-days",
+        S,
+        "Days an acknowledged or lost outbox row is kept (a pending row never goes).",
+    ),
+    setting(
+        "retention.req-days",
+        S,
+        "Days the outcome of a command is kept for a replay (at least the clients' retry horizon).",
+    ),
+    setting(
+        "jobs.ended-days",
+        S,
+        "Days an ended job, with its history, is kept.",
+    ),
+    setting(
+        "retention.job-check-days",
+        S,
+        "Days an ended check is kept (an open check never goes).",
+    ),
+    setting(
+        "retention.disk-evictions-days",
+        S,
+        "Days a record of a removal on a runner's disk is kept.",
+    ),
+    setting(
+        "retention.disk-evictions-rows",
+        S,
+        "The most removal records kept; the oldest go first.",
+    ),
+    setting(
+        "retention.graph-event-days",
+        S,
+        "Days the resource graph's events are kept (the state before the cut is kept too).",
+    ),
+    setting(
+        "retention.event-days",
+        S,
+        "Days an event of the work log is kept (questions, answers and decisions never go).",
+    ),
+    setting(
+        "retention.event-rows",
+        S,
+        "The most events of the work log kept; the oldest unprotected go first.",
+    ),
+    setting(
+        "retention.step-detail-days",
+        S,
+        "Days the detail of a step of an ended session is kept.",
+    ),
+    setting(
+        "retention.step-days",
+        S,
+        "Days a step of an ended session is kept (a step a history operation names stays).",
+    ),
+    setting(
+        "retention.spend-days",
+        S,
+        "Days a spend row is kept as it is; older rows are summed into one row per day, job, task, agent and model.",
+    ),
+    setting(
+        "retention.message-days",
+        S,
+        "Days a sent message stays in the store; older ones are appended to a monthly archive file first.",
+    ),
 ];
 
 /// `search.rules`: the table `{include = [GLOB…], ignore = [GLOB…], no-embed = [GLOB…]}` as a layer; any other key is
@@ -724,6 +790,8 @@ pub struct RuntimeValues {
     pub agents_hook_stop_decisions: Vec<String>,
     /// `ai.writing-style`: the name of the writing style every agent session and the chat role gets (empty: none).
     pub ai_writing_style: String,
+    /// The retention keys (`retention.*` and `jobs.ended-days`): how long the tables that grow keep their rows.
+    pub retention: retention::Retention,
 }
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with
