@@ -112,7 +112,7 @@ fn show_context_shows_a_hidden_right_and_overlays_a_folded_one() {
         Some("i1")
     );
     assert_eq!(focus(&wb, w), Focus::Right);
-    let (mut wb, w) = wb_at(1500, 900);
+    let (mut wb, w) = wb_at(1400, 900);
     assert_eq!(wb.fold(w).unwrap().right, SideFold::Folded);
     wb.show_context(w, tgt("agents", Some("s1")), true, U)
         .unwrap();

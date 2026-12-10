@@ -35,7 +35,8 @@ fn f6_cycles_left_center_groups_right_bottom_skipping_hidden() {
 
 #[test]
 fn f6_on_a_folded_side_opens_its_overlay() {
-    let (mut wb, w) = wb_at(1500, 900);
+    // 1400 px: the right folds (the centre would be 668 < 760), the left stays open
+    let (mut wb, w) = wb_at(1400, 900);
     let g = ag(&wb, w);
     wb.focus(w, FocusTarget::Group(g), U).unwrap();
     wb.cycle_region(w, Dir::Next, U).unwrap();
@@ -51,7 +52,7 @@ fn f6_on_a_folded_side_opens_its_overlay() {
 
 #[test]
 fn the_rail_and_strips_are_never_focus() {
-    let (mut wb, w) = wb_at(1500, 900);
+    let (mut wb, w) = wb_at(1400, 900);
     assert!(wb.focus(w, FocusTarget::Region(Region::Rail), U).is_err());
     wb.focus(w, FocusTarget::Region(Region::Right), U).unwrap();
     assert!(

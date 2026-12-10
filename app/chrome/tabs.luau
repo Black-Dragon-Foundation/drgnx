@@ -30,7 +30,9 @@ ui.present("Group", function(ui, g)
     end
     return k
   end
-  ui.row({ height = 34, gap = 2, pad = { x = 6 }, fill = "panel", role = "toolbar", label = "Tabs" }, function(ui)
+  -- the strip has no fill of its own: a card's surface is the panel colour (`Level::Raised`) in every theme, and a square
+  -- fill over it would cover the card's rounded top corners (the kit has one radius a block, no corner by corner)
+  ui.row({ height = 34, gap = 2, pad = { x = 6 }, role = "toolbar", label = "Tabs" }, function(ui)
     ui.switch(key, function(ui)
       local active = ui.field(g, "active")
       local tabs = ui.items(ui.field(g, "tabs"))
