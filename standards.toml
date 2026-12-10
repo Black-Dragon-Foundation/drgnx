@@ -224,8 +224,34 @@ clippy = [
 # `block_on` there panics when the caller is under one); its async work goes through `saman::apart`, the only form
 # `join-in-drop`: an `impl Drop` never joins a thread or waits on a `blocking_send`; a thread's owner ends through
 # `saman::owner::ThreadEnd`, ended by its holder, and its drop only reports
-scan = ["no-blocking-recv-on-ui", "no-runtime-under-token", "join-in-drop"]
+# `no-token-in-drop`: an `impl Drop` makes no token (`saman::entry`, `Blocking::new`, a `block_on`); `saman::unwinding`
+# is its one form, a token only while the thread unwinds from a panic
+# `no-lazy-open`: the closure of a `get_or_init` or `LazyLock::new` opens nothing named in `[concurrency.opens]`; the
+# owner opens at its start, before it serves
+scan = [
+    "no-blocking-recv-on-ui",
+    "no-runtime-under-token",
+    "join-in-drop",
+    "no-token-in-drop",
+    "no-lazy-open",
+]
 conformance = "crates/std/saman/tests/conformance.rs"
+
+# The APIs that open a store, a file, a socket or a child (`no-lazy-open`). The table names APIs, never call sites; the
+# last segment may end in `*`.
+[concurrency.opens]
+apis = [
+    "urdr::open_store",
+    "urdr::open_readonly",
+    "urdr::Store::spawn",
+    "rusqlite::Connection::open*",
+    "eitri::open_*",
+    "eitri::create_*",
+    "eitri::fs::open*",
+    "eitri::fs::create*",
+    "stofn::bind_socket*",
+    "draugr::spawn*",
+]
 
 [[standard]]
 id = "data-hygiene"
