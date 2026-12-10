@@ -1563,7 +1563,10 @@ fn query_check_is_stat_bound_and_coalesced() {
             assert_eq!(tree_live(&p, &key).await.state, not_watched);
             let before = tree_live(&p, &key).await.checks;
             edit(b, &trees[0], "core/f1.el", "dirty-fn");
-            // a burst: the queries ask together, and each waits for the check that answers for it
+            // a burst: the base's listing waits until all three asks have come, so they ask together, and each waits for
+            // the check that answers for it
+            p.hold_base_listing(3);
+            let listings = p.base_listings();
             let burst = tokio::join!(
                 p.view_for(&trees[0], false),
                 p.view_for(&trees[0], false),
@@ -1577,12 +1580,14 @@ fn query_check_is_stat_bound_and_coalesced() {
             }
             p.settle_trees().await;
             let l = tree_live(&p, &key).await;
-            // each ask reaches the tree's check after the base's gate, whose listing runs one at a time (it shares one
-            // incremental snapshot): the asks overlap the check in flight or follow it, so each one is served by a check
-            // that began after it asked (the answers are exact), and no ask starts more than one
+            assert_eq!(
+                p.base_listings() - listings,
+                1,
+                "the asks of a burst share one base listing"
+            );
             assert!(
-                (before + 1..=before + 3).contains(&l.checks),
-                "at least one check, and no more than one for each of the 3 asks: {}",
+                (before + 1..=before + 2).contains(&l.checks),
+                "the check, and at most one after it, for the burst: {}",
                 l.checks - before
             );
             assert!(

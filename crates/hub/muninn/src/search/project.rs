@@ -663,6 +663,17 @@ impl Project {
         self.inner.status.subscribe()
     }
 
+    /// Test-hooks: the next listing of the base's gate waits until N asks have come to the gate, so a burst is one
+    /// listing for all of them (the order is forced by the count, not by time).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_base_listing(&self, _asks: u64) {}
+
+    /// Test-hooks: how many listings the base's gate ran for its asks.
+    #[cfg(feature = "test-hooks")]
+    pub fn base_listings(&self) -> u64 {
+        0
+    }
+
     /// Test-hooks: what tier 2's loop itself last did. The status says a user's pause at once; the loop says it only
     /// when it reaches its gates, after the batch in flight is written.
     #[cfg(feature = "test-hooks")]
