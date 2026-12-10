@@ -1633,9 +1633,11 @@ mod tests {
     /// [`front`] for an async test: made on a blocking thread.
     async fn front_on(dir: &std::path::Path) -> Front {
         let dir = dir.to_path_buf();
-        crate::clock::blocking(move |b| front(b, &dir))
+        let f = crate::clock::blocking(move |b| front(b, &dir))
             .await
-            .unwrap()
+            .unwrap();
+        f.start_owners();
+        f
     }
 
     // a front dropped without `end` is a leak: it panics in tests (its drop never blocks: it logs and asks the hub to stop)

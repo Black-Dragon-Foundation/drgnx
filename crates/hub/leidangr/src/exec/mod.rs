@@ -820,8 +820,6 @@ pub struct Runner {
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
     starting: Mutex<Vec<PathBuf>>,
     unsettled: Arc<Unsettled>,
-    /// The runner's ordered owners (the freezes' turns), started by [`Runner::open`], ended by [`Runner::stop_tasks`].
-    owners: saman::tree::Tree,
     /// test-hooks: a merge gate asked about a tree and found a run with no result yet ([`Runner::held_start`] waits for
     /// it). A permit, so the order of the two never matters.
     #[cfg(feature = "test-hooks")]
@@ -845,8 +843,6 @@ impl Runner {
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
             unsettled: Arc::default(),
-            // strict: an opened runner that is dropped before `stop_tasks` is a leak that fails the test
-            owners: saman::tree::Tree::strict("exec-owners", saman::tree::Mode::InOrder),
             #[cfg(feature = "test-hooks")]
             gate_waited: tokio::sync::Notify::new(),
         }
@@ -1125,7 +1121,8 @@ impl Runner {
                 tasks: crate::clock::Shots::unowned(),
                 owner: Mutex::new(Some(owner)),
             });
-            inner.freezing.start(&self.owners);
+            // the freezes' turns: the runner's own owner, ended by `stop_tasks` (or the runner's drop)
+            inner.freezing.start_scoped();
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
             let editors = inner.hooks.editors.clone();
@@ -1161,7 +1158,10 @@ impl Runner {
         let Some(inner) = self.inner.get() else {
             return;
         };
-        self.owners.stop(&saman::Cancel::new()).await;
+        let freezing = inner.freezing.end().await;
+        if !freezing.is_clean() {
+            tracing::warn!("runners: the freezes' owner did not end cleanly: {freezing}");
+        }
         let end = inner.tasks.stop().await;
         if !end.is_clean() {
             tracing::warn!("runners: a task did not end cleanly: {end}");

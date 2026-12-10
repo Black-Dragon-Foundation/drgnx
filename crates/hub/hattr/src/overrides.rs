@@ -714,6 +714,8 @@ mod tests {
         kept: urdr::Handle,
         _store: urdr::Store,
         _decisions: urdr::Store,
+        /// The tree of the settings' owner of turns: each runtime of a test starts it ([`settings`]).
+        owners: saman::tree::Tree,
     }
 
     fn rig(b: &saman::Blocking, text: &str) -> Rig {
@@ -729,6 +731,7 @@ mod tests {
             kept,
             _store,
             _decisions,
+            owners: saman::tree::Tree::new("hattr-test", saman::tree::Mode::Together),
         }
     }
 
@@ -760,6 +763,8 @@ mod tests {
         let s = std::sync::Arc::new(Settings::new());
         s.open(r.dir.path().to_path_buf(), r.db.clone());
         s.keep_overrides(r.kept.clone());
+        // the owner of the turns runs on this runtime
+        s.start_turns(&r.owners);
         s.refresh().await;
         s
     }

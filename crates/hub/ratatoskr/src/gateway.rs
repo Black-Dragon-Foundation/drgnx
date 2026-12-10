@@ -1527,6 +1527,7 @@ mod tests {
             WorkDb::spawn(dir.path().join("work.db")).unwrap(),
             coord.clone(),
         );
+        front.start_owners();
         let env = runstav::paths::Env::new(&[("TMPDIR", dir.path().to_str().unwrap())], front.uid);
         front.mcp.open_store(env, socket, db.clone());
         front.gate.open_store(db);

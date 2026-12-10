@@ -608,7 +608,9 @@ mod tests {
             settings,
             _store,
             _dir: dir,
+            owners: saman::tree::Tree::new("records-fixture", saman::tree::Mode::Together),
         };
+        f.start();
         f.import(only, false).await;
         (f, p)
     }

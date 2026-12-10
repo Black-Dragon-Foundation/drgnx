@@ -7,7 +7,9 @@
 //!
 //! - **Start.** An owner is made with [`Ordered::new`], where its part is made (no runtime needed), and started once by
 //!   [`Ordered::start`], which puts its task in the stop tree: the part's own start does it, never a first job. A
-//!   job queued before the start gets a [`villa::Kind::Unavailable`] error ("not started"), never a wait.
+//!   job queued before the start gets a [`villa::Kind::Unavailable`] error ("not started"), never a wait. A part that
+//!   is itself an owner in the stop tree starts its owner with [`Ordered::start_scoped`] and ends it with
+//!   [`Ordered::end`] in its own end.
 //! - **Order.** [`Ordered::run`] queues the job after every job queued before it and returns its output.
 //! - **A caller that is dropped.** A job that was queued runs to its end: no half-done state. Work that must stop early
 //!   takes a [`crate::Cancel`] that the job checks at its awaits.
@@ -73,9 +75,26 @@ impl Ordered {
         self.start_with(tree, |name, fut| handle.spawn(name, fut))
     }
 
-    fn start_with(
+    /// The task started on the runtime the caller runs in, with no tree: for a part that is an owner in the stop tree
+    /// itself and ends this one with its own end ([`Ordered::end`]). The task also ends when the last handle is dropped
+    /// (the part's drop), never earlier. Once: a second start changes nothing and says so (false).
+    pub fn start_scoped(&self) -> bool {
+        self.begin(spawn)
+    }
+
+    /// The scoped owner ended: the job that runs finishes, the ones queued end, and the task is awaited. Nothing to wait
+    /// for when the owner never started or ended before.
+    pub async fn end(&self) -> End {
+        self.0.stop.cancel();
+        let task = lock(&self.0.task).take();
+        match task {
+            Some(task) => End::of_task(task.await),
+            None => End::Stopped,
+        }
+    }
+
+    fn begin(
         &self,
-        tree: &Tree,
         spawn_task: impl FnOnce(&'static str, Pin<Box<dyn Future<Output = ()> + Send>>) -> Task<()>,
     ) -> bool {
         let (queue, rx) = mpsc::unbounded_channel();
@@ -84,6 +103,17 @@ impl Ordered {
         }
         let task = spawn_task(self.0.name, Box::pin(consume(rx, self.0.stop.clone())));
         *lock(&self.0.task) = Some(task);
+        true
+    }
+
+    fn start_with(
+        &self,
+        tree: &Tree,
+        spawn_task: impl FnOnce(&'static str, Pin<Box<dyn Future<Output = ()> + Send>>) -> Task<()>,
+    ) -> bool {
+        if !self.begin(spawn_task) {
+            return false;
+        }
         let shared = self.0.clone();
         tree.add(Spec::new(self.0.name, Kind::Task), move || {
             shared.stop.cancel();
@@ -120,6 +150,15 @@ impl Ordered {
         }
         // the reply sender is dropped unsent when the job is ended unrun (the stop, a panic, the runtime's end)
         got.await.map_err(|_| ended())
+    }
+
+    /// Whether the owner has started and its task still runs (not stopped, not ended with its runtime).
+    pub fn running(&self) -> bool {
+        self.0.queue.get().is_some()
+            && !self.0.stop.is_cancelled()
+            && lock(&self.0.task)
+                .as_ref()
+                .is_some_and(|task| !task.is_finished())
     }
 
     /// Let the job that runs finish, and end every job still queued. Idempotent.

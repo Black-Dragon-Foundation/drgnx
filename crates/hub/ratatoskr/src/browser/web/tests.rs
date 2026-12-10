@@ -44,6 +44,7 @@ async fn front(dir: &Path) -> Front {
         // lenient: this front serves no hub, so no owner of its tree outlives the test
         saman::tree::Tree::new("test-front", saman::tree::Mode::InOrder),
     );
+    f.start_owners();
     f.writer
         .write(&user(), "coord/open", |_| Ok(()))
         .await

@@ -302,6 +302,8 @@ struct Rig {
     _decisions: urdr::Store,
     settings: Arc<Settings>,
     plugins: Plugins,
+    /// The tree of the settings' owner of turns, which runs on the test's runtime.
+    _owners: saman::tree::Tree,
 }
 
 async fn rig() -> Rig {
@@ -310,6 +312,8 @@ async fn rig() -> Rig {
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
     settings.keep_overrides(kept.clone());
+    let owners = saman::tree::Tree::new("hooks-test", saman::tree::Mode::Together);
+    settings.start_turns(&owners);
     settings.refresh().await;
     let plugins = Plugins::default();
     plugins.open(dir.path().join("plugins"), db, kept, settings.clone());
@@ -319,6 +323,7 @@ async fn rig() -> Rig {
         _decisions: decisions,
         settings,
         plugins,
+        _owners: owners,
     }
 }
 

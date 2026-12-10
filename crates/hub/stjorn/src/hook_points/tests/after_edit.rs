@@ -45,6 +45,8 @@ pub(super) struct Rig {
     pub(super) plugins: Plugins,
     _store: urdr::Store,
     _decisions: urdr::Store,
+    /// The tree of the settings' owner of turns, which runs on the test's runtime.
+    _owners: saman::tree::Tree,
 }
 
 pub(super) async fn rig(approved: &[&str]) -> Rig {
@@ -53,6 +55,8 @@ pub(super) async fn rig(approved: &[&str]) -> Rig {
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
     settings.keep_overrides(kept.clone());
+    let owners = saman::tree::Tree::new("hooks-test", saman::tree::Mode::Together);
+    settings.start_turns(&owners);
     settings.refresh().await;
     let plugins = Plugins::default();
     let root = dir.path().join("data").join("plugins");
@@ -89,6 +93,7 @@ pub(super) async fn rig(approved: &[&str]) -> Rig {
         plugins,
         _store: store,
         _decisions: decisions,
+        _owners: owners,
     }
 }
 

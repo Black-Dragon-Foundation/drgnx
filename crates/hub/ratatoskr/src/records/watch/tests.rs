@@ -4,11 +4,9 @@
 use super::*;
 use std::sync::Mutex;
 
-/// [`stjorn::records::fixture::fix`] from async code: one blocking hop.
+/// [`stjorn::records::fixture::fixed`]: one blocking hop, and the owners of the fixture start.
 async fn fix() -> stjorn::records::fixture::Fix {
-    crate::clock::blocking(stjorn::records::fixture::fix)
-        .await
-        .unwrap()
+    stjorn::records::fixture::fixed().await
 }
 
 const PLAN: &str = "# W\n\n### Task 1: a\n\n- [ ] x\n";

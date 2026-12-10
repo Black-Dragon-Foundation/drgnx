@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use saman::ordered::Ordered;
-use saman::tree::{End, Mode, Tree};
+use saman::tree::{Mode, Tree};
 use saman::{Executor, lock};
 use tokio::sync::oneshot;
 
@@ -158,12 +158,43 @@ fn an_owner_whose_runtime_ended_stays_ended() {
 }
 
 #[test]
+fn a_scoped_owner_runs_jobs_after_its_start_and_ends_with_its_part() {
+    let (before, running, after, ended, again) = run(async {
+        let owner = Ordered::new("scoped");
+        let before = owner.run(async { 1 }).await;
+        assert!(owner.start_scoped());
+        assert!(!owner.start_scoped(), "started once");
+        let running = owner.run(async { 2 }).await.unwrap();
+        let alive = owner.running();
+        let end = owner.end().await;
+        let after = owner.run(async { 3 }).await;
+        // a part that is dropped ends its owner with it: the task is gone when the last handle is
+        let other = Ordered::new("scoped-dropped");
+        assert!(other.start_scoped());
+        assert!(other.running());
+        drop(other);
+        (
+            before,
+            running,
+            after,
+            (alive, end.is_clean()),
+            owner.running(),
+        )
+    });
+    assert_eq!(before.unwrap_err().kind(), villa::Kind::Unavailable);
+    assert_eq!(running, 2);
+    assert_eq!(after.unwrap_err().kind(), villa::Kind::Cancelled);
+    assert_eq!(ended, (true, true));
+    assert!(!again, "an owner that ended does not run");
+}
+
+#[test]
 fn the_trees_stop_ends_its_owner_as_stopped() {
     let (stopped, refused) = run(async {
         let (tree, owner) = started("ordered-in-tree");
         assert_eq!(owner.run(async { 7 }).await.unwrap(), 7);
         let ends = tree.stop(&saman::Cancel::new()).await;
-        let stopped = ends.len() == 1 && matches!(ends[0].1, End::Stopped);
+        let stopped = ends.len() == 1 && ends[0].1.is_clean();
         (stopped, owner.run(async { 8 }).await.is_err())
     });
     assert!(stopped);

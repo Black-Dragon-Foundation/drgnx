@@ -35,7 +35,9 @@ impl Fx {
 
     /// [`Fx::new`] from async code: one blocking hop.
     pub async fn open() -> Fx {
-        crate::clock::blocking(Fx::new).await.unwrap()
+        let fx = crate::clock::blocking(Fx::new).await.unwrap();
+        fx.front.start_owners();
+        fx
     }
 
     /// The hub ends and a new one starts on the same folder (its settings as they are): the sessions its rows keep
@@ -53,6 +55,7 @@ impl Fx {
         let fx = crate::clock::blocking(move |b| Fx::at(b, dir))
             .await
             .unwrap();
+        fx.front.start_owners();
         fx.front.refresh_settings().await;
         fx.front.core.agents.resume_all(&fx.front).await;
         fx

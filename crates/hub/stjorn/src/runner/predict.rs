@@ -249,6 +249,9 @@ pub struct Live {
     /// One check job at a time, in the order the edits closed: the first clash a pair gets names the first file
     /// edited, whatever batch each edit's step was written in. [`Live::start`] starts it; before that no check runs.
     turn: saman::ordered::Ordered,
+    /// The edits whose checks have not ended: what the test barrier waits for (the checks run on the owner's task, which
+    /// the virtual clock does not track).
+    inflight: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Default for Live {
@@ -257,7 +260,24 @@ impl Default for Live {
             front: OnceLock::new(),
             inner: Mutex::default(),
             turn: saman::ordered::Ordered::new("predict-checks"),
+            inflight: Arc::default(),
         }
+    }
+}
+
+/// One edit's checks in flight: counted from the edit to the end of its job.
+struct InFlight(Arc<std::sync::atomic::AtomicUsize>);
+
+impl InFlight {
+    fn begin(n: &Arc<std::sync::atomic::AtomicUsize>) -> InFlight {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        InFlight(n.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -300,7 +320,16 @@ impl Live {
             return;
         }
         let (me, sid) = (self.clone(), sid.to_owned());
+        #[cfg(feature = "test-hooks")]
+        {
+            let n = self.inflight.clone();
+            eykt::clock::outside("predict:checks", move || {
+                n.load(std::sync::atomic::Ordering::SeqCst)
+            });
+        }
+        let counted = InFlight::begin(&self.inflight);
         crate::clock::spawn("predict:edited", async move {
+            let _counted = counted;
             let job = me.clone();
             let ran = me
                 .turn

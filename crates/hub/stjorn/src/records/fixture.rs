@@ -36,6 +36,9 @@ pub struct Fix {
     /// The settings the records read `records.adopt` from, over `<dir>/config`.
     pub settings: Arc<hattr::Settings>,
     pub _store: urdr::Store,
+    /// The tree of the owners of the records' and settings' turns ([`Fix::start`]): the fixture's own, not strict (a test
+    /// drops the fixture with its runtime, which ends them).
+    pub owners: saman::tree::Tree,
 }
 
 /// Shows whether the runtime goes on while the file steps of a render are held.  Meant for a test on a runtime of
@@ -121,15 +124,26 @@ pub fn fix(b: &saman::Blocking) -> Fix {
         settings,
         _store,
         _dir: dir,
+        owners: saman::tree::Tree::new("records-fixture", saman::tree::Mode::Together),
     }
 }
 
-/// [`fix`] for an async test: the files and the stores are made on a blocking thread.
+/// [`fix`] for an async test: the files and the stores are made on a blocking thread, and the owners of the turns start
+/// on the test's runtime.
 pub async fn fixed() -> Fix {
-    crate::clock::blocking(fix).await.unwrap()
+    let f = crate::clock::blocking(fix).await.unwrap();
+    f.start();
+    f
 }
 
 impl Fix {
+    /// The owners of the records' reads and mirror moves and of the settings' turns start, on the runtime the caller runs
+    /// in, before the first request: [`fixed`] does it; a test that builds the fixture with [`fix`] does it itself.
+    pub fn start(&self) {
+        self.mirrors.start(&self.owners);
+        self.settings.start_turns(&self.owners);
+    }
+
     pub async fn import(&self, only: Option<RecordKind>, dry: bool) -> ImportReport {
         self.import_heard(only, dry).await.0
     }

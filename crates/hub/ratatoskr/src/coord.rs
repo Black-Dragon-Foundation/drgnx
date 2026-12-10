@@ -940,6 +940,7 @@ mod tests {
                     crate::store::WorkDb::spawn(db.clone()).unwrap(),
                     coord,
                 ));
+                front.start_owners();
                 let (_store, runtime) = opened.unwrap();
                 front.settings.open(config, runtime);
                 let hub: Arc<ToolHub> = front.tool_hub.clone();

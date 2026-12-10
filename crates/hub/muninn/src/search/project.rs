@@ -443,8 +443,6 @@ struct Inner {
     state_bus: std::sync::OnceLock<(straumr::Volatile, Mutex<Option<RootState>>)>,
     /// Runs tier 1's passes, a worktree's seed or check and the drop of a tree, one at a time.
     tier1: saman::ordered::Ordered,
-    /// The project's own stop tree: tier 1's owner starts in it when the project opens, [`Project::close`] ends it.
-    owners: saman::tree::Tree,
     /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
     /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
     events: Mutex<Option<Vec<WatchEvent>>>,
@@ -582,11 +580,9 @@ impl Project {
             tier2: Tier2::Waiting(Wait::User),
             embedded: 0,
         });
-        // tier 1's owner starts with the project, in the project's own stop tree, which its close ends (strict: a
-        // project dropped before its close is a leak)
-        let owners = saman::tree::Tree::strict("search-project", saman::tree::Mode::InOrder);
+        // tier 1's owner starts with the project and is the project's own: its close ends it (and its drop)
         let tier1 = saman::ordered::Ordered::new("search-tier1");
-        tier1.start(&owners);
+        tier1.start_scoped();
         let p = Project {
             inner: Arc::new(Inner {
                 root,
@@ -618,7 +614,6 @@ impl Project {
                 status,
                 state_bus: std::sync::OnceLock::new(),
                 tier1,
-                owners,
                 events: Mutex::new(None),
                 arrived: watch::channel(0).0,
                 watcher: Mutex::new(None),
@@ -668,7 +663,7 @@ impl Project {
         .await;
         if let Err(e) = caught_up {
             // the project is not returned: its owner ends here, and the store is closed by the caller's drop
-            p.inner.owners.stop(&saman::Cancel::new()).await;
+            p.inner.tier1.end().await;
             return Err(e);
         }
         Ok(p)
@@ -1207,9 +1202,9 @@ impl Project {
             "project",
         );
         // tier 1's owner: the job it runs finishes (it needs the store, still open), the ones queued end
-        let ends = self.inner.owners.stop(&saman::Cancel::new()).await;
-        if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
-            tracing::warn!("search: {name} did not end cleanly: {end}");
+        let end = self.inner.tier1.end().await;
+        if !end.is_clean() {
+            tracing::warn!("search: tier 1's owner did not end cleanly: {end}");
         }
         if !self.inner.store.is_closed() {
             self.inner.caches.note_ended();

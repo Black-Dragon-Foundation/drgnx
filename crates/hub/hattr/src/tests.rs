@@ -747,6 +747,16 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
     .unwrap();
 }
 
+/// `s.refresh()` on a runtime of its own: the owner of the settings' turns starts on it first (a runtime that ended took the
+/// earlier one with it), and ends with it.
+fn refreshed(s: &std::sync::Arc<Settings>) -> Vec<serde_json::Value> {
+    saman::block_on_current(async {
+        let owners = saman::tree::Tree::new("hattr-test", saman::tree::Mode::Together);
+        s.start_turns(&owners);
+        s.refresh().await
+    })
+}
+
 /// The editor's keys (the shipped `[[setting]]` tables) are written by the hub, the one writer: `set` takes one, checks its
 /// range, and the change is one change of `settings` on the bus (the editor follows it and reads the file again).
 #[test]
@@ -761,7 +771,7 @@ fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
         s.open(config.clone(), db);
         let bus = straumr::Bus::new(straumr::Limits::default());
         s.publish_to(bus.clone());
-        saman::block_on_current(s.refresh());
+        refreshed(&s);
         let store = straumr::StoreId::from(crate::BUS_STORE);
         let version = || bus.head(&store).map_or(0, |c| c.version);
         let before = version();
@@ -769,7 +779,7 @@ fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
             .set_level(b, "ui.zoom", serde_json::json!(1.5), "user", None)
             .unwrap();
         assert_eq!(file, config.join(load::FILE));
-        saman::block_on_current(s.refresh());
+        refreshed(&s);
         let text = eitri::read_string(b, &file, 1 << 20).unwrap_or_default();
         // the file keeps the key as a table (`[ui]`, `zoom = 1.5`)
         assert!(text.contains("zoom = 1.5"), "{text}");
@@ -783,7 +793,7 @@ fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
             .set_level(b, "ui.nothing", serde_json::json!(1), "user", None)
             .unwrap_err();
         assert!(e.to_string().contains("There is no setting"), "{e}");
-        saman::block_on_current(s.refresh());
+        refreshed(&s);
         assert_eq!(version(), before + 1, "a refusal changes nothing");
     })
     .unwrap();
@@ -798,11 +808,11 @@ fn an_edit_of_a_settings_file_shows_until_the_next_read() {
         let s = std::sync::Arc::new(Settings::new());
         assert!(!s.files_changed(), "nothing is read before open");
         s.open(dir.path().to_path_buf(), db);
-        saman::block_on_current(s.refresh());
+        refreshed(&s);
         assert!(!s.files_changed(), "the file is the one just read");
         write(b, dir.path(), "agents.mcp = [\"bogus\", \"another\"]\n");
         assert!(s.files_changed(), "the file is not the one that was read");
-        saman::block_on_current(s.refresh());
+        refreshed(&s);
         assert!(!s.files_changed(), "read again");
     })
     .unwrap();
@@ -816,16 +826,16 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
         let s = std::sync::Arc::new(Settings::new());
         assert!(
-            saman::block_on_current(s.refresh()).is_empty(),
+            refreshed(&s).is_empty(),
             "nothing before open"
         );
         s.open(dir.path().to_path_buf(), db.clone());
-        let told = saman::block_on_current(s.refresh());
+        let told = refreshed(&s);
         assert_eq!(told.len(), 1);
         assert_eq!(told[0]["key"], "settings-agents.mcp");
         assert!(runstav::events::event("notice").is_some_and(|e| (e.check)(&told[0]).is_ok()));
         assert!(
-            saman::block_on_current(s.refresh()).is_empty(),
+            refreshed(&s).is_empty(),
             "the same stamp: not read again"
         );
         // a good providers entry is kept in kv as the last good value
@@ -835,7 +845,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
             "agents.mcp = [\"bogus\"]\nai.providers = { m = { kind = \"openai\", url = \"https://m.example\" } }\n",
         );
         assert!(
-            saman::block_on_current(s.refresh()).is_empty(),
+            refreshed(&s).is_empty(),
             "the same problem is not told again"
         );
         assert_eq!(s.current().status().presets, 17);

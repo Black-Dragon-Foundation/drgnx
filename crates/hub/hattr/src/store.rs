@@ -236,7 +236,7 @@ pub struct Settings {
     read_once: AtomicBool,
     /// One read, or one set of overrides, at a time: each runs as a job of this owner ([`Settings::refresh`],
     /// [`Settings::set_overrides`]).
-    turns: saman::ordered::Ordered,
+    turns: Mutex<saman::ordered::Ordered>,
     /// The config folder and `runtime.db`, once the server opened it.
     store: OnceLock<(PathBuf, urdr::Handle)>,
     /// `decisions.db`, where the editor's sets are kept ([`Settings::keep_overrides`]); none in a test front that keeps
@@ -294,7 +294,7 @@ impl Settings {
             overrides: Mutex::new(overrides::Overrides::default()),
             overrides_loaded: AtomicBool::new(false),
             read_once: AtomicBool::new(false),
-            turns: saman::ordered::Ordered::new("settings-turns"),
+            turns: Mutex::new(saman::ordered::Ordered::new("settings-turns")),
             store: OnceLock::new(),
             decided: OnceLock::new(),
             door: OnceLock::new(),
@@ -305,9 +305,21 @@ impl Settings {
     }
 
     /// The owner of the turns ([`Settings::refresh`], [`Settings::set_overrides`]) started in TREE, on the runtime the caller
-    /// runs in: the hub's start does it, after [`Settings::open`]. Until then a turn is refused. Once.
+    /// runs in: the hub's start does it, after [`Settings::open`]. Until then a turn is refused. A running owner stays
+    /// (false); one that has ended (its runtime ended, as a test's does between its runtimes) is replaced by a new one, by
+    /// this call only: a turn between the end and this call is refused, never started by itself.
     pub fn start_turns(&self, tree: &saman::tree::Tree) -> bool {
-        self.turns.start(tree)
+        let mut turns = saman::lock(&self.turns);
+        if turns.running() {
+            return false;
+        }
+        *turns = saman::ordered::Ordered::new("settings-turns");
+        turns.start(tree)
+    }
+
+    /// The owner of the turns now.
+    fn turns(&self) -> saman::ordered::Ordered {
+        saman::lock(&self.turns).clone()
     }
 
     /// DOOR is where the project of a folder is asked from (the hub binds it once, as it opens the store).
@@ -1048,7 +1060,7 @@ impl Settings {
         list: Vec<Override>,
     ) -> Result<u64, runstav::wire::Error> {
         let (me, project) = (self.clone(), project.map(String::from));
-        self.turns
+        self.turns()
             .run(async move { me.keep_set(project.as_deref(), list).await })
             .await
             .unwrap_or_else(|e| Err(stofn::errors::internal(e.to_string())))
@@ -1227,7 +1239,7 @@ impl Settings {
         }
         // one at a time with the sets of overrides (a job of `turns`)
         let me = self.clone();
-        self.turns
+        self.turns()
             .run(async move { me.read_again().await })
             .await
             .unwrap_or_default()

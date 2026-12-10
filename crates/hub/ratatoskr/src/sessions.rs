@@ -1868,7 +1868,9 @@ mod tests {
 
     /// [`hub`] for an async test: made on a blocking thread.
     async fn hub_on() -> Hub {
-        crate::clock::blocking(hub).await.unwrap()
+        let h = crate::clock::blocking(hub).await.unwrap();
+        h.front.start_owners();
+        h
     }
 
     fn front(b: &saman::Blocking, dir: &Path, socket: &Path) -> Front {
