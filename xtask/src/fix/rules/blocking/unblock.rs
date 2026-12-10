@@ -7,6 +7,11 @@
 //!
 //! - `unused_variables` at a token parameter of a closure: the closure keeps it as `_b` (the callee gives it).
 //!
+//! A parameter goes only when it is unused in every scope the fixer knows (the workspace with every feature, and the
+//! shipped build, `--ship`): code under `cfg(feature = "test-hooks")` may read what the other feature set leaves unused.
+//! A scope that does not compile the parameter's package has no say; one that compiles it and reads the parameter vetoes
+//! the edit, and the site is reported.
+//!
 //! What it cannot decide it reports: a method of a trait (its declaration and every impl are one unit), a call with
 //! an extra argument that is not one token.
 
@@ -34,6 +39,11 @@ impl Rule for Unblock {
 
     fn clippy_fix(&self) -> bool {
         false
+    }
+
+    /// A token that one feature set uses is not unused: the parameter goes only when no scope reads it.
+    fn every_scope(&self) -> &[&'static str] {
+        &["unused_variables"]
     }
 
     fn edits(
