@@ -39,7 +39,7 @@ pub(super) fn recv_until<T>(
 ) -> Waited<T> {
     let until = crate::clock::now() + bound;
     loop {
-        match saman::recv_timeout(b, &rx, LOOK) {
+        match saman::recv_timeout(b, rx, LOOK) {
             Ok(v) => return Waited::Got(v),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Waited::Gone,
             Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::now() >= until => {

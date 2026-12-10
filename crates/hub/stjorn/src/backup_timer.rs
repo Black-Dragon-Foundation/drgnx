@@ -99,9 +99,9 @@ pub fn record(at: u64, ok: bool) {
 
 /// The nightly copies (`work-*.db`) in DIR with when each was made (unix seconds), newest
 /// first (equal times: the later name first).  A folder that is not there is `NotFound`.
-pub fn copies(dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
+pub fn copies(b2: &saman::Blocking, dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
     let mut found = Vec::new();
-    for e in eitri::fs::read_dir(dir)? {
+    for e in eitri::fs::read_dir(b2, dir)? {
         let e = e?;
         let n = e.file_name();
         let n = n.to_string_lossy();
@@ -120,8 +120,8 @@ pub fn copies(dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
 }
 
 /// When the newest dated copy in DIR was made (unix seconds).
-fn newest_copy(dir: &Path) -> Option<u64> {
-    copies(dir).ok()?.first().map(|c| c.1)
+fn newest_copy(b: &saman::Blocking, dir: &Path) -> Option<u64> {
+    copies(b, dir).ok()?.first().map(|c| c.1)
 }
 
 /// At start: the newest `work-*.db` in DIR is the last good copy (only checked copies are renamed into place).
@@ -283,13 +283,13 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             assert_eq!(
-                copies(&dir.path().join("none")).unwrap_err().kind(),
+                copies(b, &dir.path().join("none")).unwrap_err().kind(),
                 villa::Kind::NotFound
             );
             let at = |name: &str, secs: u64| {
                 let p = dir.path().join(name);
                 eitri::fs::write(b, &p, b"x").unwrap();
-                eitri::fs::open(&p)
+                eitri::fs::open(b, &p)
                     .unwrap()
                     .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
                     .unwrap();
@@ -300,7 +300,7 @@ mod tests {
             let tie = at("work-20261002.db", 3_000);
             at("notes.txt", 9_000);
             assert_eq!(
-                copies(dir.path()).unwrap(),
+                copies(b, dir.path()).unwrap(),
                 [(new, 3_000), (tie, 3_000), (old, 1_000)]
             );
             assert_eq!(newest_copy(dir.path()), Some(3_000));

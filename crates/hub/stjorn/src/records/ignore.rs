@@ -25,10 +25,10 @@ pub struct Ignore {
 impl Ignore {
     /// The list of ROOT: the default, then the file's lines.  A missing file is the default alone; a file over
     /// 64 KiB, bad TOML, an unknown key or a non-string entry is an error naming the file.
-    pub fn load(root: &Path) -> villa::Result<Ignore> {
+    pub fn load(b: &saman::Blocking, root: &Path) -> villa::Result<Ignore> {
         let mut lines: Vec<String> = DEFAULT_IGNORE.iter().map(|s| (*s).to_owned()).collect();
         let file = root.join(RECORDS_TOML);
-        match eitri::fs::read(&file) {
+        match eitri::fs::read(b, &file) {
             Ok(bytes) => lines.extend(
                 Self::file_lines(&bytes).map_err(|e| villa::Error::invalid(e.to_string()))?,
             ),
@@ -117,8 +117,8 @@ pub struct GitIgnore {
 }
 
 /// FILE's bytes, none when it is not there.
-fn read_opt(file: &Path) -> villa::Result<Option<Vec<u8>>> {
-    match eitri::fs::read(file) {
+fn read_opt(b2: &saman::Blocking, file: &Path) -> villa::Result<Option<Vec<u8>>> {
+    match eitri::fs::read(b2, file) {
         Ok(b) => Ok(Some(b)),
         // `.git` is a file in a linked worktree: no `info/exclude` under it
         Err(e)
@@ -147,14 +147,14 @@ fn search_of(bytes: &[u8], file: PathBuf, base: Option<&Path>) -> Search {
 impl GitIgnore {
     /// The rules of ROOT: its `.git/info/exclude` and its own `.gitignore` are read now (one that cannot be read is an
     /// error naming it); the `.gitignore` files of folders below, when a path under them is asked about.
-    pub fn load(root: &Path) -> villa::Result<GitIgnore> {
+    pub fn load(b2: &saman::Blocking, root: &Path) -> villa::Result<GitIgnore> {
         let file = root.join(".git/info/exclude");
-        let exclude = match read_opt(&file)? {
+        let exclude = match read_opt(b2, &file)? {
             Some(b) => search_of(&b, file, None),
             None => Search::default(),
         };
         let top = root.join(".gitignore");
-        let own = read_opt(&top)?.map(|b| search_of(&b, top, Some(root)));
+        let own = read_opt(b2, &top)?.map(|b| search_of(&b, top, Some(root)));
         Ok(GitIgnore {
             root: root.to_path_buf(),
             exclude,
@@ -163,9 +163,9 @@ impl GitIgnore {
     }
 
     /// The `.gitignore` of the folder DIR (relative to the root); one that cannot be read counts as none.
-    fn list_of(&self, dir: &str) -> Option<Search> {
+    fn list_of(&self, b: &saman::Blocking, dir: &str) -> Option<Search> {
         let file = self.root.join(dir).join(".gitignore");
-        let bytes = read_opt(&file).ok().flatten()?;
+        let bytes = read_opt(b, &file).ok().flatten()?;
         Some(search_of(&bytes, file, Some(&self.root)))
     }
 
@@ -230,7 +230,7 @@ mod tests {
 
     fn put(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
         let p = root.join(rel);
-        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
         eitri::fs::write(b, p, text).unwrap();
     }
 

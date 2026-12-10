@@ -55,7 +55,7 @@ fn debug_inline() {
         let stop = 900 + 190;
         let inline = Inline::new();
         let first = stund::real::instant();
-        let set = skyggna::test_set();
+        let set = skyggna::test_set(b);
         let shown = inline.lines(At::new(b, &set, "bench.py", &text, stop), &vars, None);
         let first = first.elapsed();
         assert!(shown.len() >= 20, "{} lines shown", shown.len());

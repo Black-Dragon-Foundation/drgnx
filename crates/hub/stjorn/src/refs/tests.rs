@@ -34,7 +34,7 @@ fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 /// and `task/a`'s head.
 fn repo_in(b: &saman::Blocking, dir: &Path) -> (PathBuf, String) {
     let r = dir.join("repo");
-    eitri::fs::create_dir_all(&r).unwrap();
+    eitri::fs::create_dir_all(b, &r).unwrap();
     git_in(b, &r, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, r.join("a.txt"), "a\n").unwrap();
     git_in(b, &r, &["add", "-A"]);
@@ -171,7 +171,7 @@ fn another_repositorys_merge_is_left_alone() {
         let f = fixed().await;
         let (r, head) = repo(f._dir.path()).await;
         let other = f._dir.path().join("other");
-        eitri::fs::create_dir_all(&other).unwrap();
+        eitri::fs::create_dir_all_async(&other).await.unwrap();
         let (o, _) = repo(&other).await;
         let id = queue(&f.db, &o, "rel/0.1.0", "0123abcd").await;
         merge_into(&r, "task/a", "rel/0.1.0").await;

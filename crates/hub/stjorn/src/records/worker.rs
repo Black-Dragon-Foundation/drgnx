@@ -90,8 +90,8 @@ impl Worker {
         let file = list_file(&self.hub);
         if let Some(dir) = file.parent() {
             let at = dir.to_path_buf();
-            crate::clock::blocking(move |_b| {
-                eitri::fs::create_dir_all(&at)
+            crate::clock::blocking(move |b| {
+                eitri::fs::create_dir_all(b, &at)
                     .map_err(|e| villa::Error::internal(format!("{}: {e}", at.display())))
             })
             .await??;

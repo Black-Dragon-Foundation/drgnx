@@ -123,14 +123,14 @@ struct Found {
     parse: &'static str,
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = eitri::fs::read_dir(dir) else {
+fn walk(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
-            walk(&p, out);
+            walk(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "md") {
             out.push(p);
         }
@@ -175,8 +175,8 @@ impl Rules<'_> {
 
     /// Why the file P is skipped: over [`MAX_RECORD_BYTES`] (by its size, never read), or git-ignored (a file outside
     /// the root, a spec a plan names elsewhere, only by its size).
-    fn limit(&self, p: &Path) -> Option<SkipWhy> {
-        if eitri::fs::metadata(p).is_ok_and(|m| m.len() > MAX_RECORD_BYTES) {
+    fn limit(&self, b: &saman::Blocking, p: &Path) -> Option<SkipWhy> {
+        if eitri::fs::metadata(b, p).is_ok_and(|m| m.len() > MAX_RECORD_BYTES) {
             return Some(SkipWhy::TooBig);
         }
         p.strip_prefix(self.root)
@@ -205,7 +205,7 @@ fn discover(
     let rules = Rules { root, ign, git };
     let mut out = Vec::new();
     let mut skips = Vec::new();
-    let mut take = |p: PathBuf, kind: RecordKind, out: &mut Vec<Found>| match rules.limit(&p) {
+    let mut take = |p: PathBuf, kind: RecordKind, out: &mut Vec<Found>| match rules.limit(b2, &p) {
         Some(why) => skips.push(skipped(&p, why)),
         None => out.push(found(p, kind)),
     };
@@ -216,7 +216,7 @@ fn discover(
         ("docs/adr", RecordKind::Decisions),
     ] {
         let mut md = Vec::new();
-        walk(&root.join(dir), &mut md);
+        walk(b2, &root.join(dir), &mut md);
         md.sort();
         for p in md.into_iter().filter(|p| !rules.ignored(p, false)) {
             let ledger = kind == RecordKind::Plans && p.to_string_lossy().ends_with(".ledger.md");
@@ -359,12 +359,12 @@ fn walk_scan(
     skips: &mut Vec<Skipped>,
 ) {
     let root = rules.root;
-    let Ok(rd) = eitri::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
-        let Ok(meta) = eitri::fs::symlink_metadata(&p) else {
+        let Ok(meta) = eitri::fs::symlink_metadata(b, &p) else {
             continue;
         };
         let name = e.file_name().to_string_lossy().into_owned();
@@ -381,7 +381,8 @@ fn walk_scan(
                 && !SKIP.contains(&name.as_str())
                 && !(name == "tmp" && in_claude)
             {
-                let linked = eitri::fs::symlink_metadata(p.join(".git")).is_ok_and(|m| m.is_file());
+                let linked =
+                    eitri::fs::symlink_metadata(b, p.join(".git")).is_ok_and(|m| m.is_file());
                 walk_scan(b, rules, &p, depth - 1, ledgers_only || linked, out, skips);
             }
         } else if meta.is_file()
@@ -389,7 +390,7 @@ fn walk_scan(
             && let Some(cand) = candidate(&p, root)
             && (!ledgers_only || cand == RecordKind::Ledgers)
         {
-            if let Some(why) = rules.limit(&p) {
+            if let Some(why) = rules.limit(b, &p) {
                 skips.push(skipped(&p, why));
             } else if let Some(kind) = classify(b, &p, root) {
                 out.push((p, kind));
@@ -442,7 +443,13 @@ fn canonical_beyond(p: &Path) -> PathBuf {
 /// Copy every file in FOUND to a new `<hub>/records-backup/<date>[-n]/` (the path relative to ROOT kept; a file outside
 /// ROOT under `outside/` by its absolute path).  Every target is checked before anything is written: one that is not
 /// inside the backup folder, or is its own source (by its text or through links), stops the import with an error.
-fn backup(hub: &Path, root: &Path, found: &[Found], at: f64) -> Result<PathBuf, Error> {
+fn backup(
+    b: &saman::Blocking,
+    hub: &Path,
+    root: &Path,
+    found: &[Found],
+    at: f64,
+) -> Result<PathBuf, Error> {
     let base = hub.join("records-backup");
     let date = today(at);
     let mut dir = base.join(&date);
@@ -482,9 +489,10 @@ fn backup(hub: &Path, root: &Path, found: &[Found], at: f64) -> Result<PathBuf, 
     }
     for (from, to, rel) in copies {
         if let Some(parent) = to.parent() {
-            eitri::fs::create_dir_all(parent).map_err(|e| err(format!("backup: {e}")))?;
+            eitri::fs::create_dir_all(b, parent).map_err(|e| err(format!("backup: {e}")))?;
         }
-        eitri::fs::copy(from, &to).map_err(|e| err(format!("backup of {}: {e}", rel.display())))?;
+        eitri::fs::copy(b, from, &to)
+            .map_err(|e| err(format!("backup of {}: {e}", rel.display())))?;
     }
     Ok(dir)
 }
@@ -921,8 +929,8 @@ impl Mirrors {
     async fn read_one(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
         let _q = self.read_queue.lock().await;
         let at = path.to_path_buf();
-        let too_big = crate::clock::blocking(move |_b| {
-            eitri::fs::metadata(&at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
+        let too_big = crate::clock::blocking(move |b| {
+            eitri::fs::metadata(b, &at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
         })
         .await
         .map_err(err)?;
@@ -994,7 +1002,7 @@ fn sdd_plan_named_by(b: &saman::Blocking, ledger: &Path) -> Option<PathBuf> {
 /// The sdd ledger that names the plan PLAN: `.superpowers/sdd/*/progress.md` of the plan's folder or an ancestor.
 fn sdd_ledger_of(b: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
     for a in plan.parent()?.ancestors() {
-        let Ok(dirs) = eitri::fs::read_dir(a.join(".superpowers/sdd")) else {
+        let Ok(dirs) = eitri::fs::read_dir(b, a.join(".superpowers/sdd")) else {
             continue;
         };
         let mut found: Vec<PathBuf> = dirs
@@ -1681,8 +1689,9 @@ async fn ledger_branch(
             &dir,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?;
-        let same =
-            |a: &str, b: &str| eitri::fs::canonicalize(a).ok() == eitri::fs::canonicalize(b).ok();
+        let same = |a: &str, b: &str| {
+            eitri::fs::canonicalize(b, a).ok() == eitri::fs::canonicalize(b, b).ok()
+        };
         if same(&git_dir, &common) {
             return None;
         }
@@ -2036,7 +2045,7 @@ pub async fn pass(front: &dyn Host) {
 /// A copy of the graph store (`work.db`) beside the backed-up files.
 async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
     let at = dir.to_path_buf();
-    crate::clock::blocking(move |_b| eitri::fs::create_dir_all(&at))
+    crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, &at))
         .await
         .map_err(err)?
         .map_err(|e| err(format!("backup: {e}")))?;
@@ -2366,7 +2375,7 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
         .get()
         .ok_or_else(|| err("the graph store is not open"))?;
     let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move |_b| DenyList::load(&home, &config))
+    let deny = crate::clock::blocking(move |b| DenyList::load(b, &home, &config))
         .await
         .map_err(|e| err(format!("deny-list: {e}")))?;
     let emit = |e: ViewEvent| {
@@ -2408,7 +2417,7 @@ pub async fn adopt_files(
         .get()
         .ok_or_else(|| err("the graph store is not open"))?;
     let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move |_b| DenyList::load(&home, &config))
+    let deny = crate::clock::blocking(move |b| DenyList::load(b, &home, &config))
         .await
         .map_err(|e| err(format!("deny-list: {e}")))?;
     let root = lexical(Path::new(p.root.as_str()));

@@ -205,14 +205,14 @@ pub fn hub_tool_name(name: Option<&str>) -> bool {
 }
 
 /// PATH relative to ROOT when inside it (as given, or with ROOT's links resolved), else as it is.
-fn relative(root: Option<&Path>, path: &Path) -> PathBuf {
+fn relative(b: &saman::Blocking, root: Option<&Path>, path: &Path) -> PathBuf {
     let Some(root) = root.filter(|_| path.is_absolute()) else {
         return path.to_path_buf();
     };
     if let Ok(r) = path.strip_prefix(root) {
         return r.to_path_buf();
     }
-    eitri::fs::canonicalize(root)
+    eitri::fs::canonicalize(b, root)
         .ok()
         .and_then(|c| path.strip_prefix(c).ok().map(Path::to_path_buf))
         .unwrap_or_else(|| path.to_path_buf())
@@ -233,9 +233,14 @@ fn cell_word(cell: Option<Cell>) -> Value {
 
 /// The `before-tool` input of CALL at SITE under CELL (design addendum §4.2): `run` adds `v`, `point`, `session`,
 /// `step` and `previous`.
-pub fn hook_input(site: &Site, call: &ToolCallInfo, cell: Option<Cell>) -> HookInput {
+pub fn hook_input(
+    b: &saman::Blocking,
+    site: &Site,
+    call: &ToolCallInfo,
+    cell: Option<Cell>,
+) -> HookInput {
     let root = site.root.as_deref();
-    let paths: Vec<PathBuf> = call.paths.iter().map(|p| relative(root, p)).collect();
+    let paths: Vec<PathBuf> = call.paths.iter().map(|p| relative(b, root, p)).collect();
     let input = if call.input.to_string().len() > MAX_TOOL_INPUT {
         json!({"truncated": true})
     } else {
@@ -260,13 +265,13 @@ pub fn hook_input(site: &Site, call: &ToolCallInfo, cell: Option<Cell>) -> HookI
 }
 
 /// Re-reads a `before-tool` input's `paths` and `command` from its `tool.input` once a change is written in.
-fn refresh_tool(root: Option<PathBuf>) -> impl Fn(&mut HookInput) + Sync {
+fn refresh_tool(b: &saman::Blocking, root: Option<PathBuf>) -> impl Fn(&mut HookInput) + Sync {
     move |input: &mut HookInput| {
         let i = &input.detail["tool"]["input"];
         let command = i.get("command").and_then(Value::as_str).map(str::to_owned);
         let paths: Vec<PathBuf> = input_paths(i)
             .iter()
-            .map(|p| relative(root.as_deref(), p))
+            .map(|p| relative(b, root.as_deref(), p))
             .collect();
         input.command = command;
         input.paths = paths;

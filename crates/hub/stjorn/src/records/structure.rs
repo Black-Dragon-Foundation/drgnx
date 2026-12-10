@@ -579,14 +579,21 @@ mod tests {
     }
 
     /// A store and a root holding only REL with TEXT, imported.
-    async fn lone(rel: &str, text: &str, only: Option<RecordKind>) -> (Fix, std::path::PathBuf) {
+    async fn lone(
+        b2: &saman::Blocking,
+        rel: &str,
+        text: &str,
+        only: Option<RecordKind>,
+    ) -> (Fix, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("org");
         let p = root.join(rel);
-        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
         eitri::fs::write_async(&p, text).await.unwrap();
         let config = dir.path().join("config");
-        eitri::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all_async(&config).await.unwrap();
         let at = dir.path().to_path_buf();
         let (_store, runtime, db) = crate::clock::blocking(move |b| {
             let (store, runtime) = vitni::runtime_db::open(b, &at).unwrap();
@@ -604,7 +611,7 @@ mod tests {
             root,
             db,
             mirrors,
-            deny: DenyList::load(&dir.path().join("home"), &config),
+            deny: DenyList::load(b2, &dir.path().join("home"), &config),
             settings,
             _store,
             _dir: dir,
@@ -613,8 +620,8 @@ mod tests {
         (f, p)
     }
 
-    async fn plan() -> (Fix, std::path::PathBuf) {
-        lone("docs/plans/x/m.md", PLAN, None).await
+    async fn plan(b: &saman::Blocking) -> (Fix, std::path::PathBuf) {
+        lone(b, "docs/plans/x/m.md", PLAN, None).await
     }
 
     #[test]
@@ -686,43 +693,47 @@ mod tests {
     /// RF1: every file of the `saga` round-trip corpus, adopted, renders back byte for byte.
     #[test]
     fn render_of_an_unchanged_graph_is_the_file() {
-        saman::block_on_current(async move {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../saga/tests/fixtures");
-            let mut names: Vec<String> = eitri::fs::read_dir(&dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                // a `.rs` file there is a fixture's generator (`runners_like.rs`), no corpus text
-                .filter(|n| !n.ends_with(".rs"))
-                // memory and research files are adopted as records of their own (`records::memories`)
-                .filter(|n| !n.starts_with("memory-") && !n.starts_with("research-"))
-                .collect();
-            names.sort();
-            assert!(names.len() >= 10, "{names:?}");
-            for name in names {
-                let text = eitri::fs::read_to_string_async(dir.join(&name))
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../saga/tests/fixtures");
+                let mut names: Vec<String> = eitri::fs::read_dir_async(&dir)
                     .await
-                    .unwrap();
-                let (rel, only) = match name.as_str() {
-                    "board-a.org" => ("board.org".to_owned(), Some(RecordKind::Board)),
-                    "board-a.md" => ("BUILD-BOARD.md".to_owned(), None),
-                    n if n.starts_with("deferred") => ("DEFERRED.md".to_owned(), None),
-                    n if n.starts_with("ledger") => (
-                        format!("docs/plans/x/{}.ledger.md", n.trim_end_matches(".md")),
-                        None,
-                    ),
-                    n if n.starts_with("plan") => (format!("docs/plans/x/{n}"), None),
-                    n if n.starts_with("spec") => (format!("docs/specs/x/{n}"), None),
-                    n if n.starts_with("decision") => (format!("docs/decisions/{n}"), None),
-                    n => panic!("a fixture this row does not place: {n}"),
-                };
-                let (f, p) = lone(&rel, &text, only).await;
-                assert!(
-                    !pieces(&f.db, &p).await.unwrap().is_empty(),
-                    "{name} adopted"
-                );
-                assert_eq!(render(&f.db, &p).await.unwrap(), text, "{name}");
-            }
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    // a `.rs` file there is a fixture's generator (`runners_like.rs`), no corpus text
+                    .filter(|n| !n.ends_with(".rs"))
+                    // memory and research files are adopted as records of their own (`records::memories`)
+                    .filter(|n| !n.starts_with("memory-") && !n.starts_with("research-"))
+                    .collect();
+                names.sort();
+                assert!(names.len() >= 10, "{names:?}");
+                for name in names {
+                    let text = eitri::fs::read_to_string_async(dir.join(&name))
+                        .await
+                        .unwrap();
+                    let (rel, only) = match name.as_str() {
+                        "board-a.org" => ("board.org".to_owned(), Some(RecordKind::Board)),
+                        "board-a.md" => ("BUILD-BOARD.md".to_owned(), None),
+                        n if n.starts_with("deferred") => ("DEFERRED.md".to_owned(), None),
+                        n if n.starts_with("ledger") => (
+                            format!("docs/plans/x/{}.ledger.md", n.trim_end_matches(".md")),
+                            None,
+                        ),
+                        n if n.starts_with("plan") => (format!("docs/plans/x/{n}"), None),
+                        n if n.starts_with("spec") => (format!("docs/specs/x/{n}"), None),
+                        n if n.starts_with("decision") => (format!("docs/decisions/{n}"), None),
+                        n => panic!("a fixture this row does not place: {n}"),
+                    };
+                    let (f, p) = lone(b, &rel, &text, only).await;
+                    assert!(
+                        !pieces(&f.db, &p).await.unwrap().is_empty(),
+                        "{name} adopted"
+                    );
+                    assert_eq!(render(&f.db, &p).await.unwrap(), text, "{name}");
+                }
+            })
         })
+        .unwrap();
     }
 
     #[test]

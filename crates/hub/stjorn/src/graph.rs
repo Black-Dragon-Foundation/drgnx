@@ -288,7 +288,7 @@ pub async fn put_parsed(
     let (d, r) = (deny, req.clone());
     let dirs = g
         .pool
-        .with(move |_b, conn| parsed::dirs(conn, &d, &r))
+        .with(move |b, conn| parsed::dirs(b, conn, &d, &r))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(|e| internal(e.to_string()))?;
@@ -790,15 +790,15 @@ async fn proposed(w: &Writer, caller: &Caller, p: api::ProposedParams) -> Result
 }
 
 /// The regular `*.jsonl` files in DIR (the session transcripts), sorted.
-fn transcripts(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = eitri::fs::read_dir(dir) else {
+fn transcripts(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .filter(|p| eitri::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+        .filter(|p| eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file()))
         .collect();
     out.sort();
     out
@@ -905,7 +905,7 @@ async fn excise_of(
     for f in holding {
         if p.rotate_backups == Some(true) {
             let gone = f.clone();
-            match crate::clock::blocking(move |_b| eitri::fs::remove_file(&gone)).await {
+            match crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await {
                 Ok(Ok(())) => {
                     a.backups_removed.push(show(&f));
                     continue;
@@ -922,8 +922,8 @@ async fn excise_of(
         let (sessions, needles) = (d.hub.join("sessions"), rep.needles.clone());
         let rewrite = p.transcripts == Some(true);
         let found = crate::clock::blocking(move |b| {
-            let files = transcripts(&sessions);
-            excise::holding(&files, &needles)
+            let files = transcripts(b, &sessions);
+            excise::holding(b, &files, &needles)
                 .into_iter()
                 .map(|f| {
                     let done = rewrite
@@ -2052,7 +2052,7 @@ async fn privacy(
     let d = dirs.ok_or_else(|| internal("the store's folders are not known yet"))?;
     let (home, config) = (d.home.clone(), d.config.clone());
     let new = Arc::new(
-        crate::clock::blocking(move |_b| DenyList::load(&home, &config))
+        crate::clock::blocking(move |b| DenyList::load(b, &home, &config))
             .await
             .map_err(|e| internal(e.to_string()))?,
     );
@@ -2072,7 +2072,7 @@ async fn privacy(
         Vec::new()
     } else {
         let db = g.writer.path().to_path_buf();
-        crate::clock::blocking(move |_b| norn::privacy::delete_copies(&db, &wanted))
+        crate::clock::blocking(move |b| norn::privacy::delete_copies(b, &db, &wanted))
             .await
             .map_err(|e| internal(e.to_string()))?
     };

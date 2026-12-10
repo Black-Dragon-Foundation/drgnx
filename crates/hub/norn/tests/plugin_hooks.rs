@@ -14,14 +14,14 @@ use serde_json::json;
 struct NoKv;
 
 impl Kv for NoKv {
-    fn get(&self, _: &str) -> Option<Vec<u8>> {
-        None
+    fn get<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async { None })
     }
-    fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
-        Err("no store".into())
+    fn put<'a>(&'a self, _: &'a str, _: &'a [u8]) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no store".into()) })
     }
-    fn delete(&self, _: &str) -> Result<(), String> {
-        Err("no store".into())
+    fn delete<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no store".into()) })
     }
 }
 

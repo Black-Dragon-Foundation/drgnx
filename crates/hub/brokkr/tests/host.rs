@@ -29,16 +29,17 @@ const CHILD_DEADLINE: Duration = Duration::from_secs(120);
 struct MemKv(Mutex<HashMap<String, Vec<u8>>>);
 
 impl Kv for MemKv {
-    fn get(&self, key: &str) -> Option<Vec<u8>> {
-        saman::lock(&self.0).get(key).cloned()
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Option<Vec<u8>>> {
+        let v = saman::lock(&self.0).get(key).cloned();
+        Box::pin(async move { v })
     }
-    fn put(&self, key: &str, value: &[u8]) -> Result<(), String> {
+    fn put<'a>(&'a self, key: &'a str, value: &'a [u8]) -> BoxFuture<'a, Result<(), String>> {
         saman::lock(&self.0).insert(key.into(), value.to_vec());
-        Ok(())
+        Box::pin(async { Ok(()) })
     }
-    fn delete(&self, key: &str) -> Result<(), String> {
+    fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), String>> {
         saman::lock(&self.0).remove(key);
-        Ok(())
+        Box::pin(async { Ok(()) })
     }
 }
 

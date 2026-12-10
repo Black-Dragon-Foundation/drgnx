@@ -14,14 +14,14 @@ use crate::settings::overrides::Override;
 struct NoKv;
 
 impl Kv for NoKv {
-    fn get(&self, _: &str) -> Option<Vec<u8>> {
-        None
+    fn get<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async { None })
     }
-    fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
-        Err("no store".into())
+    fn put<'a>(&'a self, _: &'a str, _: &'a [u8]) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no store".into()) })
     }
-    fn delete(&self, _: &str) -> Result<(), String> {
-        Err("no store".into())
+    fn delete<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no store".into()) })
     }
 }
 
@@ -63,9 +63,11 @@ pub(super) async fn rig(approved: &[&str]) -> Rig {
             .await
             .unwrap();
         let to = root.join(name);
-        eitri::fs::create_dir_all(&to).unwrap();
+        eitri::fs::create_dir_all_async(&to).await.unwrap();
         for f in ["plugin.json", "plugin.wasm"] {
-            eitri::fs::copy(from.join(f), to.join(f)).unwrap();
+            eitri::fs::copy_async(from.join(f), to.join(f))
+                .await
+                .unwrap();
         }
     }
     settings

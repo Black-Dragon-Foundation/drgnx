@@ -49,10 +49,10 @@ pub fn mirror_kind_of(root: &Path, path: &Path) -> Option<&'static str> {
 }
 
 /// The memory and research files under ROOT, by path.
-pub(super) fn discover(root: &Path) -> Vec<PathBuf> {
+pub(super) fn discover(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut files = |dir: PathBuf| {
-        if let Ok(rd) = eitri::fs::read_dir(dir) {
+        if let Ok(rd) = eitri::fs::read_dir(b, dir) {
             for e in rd.flatten() {
                 let p = e.path();
                 if p.is_file() && mirror_kind_of(root, &p).is_some() {
@@ -62,7 +62,7 @@ pub(super) fn discover(root: &Path) -> Vec<PathBuf> {
         }
     };
     files(root.join("kb/memory"));
-    if let Ok(rd) = eitri::fs::read_dir(root.join("docs/research")) {
+    if let Ok(rd) = eitri::fs::read_dir(b, root.join("docs/research")) {
         for e in rd.flatten() {
             if e.path().is_dir() {
                 files(e.path());

@@ -84,10 +84,10 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
         let check = saman::spawn("test-health-check", {
             let db = f.db.clone();
             async move {
-                memory_check_with(&db, 2_000_000_000.0, move |_b, work| {
+                memory_check_with(&db, 2_000_000_000.0, move |b, work| {
                     saman::delivered(reached_tx.send(work.len()), "test: the anchor work began");
                     saman::delivered(
-                        saman::recv_timeout(&released, Duration::from_secs(30)),
+                        saman::recv_timeout(b, &released, Duration::from_secs(30)),
                         "test: the release",
                     );
                     Vec::new()
@@ -95,8 +95,8 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
                 .await
             }
         });
-        let began = saman::spawn_blocking("test-health-began", move |_b| {
-            saman::recv_timeout(&reached, Duration::from_secs(10))
+        let began = saman::spawn_blocking("test-health-began", move |b| {
+            saman::recv_timeout(b, &reached, Duration::from_secs(10))
         })
         .await
         .unwrap();
@@ -108,8 +108,8 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
                 saman::delivered(done_tx.send(()), "test: the other read ended");
             }
         });
-        let answered = saman::spawn_blocking("test-health-answered", move |_b| {
-            saman::recv_timeout(&done, Duration::from_secs(10)).is_ok()
+        let answered = saman::spawn_blocking("test-health-answered", move |b| {
+            saman::recv_timeout(b, &done, Duration::from_secs(10)).is_ok()
         })
         .await
         .unwrap();
