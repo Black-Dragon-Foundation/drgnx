@@ -32,7 +32,7 @@ impl DiskSource for ExecSource {
     }
 
     fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
-        let entries = match eitri::fs::read_dir(&self.root) {
+        let entries = match eitri::fs::read_dir(b, &self.root) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
@@ -41,7 +41,7 @@ impl DiskSource for ExecSource {
         for e in entries.flatten() {
             let path = e.path();
             let (Ok(md), Some(id)) = (
-                eitri::fs::symlink_metadata(&path),
+                eitri::fs::symlink_metadata(b, &path),
                 e.file_name().to_str().map(str::to_owned),
             ) else {
                 continue;
@@ -49,7 +49,7 @@ impl DiskSource for ExecSource {
             if !md.is_dir() {
                 continue;
             }
-            let newest = newest_file(&path, &md);
+            let newest = newest_file(b, &path, &md);
             // a finished job's folder was last used when the job ended; one with no recorded end, at its newest file
             let last_used = ended(b, &path).unwrap_or(newest);
             out.push(DiskItem {
@@ -90,11 +90,11 @@ fn ended(b: &saman::Blocking, dir: &std::path::Path) -> Option<u64> {
 }
 
 /// The time of the newest file in the folder at DIR (MD its own metadata): its last use when no end was recorded.
-fn newest_file(dir: &std::path::Path, md: &std::fs::Metadata) -> u64 {
+fn newest_file(b: &saman::Blocking, dir: &std::path::Path, md: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
     let mut newest = md.mtime().max(0) as u64;
-    for e in eitri::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if let Ok(m) = eitri::fs::symlink_metadata(e.path()) {
+    for e in eitri::fs::read_dir(b, dir).into_iter().flatten().flatten() {
+        if let Ok(m) = eitri::fs::symlink_metadata(b, e.path()) {
             newest = newest.max(m.mtime().max(0) as u64);
         }
     }
@@ -125,7 +125,7 @@ mod tests {
         mtime_ago: u64,
     ) {
         let dir = root.join(id);
-        eitri::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         eitri::replace_file(b, &dir.join("log"), &[b'x'; 4096]).unwrap();
         if let Some(ago) = ended_ago {
             let recorded = super::super::Recorded {
@@ -146,11 +146,14 @@ mod tests {
             .unwrap();
         }
         let when = UNIX_EPOCH + Duration::from_secs(NOW - mtime_ago);
-        eitri::fs::open(dir.join("log"))
+        eitri::fs::open(b, dir.join("log"))
             .unwrap()
             .set_modified(when)
             .unwrap();
-        eitri::fs::open(&dir).unwrap().set_modified(when).unwrap();
+        eitri::fs::open(b, &dir)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
     }
 
     /// [D] pure (spec §12): the hub's job folders go by the engine's rules: a folder whose job ended more than 14 days ago
@@ -181,7 +184,7 @@ mod tests {
             gone.sort_unstable();
             assert_eq!(gone, ["xold", "xorphan"], "{done:?}");
             assert!(done.iter().all(|e| e.refused.is_none()), "{done:?}");
-            let mut left: Vec<String> = eitri::fs::read_dir(&root)
+            let mut left: Vec<String> = eitri::fs::read_dir(b, &root)
                 .unwrap()
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())

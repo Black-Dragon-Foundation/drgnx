@@ -138,7 +138,7 @@ fn file_url(base: &Uri, repo: &str, revision: &str, name: &str) -> Result<Uri, D
 }
 
 async fn sum_of(path: PathBuf) -> Result<String, DownloadError> {
-    crate::clock::blocking(move |_b| sha256_file(&path))
+    crate::clock::blocking(move |b| sha256_file(b, &path))
         .await
         .map_err(|e| disk(io::Error::other(e)))?
         .map_err(disk)

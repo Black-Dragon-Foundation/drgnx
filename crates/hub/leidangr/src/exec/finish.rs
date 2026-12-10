@@ -153,6 +153,9 @@ impl Inner {
             if crate::clock::real_timeout(DRAIN, &mut pump).await.is_err() {
                 pump.abort();
             }
+            if let Some(socket) = k.socket {
+                socket.end_async().await;
+            }
         }
         saman::lock(&self.nets).remove(id);
         self.finish(id).await;
@@ -301,7 +304,11 @@ impl Inner {
         };
         let status = status_of(store_end);
         let exit = exit_of(&stored);
-        let text = tail_of(&dir.join("log"));
+        let log_path = dir.join("log");
+        let text = saman::blocking::FS
+            .run("leidangr-log-tail", move |b| tail_of(b, &log_path))
+            .await
+            .unwrap_or_default();
         // the connections that follow its log get what is left, and the end
         let log_len = tokio::fs::metadata(dir.join("log"))
             .await
@@ -335,7 +342,11 @@ impl Inner {
                 .lines
                 .insert(0, crate::runners::returned::shared_label(runner.trim()));
         }
-        let mut rows = rows_of(&dir.join("log"));
+        let log_path = dir.join("log");
+        let mut rows = saman::blocking::FS
+            .run("leidangr-log-rows", move |b| rows_of(b, &log_path))
+            .await
+            .unwrap_or_default();
         let word = match status {
             ExecStatus::Done => "done",
             ExecStatus::Stopped => "stopped",
@@ -423,7 +434,7 @@ impl Inner {
             summary: end.summary,
         };
         // the job's last step goes before its end
-        self.look_progress(id, true);
+        self.look_progress(id, true).await;
         if let Some(ed) = &self.hooks.editors {
             ed.broadcast("exec-done", json!(done));
         }
@@ -528,7 +539,7 @@ impl Inner {
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
-        for e in eitri::fs::read_dir(&self.root)
+        for e in eitri::fs::read_dir(b, &self.root)
             .into_iter()
             .flatten()
             .flatten()
@@ -598,7 +609,7 @@ impl Inner {
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
-        for e in eitri::fs::read_dir(&self.root)
+        for e in eitri::fs::read_dir(b2, &self.root)
             .into_iter()
             .flatten()
             .flatten()
@@ -726,7 +737,7 @@ impl Inner {
                 // it still takes its room here (a server takes none)
                 if m.timebox_s.is_some() {
                     let own = job.map_or(forseti::Priority::P1, |j| j.own);
-                    self.queue.adopt(&id, own, now() as u64);
+                    self.queue.adopt(b2, &id, own, now() as u64);
                 }
                 self.tasks.spawn("exec:watch", async move {
                     crate::clock::real_long(me.watch(&id, None, None, None, None)).await;
@@ -750,12 +761,12 @@ impl Inner {
             let shell = self.hooks.shell_env.clone();
             let px_dir = self.hooks.px_dir.clone();
             crate::clock::blocking(move |b| {
-                let current = px_dir.and_then(|d| net::px_image_ref(&d));
+                let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
                 container::remove_leftovers(
                     b,
                     &shell,
                     &podman,
-                    &container::owner_tag(),
+                    &container::owner_tag(b),
                     &running,
                     current.as_deref(),
                 )

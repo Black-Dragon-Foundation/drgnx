@@ -12,9 +12,9 @@ use sleipnir::serve::platform::Platform;
 /// The OS's double each `serve` runs on: its units command lists `u1` and `u2`, and each attempt it launches passes
 /// with a row of each.
 fn platform() -> Platforms {
-    Arc::new(|cfg: &Config| {
+    Arc::new(|b: &saman::Blocking, cfg: &Config| {
         let runtime = cfg.root.join("run");
-        eitri::fs::create_dir_all(&runtime)
+        eitri::fs::create_dir_all(b, &runtime)
             .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
         let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
         fake.rows = vec!["u1::t".into(), "u2::t".into()];
@@ -32,11 +32,12 @@ struct Run {
 
 impl Run {
     /// A queue whose one runner is NAME, a real `serve` on [`platform`].
-    fn on(name: &str, dir: &std::path::Path) -> Run {
-        let (q, rx) = test_queue(dir, None, true);
+    fn on(b: &saman::Blocking, name: &str, dir: &std::path::Path) -> Run {
+        let (q, rx) = test_queue(b, dir, None, true);
         prove(&q, name);
         if name == LOCAL {
             start_here(
+                b,
                 &q,
                 here::Spec {
                     root: dir.join("runner"),
@@ -202,20 +203,24 @@ impl Run {
 // and gets ready (the cross-path row below then does not wait for ever)
 #[test]
 fn the_local_runner_is_registered_when_start_returns() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(d.path(), None, true);
-        start_here(
-            &q,
-            here::Spec {
-                root: d.path().join("runner"),
-                bundles: None,
-                platform: Some(platform()),
-            },
-        )
-        .unwrap();
-        assert!(q.runner_on_owner(LOCAL).is_some());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, d.path(), None, true);
+            start_here(
+                b,
+                &q,
+                here::Spec {
+                    root: d.path().join("runner"),
+                    bundles: None,
+                    platform: Some(platform()),
+                },
+            )
+            .unwrap();
+            assert!(q.runner_on_owner(LOCAL).is_some());
+        })
     })
+    .unwrap();
 }
 
 // [D] real serve on a fake platform (runners rebuild, item 3: one path): the same gate job run on this machine's own
@@ -223,24 +228,27 @@ fn the_local_runner_is_registered_when_start_returns() {
 // machine) and the same end told to the job layer; the only difference is where it says it ran
 #[test]
 fn the_same_job_run_by_the_local_runner_and_by_another_ends_the_same() {
-    saman::block_on_current(async move {
-        let (dl, dr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut local = Run::on(LOCAL, dl.path());
-        let mut other = Run::on("r1", dr.path());
-        local.gate_job(LOCAL).await;
-        other.gate_job("r1").await;
-        assert_eq!(local.end(), other.end());
-        assert_eq!(local.end(), (forseti::Verdict::Pass, true));
-        assert_eq!(local.passes(), other.passes());
-        assert_eq!(
-            local.passes(),
-            vec![("u1".to_string(), true), ("u2".to_string(), true)]
-        );
-        assert_eq!(local.history(), other.history());
-        assert_eq!(local.history().len(), 1);
-        assert_eq!(local.machines(), vec![LOCAL.to_string()]);
-        assert_eq!(other.machines(), vec!["r1".to_string()]);
-        assert_eq!(local.done(), other.done());
-        assert_eq!(local.done().len(), 1, "{:?}", local.done());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (dl, dr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let mut local = Run::on(b, LOCAL, dl.path());
+            let mut other = Run::on(b, "r1", dr.path());
+            local.gate_job(LOCAL).await;
+            other.gate_job("r1").await;
+            assert_eq!(local.end(), other.end());
+            assert_eq!(local.end(), (forseti::Verdict::Pass, true));
+            assert_eq!(local.passes(), other.passes());
+            assert_eq!(
+                local.passes(),
+                vec![("u1".to_string(), true), ("u2".to_string(), true)]
+            );
+            assert_eq!(local.history(), other.history());
+            assert_eq!(local.history().len(), 1);
+            assert_eq!(local.machines(), vec![LOCAL.to_string()]);
+            assert_eq!(other.machines(), vec!["r1".to_string()]);
+            assert_eq!(local.done(), other.done());
+            assert_eq!(local.done().len(), 1, "{:?}", local.done());
+        })
     })
+    .unwrap();
 }

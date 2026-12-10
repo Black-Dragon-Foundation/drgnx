@@ -142,7 +142,7 @@ struct OneLog {
 }
 
 impl Route for OneLog {
-    fn log_path(&self, _runner: &str, r: &JobRef) -> Option<PathBuf> {
+    fn log_path(&self, _b: &saman::Blocking, _runner: &str, r: &JobRef) -> Option<PathBuf> {
         (*r == self.r).then(|| self.path.clone())
     }
 }

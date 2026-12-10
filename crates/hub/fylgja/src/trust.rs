@@ -186,11 +186,11 @@ mod tests {
     /// it with the editor's own writer and compares it with this one).
     const FIXTURE: &str = include_str!("../../../../test/fixtures/trusted-folders.eld");
 
-    fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    fn dirs(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         let proj = home.join("proj");
-        eitri::fs::create_dir_all(proj.join("sub")).unwrap();
+        eitri::fs::create_dir_all(b, proj.join("sub")).unwrap();
         (d, home, proj)
     }
 
@@ -202,67 +202,78 @@ mod tests {
 
     #[test]
     fn the_editors_file_reads() {
-        let t = Trusted::parse(FIXTURE.as_bytes(), Path::new("/home/u")).unwrap();
-        // the fixture's folders do not exist here, so none canonicalises: the file reads, trusting nothing
-        assert_eq!(t, Trusted::default());
-        // the same text with real folders
-        let (d, home, proj) = dirs();
-        let text = FIXTURE
-            .replace("/srv/a/", &format!("{}/", proj.display()))
-            .replace("/srv/b/", &format!("{}/", home.join("other").display()));
-        eitri::fs::create_dir_all(home.join("other")).unwrap();
-        let t = Trusted::parse(text.as_bytes(), &home).unwrap();
-        assert!(t.trusts(&proj) && t.trusts(&proj.join("sub")) && t.trusts(&home.join("other")));
-        assert!(
-            !t.trusts(&home),
-            "the home folder as a whole is never trusted"
-        );
-        drop(d);
+        saman::entry(|b| {
+            let t = Trusted::parse(FIXTURE.as_bytes(), Path::new("/home/u")).unwrap();
+            // the fixture's folders do not exist here, so none canonicalises: the file reads, trusting nothing
+            assert_eq!(t, Trusted::default());
+            // the same text with real folders
+            let (d, home, proj) = dirs(b);
+            let text = FIXTURE
+                .replace("/srv/a/", &format!("{}/", proj.display()))
+                .replace("/srv/b/", &format!("{}/", home.join("other").display()));
+            eitri::fs::create_dir_all(b, home.join("other")).unwrap();
+            let t = Trusted::parse(text.as_bytes(), &home).unwrap();
+            assert!(
+                t.trusts(&proj) && t.trusts(&proj.join("sub")) && t.trusts(&home.join("other"))
+            );
+            assert!(
+                !t.trusts(&home),
+                "the home folder as a whole is never trusted"
+            );
+            drop(d);
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_folder_is_trusted_by_its_canonical_path() {
-        let (d, home, proj) = dirs();
-        let t = Trusted::parse(
-            format!("(:version 2 :folders (\"{}/\"))", proj.display()).as_bytes(),
-            &home,
-        )
+        saman::entry(|b| {
+            let (d, home, proj) = dirs(b);
+            let t = Trusted::parse(
+                format!("(:version 2 :folders (\"{}/\"))", proj.display()).as_bytes(),
+                &home,
+            )
+            .unwrap();
+            assert!(t.trusts(&proj.join("sub")));
+            // `..` out of the root, and a symlink that leads out of it
+            assert!(!t.trusts(&proj.join("sub/../..")));
+            let outside = d.path().join("outside");
+            eitri::fs::create_dir(b, &outside).unwrap();
+            eitri::fs::symlink(b, &outside, proj.join("link")).unwrap();
+            assert!(!t.trusts(&proj.join("link")));
+            // a folder that is not there is not trusted; a symlink into the root is
+            assert!(!t.trusts(&proj.join("missing")));
+            eitri::fs::symlink(b, proj.join("sub"), d.path().join("in")).unwrap();
+            assert!(t.trusts(&d.path().join("in")));
+        })
         .unwrap();
-        assert!(t.trusts(&proj.join("sub")));
-        // `..` out of the root, and a symlink that leads out of it
-        assert!(!t.trusts(&proj.join("sub/../..")));
-        let outside = d.path().join("outside");
-        eitri::fs::create_dir(&outside).unwrap();
-        eitri::fs::symlink(&outside, proj.join("link")).unwrap();
-        assert!(!t.trusts(&proj.join("link")));
-        // a folder that is not there is not trusted; a symlink into the root is
-        assert!(!t.trusts(&proj.join("missing")));
-        eitri::fs::symlink(proj.join("sub"), d.path().join("in")).unwrap();
-        assert!(t.trusts(&d.path().join("in")));
     }
 
     #[test]
     fn broad_roots_and_untrusted_roots_are_not_trusted() {
-        let (d, home, proj) = dirs();
-        let text = format!(
-            "(:version 2 :folders (\"/\" \"{}/\" \"/tmp/\" \"{}/\") :untrusted (\"{}/\"))",
-            home.display(),
-            proj.display(),
-            proj.join("sub").display()
-        );
-        let t = Trusted::parse(text.as_bytes(), &home).unwrap();
-        assert!(t.trusts(&proj));
-        assert!(!t.trusts(&proj.join("sub")), "an untrusted root");
-        assert!(!t.trusts(&home));
-        assert!(!t.trusts(d.path()));
-        assert!(!t.trusts(Path::new("/tmp")));
-        assert!(!t.trusts(Path::new("/")));
+        saman::entry(|b| {
+            let (d, home, proj) = dirs(b);
+            let text = format!(
+                "(:version 2 :folders (\"/\" \"{}/\" \"/tmp/\" \"{}/\") :untrusted (\"{}/\"))",
+                home.display(),
+                proj.display(),
+                proj.join("sub").display()
+            );
+            let t = Trusted::parse(text.as_bytes(), &home).unwrap();
+            assert!(t.trusts(&proj));
+            assert!(!t.trusts(&proj.join("sub")), "an untrusted root");
+            assert!(!t.trusts(&home));
+            assert!(!t.trusts(d.path()));
+            assert!(!t.trusts(Path::new("/tmp")));
+            assert!(!t.trusts(Path::new("/")));
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_file_the_hub_cannot_use_trusts_nothing_and_says_so_once() {
         saman::entry(|b| {
-            let (d, home, proj) = dirs();
+            let (d, home, proj) = dirs(b);
             let hub = Trust::default();
             for (text, why) in [
                 ("(:version 2 :folders", "does not read"),
@@ -272,7 +283,7 @@ mod tests {
                 ("(:version 2 :folders ()) (:version 2)", "more than one"),
             ] {
                 let f = file(b, d.path(), text);
-                let a = hub.trusts(&f, &home, &proj);
+                let a = hub.trusts(b, &f, &home, &proj);
                 assert!(!a.trusted, "{text}");
                 assert!(
                     a.problem.as_deref().is_some_and(|p| p.contains(why)),
@@ -280,7 +291,7 @@ mod tests {
                 );
                 // told once for this state of the file
                 assert_eq!(
-                    hub.trusts(&f, &home, &proj),
+                    hub.trusts(b, &f, &home, &proj),
                     Answer {
                         trusted: false,
                         problem: None
@@ -290,7 +301,7 @@ mod tests {
             // no file: nothing trusted, nothing said
             let none = d.path().join("none.eld");
             assert_eq!(
-                hub.trusts(&none, &home, &proj),
+                hub.trusts(b, &none, &home, &proj),
                 Answer {
                     trusted: false,
                     problem: None
@@ -303,10 +314,10 @@ mod tests {
     #[test]
     fn the_file_is_read_again_when_it_changes() {
         saman::entry(|b| {
-            let (d, home, proj) = dirs();
+            let (d, home, proj) = dirs(b);
             let f = file(b, d.path(), "(:version 2 :folders ())");
             let hub = Trust::default();
-            assert!(!hub.trusts(&f, &home, &proj).trusted);
+            assert!(!hub.trusts(b, &f, &home, &proj).trusted);
             eitri::fs::write(
                 b,
                 &f,
@@ -320,7 +331,7 @@ mod tests {
                 .unwrap()
                 .set_modified(later)
                 .unwrap();
-            assert!(hub.trusts(&f, &home, &proj).trusted);
+            assert!(hub.trusts(b, &f, &home, &proj).trusted);
         })
         .unwrap();
     }

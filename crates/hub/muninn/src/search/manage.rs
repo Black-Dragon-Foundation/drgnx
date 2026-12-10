@@ -215,9 +215,9 @@ pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> vill
         base.map(Path::to_path_buf),
     );
     let mut gone =
-        crate::clock::blocking(move |_b| remove_files(&state, &id_owned, base.as_deref()))
+        crate::clock::blocking(move |b| remove_files(b, &state, &id_owned, base.as_deref()))
             .await??;
-    for ident in caches.stored() {
+    for ident in caches.stored_async().await? {
         let cache = caches
             .get(&ident)
             .await
@@ -233,15 +233,20 @@ pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> vill
 }
 
 /// The store ID's files under STATE removed, and BASE's `.drgnx/packs/`: what that freed (no vectors yet). Blocking.
-fn remove_files(state: &Path, id: &str, base: Option<&Path>) -> villa::Result<Deleted> {
+fn remove_files(
+    b2: &saman::Blocking,
+    state: &Path,
+    id: &str,
+    base: Option<&Path>,
+) -> villa::Result<Deleted> {
     let mut gone = Deleted {
         bytes: 0,
         vectors: 0,
         packs: 0,
     };
     for f in store_files(state, id) {
-        if let Ok(m) = eitri::fs::metadata(&f) {
-            eitri::fs::remove_file(&f)
+        if let Ok(m) = eitri::fs::metadata(b2, &f) {
+            eitri::fs::remove_file(b2, &f)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
             gone.bytes += m.len();
         }
@@ -249,19 +254,19 @@ fn remove_files(state: &Path, id: &str, base: Option<&Path>) -> villa::Result<De
     if let Some(packs) = base.map(|b| b.join(".drgnx/packs"))
         && packs.is_dir()
     {
-        for e in eitri::fs::read_dir(&packs)
+        for e in eitri::fs::read_dir(b2, &packs)
             .map_err(|e| villa::Error::io(format!("{}: {e}", packs.display())))?
             .flatten()
         {
             let p = e.path();
-            if let Ok(m) = eitri::fs::metadata(&p) {
+            if let Ok(m) = eitri::fs::metadata(b2, &p) {
                 gone.bytes += m.len();
                 if p.extension().is_some_and(|x| x == "vpack") {
                     gone.packs += 1;
                 }
             }
         }
-        eitri::fs::remove_dir_all(&packs)
+        eitri::fs::remove_dir_all(b2, &packs)
             .map_err(|e| villa::Error::io(format!("{}: {e}", packs.display())))?;
     }
     Ok(gone)

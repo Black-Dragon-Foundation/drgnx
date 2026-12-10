@@ -94,20 +94,24 @@ fn the_lane_reaches_the_spec() {
 /// start answers the refusal, no job is left, and nothing waits to fail later.
 #[test]
 fn a_container_image_off_the_list_or_by_tag_is_refused_at_submit() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let mut off = container_spec(d.path());
-        off.container.as_mut().unwrap().image = "evil".into();
-        let mut by_tag = container_spec(d.path());
-        by_tag.container.as_mut().unwrap().caps.images[0].image = "registry.example/tools:1".into();
-        for (what, spec) in [("off the list", off), ("by tag", by_tag)] {
-            let e = r.start(spec).await.expect_err(what);
-            assert!(!e.message.is_empty(), "{what}: the refusal says why");
-        }
-        assert!(
-            r.list(None, false).await.is_empty(),
-            "a refused image leaves no job"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let mut off = container_spec(d.path());
+            off.container.as_mut().unwrap().image = "evil".into();
+            let mut by_tag = container_spec(d.path());
+            by_tag.container.as_mut().unwrap().caps.images[0].image =
+                "registry.example/tools:1".into();
+            for (what, spec) in [("off the list", off), ("by tag", by_tag)] {
+                let e = r.start(spec).await.expect_err(what);
+                assert!(!e.message.is_empty(), "{what}: the refusal says why");
+            }
+            assert!(
+                r.list(None, false).await.is_empty(),
+                "a refused image leaves no job"
+            );
+        })
     })
+    .unwrap();
 }

@@ -15,29 +15,32 @@ fn vars(tools: &Path) -> Vars {
 
 #[test]
 fn brace_words_are_filled_in_and_another_word_is_an_error_naming_it() {
-    let v = vars(Path::new("/opt/tools"));
-    assert_eq!(
-        expand("{tools}/jdk/bin/java", &v).unwrap(),
-        "/opt/tools/jdk/bin/java"
-    );
-    assert_eq!(
-        expand("-data={session}/ws", &v).unwrap(),
-        "-data=/tmp/s1/ws"
-    );
-    assert_eq!(
-        expand("{root-uri}", &v).unwrap(),
-        "file:///work/my%20project"
-    );
-    assert!(
-        expand("config_{os}{arch-suffix}", &v)
-            .unwrap()
-            .starts_with("config_")
-    );
-    assert_eq!(expand("no braces", &v).unwrap(), "no braces");
-    let e = expand("{nope}", &v).unwrap_err();
-    assert!(e.message().contains("unknown {nope}"), "{e}");
-    assert!(expand("a { b", &v).is_err());
-    assert_eq!(file_uri(Path::new("/a/ü b")), "file:///a/%C3%BC%20b");
+    saman::entry(|b| {
+        let v = vars(Path::new("/opt/tools"));
+        assert_eq!(
+            expand(b, "{tools}/jdk/bin/java", &v).unwrap(),
+            "/opt/tools/jdk/bin/java"
+        );
+        assert_eq!(
+            expand(b, "-data={session}/ws", &v).unwrap(),
+            "-data=/tmp/s1/ws"
+        );
+        assert_eq!(
+            expand(b, "{root-uri}", &v).unwrap(),
+            "file:///work/my%20project"
+        );
+        assert!(
+            expand(b, "config_{os}{arch-suffix}", &v)
+                .unwrap()
+                .starts_with("config_")
+        );
+        assert_eq!(expand(b, "no braces", &v).unwrap(), "no braces");
+        let e = expand(b, "{nope}", &v).unwrap_err();
+        assert!(e.message().contains("unknown {nope}"), "{e}");
+        assert!(expand(b, "a { b", &v).is_err());
+        assert_eq!(file_uri(Path::new("/a/ü b")), "file:///a/%C3%BC%20b");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -45,7 +48,7 @@ fn a_glob_names_exactly_one_file_under_the_tools_folder() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let plugins = dir.path().join("jdtls/plugins");
-        eitri::fs::create_dir_all(&plugins).unwrap();
+        eitri::fs::create_dir_all(b, &plugins).unwrap();
         eitri::fs::write(
             b,
             plugins.join("org.eclipse.equinox.launcher_1.6.900.v2024.jar"),
@@ -55,6 +58,7 @@ fn a_glob_names_exactly_one_file_under_the_tools_folder() {
         eitri::fs::write(b, plugins.join("other.jar"), "").unwrap();
         let v = vars(dir.path());
         let got = expand(
+            b,
             "{glob:jdtls/plugins/org.eclipse.equinox.launcher_*.jar}",
             &v,
         )
@@ -65,7 +69,7 @@ fn a_glob_names_exactly_one_file_under_the_tools_folder() {
         );
         // none, two, no star, a path that leaves the folder
         assert!(
-            expand("{glob:jdtls/plugins/nothing_*.jar}", &v)
+            expand(b, "{glob:jdtls/plugins/nothing_*.jar}", &v)
                 .unwrap_err()
                 .message()
                 .contains("matches nothing")
@@ -73,6 +77,7 @@ fn a_glob_names_exactly_one_file_under_the_tools_folder() {
         eitri::fs::write(b, plugins.join("org.eclipse.equinox.launcher_2.jar"), "").unwrap();
         assert!(
             expand(
+                b,
                 "{glob:jdtls/plugins/org.eclipse.equinox.launcher_*.jar}",
                 &v
             )
@@ -80,9 +85,9 @@ fn a_glob_names_exactly_one_file_under_the_tools_folder() {
             .message()
             .contains("matches 2 files")
         );
-        assert!(expand("{glob:jdtls/plugins/other.jar}", &v).is_err());
-        assert!(expand("{glob:../x_*}", &v).is_err());
-        assert!(expand("{glob:/etc/p*}", &v).is_err());
+        assert!(expand(b, "{glob:jdtls/plugins/other.jar}", &v).is_err());
+        assert!(expand(b, "{glob:../x_*}", &v).is_err());
+        assert!(expand(b, "{glob:/etc/p*}", &v).is_err());
     })
     .unwrap();
 }

@@ -253,10 +253,10 @@ impl LocalRunner {
 
     /// Whether this machine is on mains power now, read from the power supplies without a probe (true when they can't
     /// be read, as on a desktop); the probe-less fallback applies the battery rule with it.
-    fn on_ac(&self) -> bool {
+    fn on_ac(&self, b: &saman::Blocking) -> bool {
         #[cfg(target_os = "linux")]
         {
-            sleipnir::linux::probe::power_at(&self.sys_root).on_ac
+            sleipnir::linux::probe::power_at(b, &self.sys_root).on_ac
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -518,7 +518,7 @@ impl LocalRunner {
         // the count admits, but the laptop's own rules hold: light jobs only, the battery rule, its ceiling
         self.note_degraded();
         let mut m = counted(running, last, now);
-        m.on_ac = self.on_ac();
+        m.on_ac = self.on_ac(b);
         admit_on_with(job, eff, exp, &m, &self.fallback_limits(), basis)
     }
 
@@ -640,12 +640,12 @@ impl LocalRunner {
     }
 
     /// Job ID ended here: its reservation goes.
-    pub fn release(&self, id: &str) {
+    pub fn release(&self, b: &saman::Blocking, id: &str) {
         #[cfg(test)]
         saman::lock(&self.released).push(id.to_string());
         #[cfg(target_os = "linux")]
         if let Some(p) = &self.probe
-            && let Err(e) = p.reservations().remove(SCHEDULER, id)
+            && let Err(e) = p.reservations().remove(b, SCHEDULER, id)
         {
             tracing::debug!("runners: job {id}'s reservation: {e}");
         }
@@ -983,7 +983,7 @@ mod tests {
             let sys = dir.path().join("sys");
             for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
                 let p = sys.join("class/power_supply").join(name);
-                eitri::fs::create_dir_all(&p).unwrap();
+                eitri::fs::create_dir_all(b, &p).unwrap();
                 eitri::fs::write(b, p.join("type"), format!("{kind}\n")).unwrap();
                 if let Some(o) = online {
                     eitri::fs::write(b, p.join("online"), format!("{o}\n")).unwrap();
@@ -1214,13 +1214,13 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("root");
             let outside = t.path().join("outside");
-            eitri::fs::create_dir_all(&outside).unwrap();
+            eitri::fs::create_dir_all(b, &outside).unwrap();
             eitri::fs::write(b, outside.join("keep"), b"x").unwrap();
             let now = 10 * 86_400;
             let mut reg = Register::open(b, &root).unwrap();
             for (rel, used) in [("idle", 0), ("busy", 0), ("young", now - 60)] {
                 let dir = root.join("slots-target").join(rel);
-                eitri::fs::create_dir_all(&dir).unwrap();
+                eitri::fs::create_dir_all(b, &dir).unwrap();
                 eitri::fs::write(b, dir.join("f"), b"bytes").unwrap();
                 let item = DiskItem {
                     id: format!("build:{rel}"),
@@ -1238,7 +1238,7 @@ mod tests {
                 reg.add(b, item, &Path::new("slots-target").join(rel))
                     .unwrap();
             }
-            eitri::fs::create_dir_all(root.join("stray")).unwrap();
+            eitri::fs::create_dir_all(b, root.join("stray")).unwrap();
             let mut pins = Pins::default();
             pins.active.insert("build:busy".into());
             // below `clean_below` (80 GB of 1 TB) and above the stop floor (20 GB) throughout: every item past its

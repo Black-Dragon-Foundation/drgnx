@@ -93,47 +93,53 @@ fn a_runner_on_battery_gets_a_bounded_number_of_canaries_in_one_check() {
 // the check's result says it
 #[test]
 fn a_canary_turned_down_on_battery_gives_the_check_its_reason() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready_battery(&q, "r1", true, 100);
-        q.check_now_on_owner("r1");
-        assert_eq!(offers(&q, 100, 104, true).len(), 1, "one canary, refused");
-        let said = q.core(|st| {
-            let c = st.runners["r1"].check.as_ref().expect("the check runs");
-            (c.facts.turned_down.clone(), health::judge(&c.facts))
-        });
-        assert_eq!(said.0.as_deref(), Some("on battery"));
-        // the runner's own answer (turned down) is a failure with its reason, whatever else did not answer yet
-        let health::Judged::Fail(text) = said.1 else {
-            panic!("a canary turned down is a failure: {:?}", said.1);
-        };
-        assert!(text.contains("turned down: on battery"), "{text}");
-        assert!(!text.contains("didn't finish"), "{text}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", true, 100);
+            q.check_now_on_owner("r1");
+            assert_eq!(offers(&q, 100, 104, true).len(), 1, "one canary, refused");
+            let said = q.core(|st| {
+                let c = st.runners["r1"].check.as_ref().expect("the check runs");
+                (c.facts.turned_down.clone(), health::judge(&c.facts))
+            });
+            assert_eq!(said.0.as_deref(), Some("on battery"));
+            // the runner's own answer (turned down) is a failure with its reason, whatever else did not answer yet
+            let health::Judged::Fail(text) = said.1 else {
+                panic!("a canary turned down is a failure: {:?}", said.1);
+            };
+            assert!(text.contains("turned down: on battery"), "{text}");
+            assert!(!text.contains("didn't finish"), "{text}");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: the runner's battery changing is what the refusal waits for: the next canary is offered at the next
 // tick after the 2 s gap, not after the hold
 #[test]
 fn a_runner_that_leaves_battery_is_offered_a_canary_at_once() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready_battery(&q, "r1", true, 100);
-        q.check_now_on_owner("r1");
-        let first = offers(&q, 100, 104, true);
-        assert_eq!(first.len(), 1, "one canary while it stays on battery");
-        ready_battery(&q, "r1", false, 106);
-        q.tick(106);
-        let now = canary_of(&q, "r1");
-        assert!(
-            now.is_some_and(|c| c != first[0]),
-            "a new canary once the battery changed"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", true, 100);
+            q.check_now_on_owner("r1");
+            let first = offers(&q, 100, 104, true);
+            assert_eq!(first.len(), 1, "one canary while it stays on battery");
+            ready_battery(&q, "r1", false, 106);
+            q.tick(106);
+            let now = canary_of(&q, "r1");
+            assert!(
+                now.is_some_and(|c| c != first[0]),
+                "a new canary once the battery changed"
+            );
+        })
     })
+    .unwrap();
 }

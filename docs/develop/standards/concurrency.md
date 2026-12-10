@@ -111,6 +111,13 @@ async task has none:
   or a callback shape that others fix). The scanner rule `blocking-without-token` (state.md) is the other direction:
   a hub function that calls a blocking primitive has a token in scope. The owner crates of the primitives (`eitri` for
   files, `draugr` for processes, in their non-`pub` functions) are exempt.
+- A `Drop` has no token. A guard that holds a resource that needs the disk (a folder to remove, a socket file) has an
+  explicit end that takes the token (`end(self, b)`, and an `end_async` that runs it on `FS`), and its drop only calls
+  `saman::unwinding(|b| …)`: the token exists there only while the thread unwinds from a panic, else the closure does not
+  run (an unended guard reports). A folder that a test makes is a `tempfile::TempDir`, whose drop is the owner's.
+- `saman::tree::Tree::blocking` gives its `stop` closure the token of the thread it runs on (`move |b| …`).
+- With the feature `test-util`, `saman::recv_held(&rx)` waits with no token: only for a test of the stall watchdog that
+  holds a runtime worker in sync work on purpose (`eykt`'s). A product never calls it.
 
 **Owner threads.** State that a thread must own (a store connection, a queue) gets one owner thread and a mailbox,
 `saman::owner::Mailbox` (the pattern of urdr's writer):

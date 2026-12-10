@@ -519,9 +519,9 @@ pub enum Moved {
 }
 
 /// Submit S at NOW as the job store's job (its phase set by the store's `enter`).
-fn new_job(s: &Submit, now: u64) -> QJob {
+fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
     let shared_why = s.inputs.as_ref().and_then(|f| {
-        sync::overlay_for(f, RunnerTrust::Shared)
+        sync::overlay_for(b2, f, RunnerTrust::Shared)
             .err()
             .map(|e| e.message().to_owned())
     });
@@ -1263,10 +1263,10 @@ fn append_end(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> std:
     eitri::fs::append(b, path, true)?.write_all(bytes)
 }
 
-fn nonce() -> Nonce {
+fn nonce(b2: &saman::Blocking) -> Nonce {
     let mut b = [0u8; 16];
     use std::io::Read;
-    if let Err(e) = eitri::fs::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
+    if let Err(e) = eitri::fs::open(b2, "/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
         panic!("runners: no random bytes for a nonce: {e}");
     }
     Nonce(b)
@@ -1565,12 +1565,15 @@ impl Queue {
     /// it (the way a test ends its queue earlier is [`TestQueue::end`]). The open runs on a thread of its own, which
     /// gives it its token: a test may call this inside its own `block_on`, as it calls the hand-fed methods.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(cfg: QueueCfg) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
+    pub fn for_test(
+        b2: &saman::Blocking,
+        cfg: QueueCfg,
+    ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
         // the open thread reads the clock its caller reads (a test's virtual one), and the owner, writer and file threads
         // it starts read it too: `saman::spawn_thread` carries it
         let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
             .and_then(|t| {
-                saman::join(t).map_err(|_| villa::Error::internal("the queue's open panicked"))
+                saman::join(b2, t).map_err(|_| villa::Error::internal("the queue's open panicked"))
             });
         match opened {
             Ok(Ok((owner, rx))) => (TestQueue::of(owner), rx),
@@ -1778,6 +1781,7 @@ impl Queue {
     /// held.
     pub(super) fn take_keys_in(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
         now: u64,
@@ -1811,7 +1815,7 @@ impl Queue {
                 attempt,
                 nonce,
             };
-            let from = self.new_redactor(st, &r, true);
+            let from = self.new_redactor(b, st, &r, true);
             if let Some(rr) = st.runners.get(&runner) {
                 rr.session.send(Frame::Attach {
                     r,
@@ -1824,7 +1828,7 @@ impl Queue {
 
     /// Attempt R's redactor, over every key of its job the hub holds; its log is taken in from where the hub's copy
     /// ends (FROM_COPY), or from the start (a new attempt). Where it starts.
-    fn new_redactor(&self, st: &Core, r: &JobRef, from_copy: bool) -> u64 {
+    fn new_redactor(&self, b: &saman::Blocking, st: &Core, r: &JobRef, from_copy: bool) -> u64 {
         let names = st.job(&r.job).map(|j| j.place.keys).unwrap_or_default();
         let values: Vec<secrecy::SecretString> =
             names.iter().filter_map(|n| self.keys.value(n)).collect();
@@ -1833,7 +1837,7 @@ impl Queue {
             .current(&r.job)
             .is_some_and(|(n, _)| n != r.attempt);
         let consumed = if from_copy {
-            eitri::fs::metadata(log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
+            eitri::fs::metadata(b, log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
         } else {
             0
         };
@@ -2778,7 +2782,12 @@ impl Queue {
 
     /// Whether a job of SPEC (its name the job's id) may need what it names: each a job the queue holds or saw end,
     /// and none that waits on it (a cycle, named in order from the new job). The error is in the user's words.
-    pub(super) fn check_needs_in(&self, st: &mut Core, spec: &JobSpec) -> villa::Result<()> {
+    pub(super) fn check_needs_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        spec: &JobSpec,
+    ) -> villa::Result<()> {
         if spec.needs.is_empty() {
             return Ok(());
         }
@@ -2798,7 +2807,7 @@ impl Queue {
             pending: Value::Null,
             inputs: None,
         };
-        jobs.push(Self::forseti_job(&new_job(&new, 0)));
+        jobs.push(Self::forseti_job(&new_job(b, &new, 0)));
         forseti::check_no_cycle(&jobs, spec).map_err(|mut cycle| {
             if let Some(i) = cycle.iter().position(|j| j.0 == spec.name) {
                 cycle.rotate_left(i);
@@ -2830,7 +2839,7 @@ impl Queue {
                 .as_ref()
                 .and_then(|sid| st.prefs.get(sid).cloned())
         {
-            let probe = new_job(&s, now);
+            let probe = new_job(b, &s, now);
             if self.refusal_on(st, &probe, &to).is_none() {
                 s.place.machine = to;
                 s.place.by_user = true;
@@ -2843,7 +2852,7 @@ impl Queue {
         }
         // each artifact the job uses has its row from now on; placement makes it present where the job goes (artifact
         // placement spec §5.3), so nothing is built at entry
-        let j = new_job(&s, now);
+        let j = new_job(b, &s, now);
         Self::ensure_rows(st, &j, now);
         let ctx = st.ctx(now);
         let fx = st.store.enter(j, s.inputs.as_ref(), &ctx);
@@ -2918,7 +2927,7 @@ impl Drop for Slot {
             } else {
                 // the state it belonged to is gone and the restart story took the job as it found it: only what is
                 // not the state's goes, the reservation this machine's runner holds for the job
-                self.q.local.release(&self.id);
+                saman::unwinding(|b| self.q.local.release(b, &self.id));
             }
         }
         self.end_launch();

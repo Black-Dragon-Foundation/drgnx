@@ -159,9 +159,9 @@ pub struct ContainerJob {
 /// finds FEATURES (`podman`).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fake_platform(features: &'static [&'static str]) -> crate::runners::here::Platforms {
-    Arc::new(move |cfg: &sleipnir::serve::Config| {
+    Arc::new(move |b: &saman::Blocking, cfg: &sleipnir::serve::Config| {
         let runtime = cfg.root.join("run");
-        eitri::fs::create_dir_all(&runtime)
+        eitri::fs::create_dir_all(b, &runtime)
             .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
         // a host that meets the runner contract: its health check passes, so the machine's runner takes jobs
         let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
@@ -538,13 +538,13 @@ pub struct Inner {
     owner: Mutex<Option<crate::runners::queue::QueueOwner>>,
 }
 
-/// A test's runner dropped without the hub's stop ([`Runner::shutdown_queue`]): its queue ends with it, so a test needs
-/// no end call (this blocks, in tests only; the hub ends its queue in its stop tree).
+/// A test's runner dropped by a panic without the hub's stop ([`Runner::shutdown_queue`]): its queue ends with it (this
+/// blocks, in tests only; the hub ends its queue in its stop tree, and a test that ends well calls the stop).
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(owner) = saman::lock(&self.owner).take() {
-            drop(owner.end());
+            saman::unwinding(|b| drop(owner.end(b)));
         }
     }
 }
@@ -598,7 +598,7 @@ struct KeySocket {
 
 /// A running keyed job's key socket (removed when the job ends) and the task that redacts its output into its log.
 struct Keyed {
-    _socket: Option<keys::Socket>,
+    socket: Option<keys::Socket>,
     pump: crate::clock::Spawned<()>,
 }
 
@@ -1162,9 +1162,9 @@ impl Runner {
     /// The queue stopped ([`Queue::stop`]): its owner thread, the job store's writer and the file thread ended and joined,
     /// which closes `jobs.db`'s one connection and frees its lease. The hub's stop tree calls it, off the runtime (it
     /// blocks). Nothing happens, and none is given, when the runners never opened; else the file's end.
-    pub fn shutdown_queue(&self) -> Option<crate::runners::job::Ended> {
+    pub fn shutdown_queue(&self, b: &saman::Blocking) -> Option<crate::runners::job::Ended> {
         let owner = saman::lock(&self.inner.get()?.owner).take()?;
-        owner.end()
+        owner.end(b)
     }
 
     /// Why the runners are down: their queue did not open ([`Runner::open`]). None while they are open or not yet opened.
@@ -1244,7 +1244,7 @@ impl Runner {
         let (i, id) = (self.inner.get()?.clone(), id.to_string());
         crate::clock::blocking(move |b| {
             let files = i.moved(b, &id)?;
-            let text = eitri::fs::read(i.dir(&id).join(FACTS_MOVED)).ok()?;
+            let text = eitri::fs::read(b, i.dir(&id).join(FACTS_MOVED)).ok()?;
             Some((files, serde_json::from_slice(&text).ok()?))
         })
         .await
@@ -1276,7 +1276,9 @@ impl Runner {
         let j = self.inner.get()?.queue.job(id).await.ok()??;
         let end = j.phase.ended()?;
         // the log's last bytes, cut to the last lines that fit: the tail is the words the job left
-        let lines = self.log_tail(id, 2 * crate::runners::job::phase::TAIL_BYTES as u64);
+        let lines = self
+            .log_tail_async(id, 2 * crate::runners::job::phase::TAIL_BYTES as u64)
+            .await;
         Some(runstav::methods::runners::JobEnd {
             reason: crate::runners::job::end_reason(end),
             at: end.at,
@@ -1466,7 +1468,7 @@ impl Runner {
     /// recorded by its true name, and a tree may be named through a link (macOS's `/var` is `/private/var`).
     pub async fn busy_in_tree(&self, top: &Path) -> bool {
         let t = top.to_path_buf();
-        let real = crate::clock::blocking(move |_b| eitri::fs::canonicalize(&t).unwrap_or(t))
+        let real = crate::clock::blocking(move |b| eitri::fs::canonicalize(b, &t).unwrap_or(t))
             .await
             .unwrap_or_else(|_| top.to_path_buf());
         let busy = self.busy_in(&real).await;
@@ -1571,12 +1573,12 @@ impl Runner {
 
     /// N lines of the job's log from line FROM (0-based), read up to the last of them only; bytes that are not UTF-8
     /// are replaced.
-    pub fn log_slice(&self, id: &str, from: usize, n: usize) -> Vec<String> {
+    pub fn log_slice(&self, b: &saman::Blocking, id: &str, from: usize, n: usize) -> Vec<String> {
         use std::io::BufRead;
         let Some(f) = self
             .inner
             .get()
-            .and_then(|i| eitri::fs::open(i.dir(id).join("log")).ok())
+            .and_then(|i| eitri::fs::open(b, i.dir(id).join("log")).ok())
         else {
             return vec![];
         };
@@ -1642,7 +1644,7 @@ impl Runner {
         let (q, job, p) = (i.queue.clone(), id.to_string(), path.clone());
         let subscribed = crate::clock::blocking(move |b| {
             q.feed()
-                .subscribe(feed::Follow::new(b, conn, &job, &p, at), status, sink)
+                .subscribe(b, feed::Follow::new(b, conn, &job, &p, at), status, sink)
         })
         .await
         .and_then(|r| r)
@@ -1683,22 +1685,40 @@ impl Runner {
 
     /// The end of the job's log, at most BYTES of it, as lines (the first may be cut); read from the file's end, a
     /// character cut at the start dropped and bytes that are not UTF-8 replaced.
-    pub fn log_tail(&self, id: &str, bytes: u64) -> Vec<String> {
+    pub fn log_tail(&self, b2: &saman::Blocking, id: &str, bytes: u64) -> Vec<String> {
         let Some(i) = self.inner.get() else {
             return vec![];
         };
-        let buf = tail_bytes(&i.dir(id).join("log"), bytes);
-        // the rest of a character the cut began inside (continuation bytes, at most 3)
-        let skip = buf
-            .iter()
-            .take(3)
-            .take_while(|b| (0x80..0xc0).contains(*b))
-            .count();
-        String::from_utf8_lossy(&buf[skip..])
-            .lines()
-            .map(String::from)
-            .collect()
+        log_lines(&tail_bytes(b2, &i.dir(id).join("log"), bytes))
     }
+
+    /// [`Runner::log_tail`] for async code: the file is read on the `FS` class.
+    pub async fn log_tail_async(&self, id: &str, bytes: u64) -> Vec<String> {
+        let Some(i) = self.inner.get() else {
+            return vec![];
+        };
+        let path = i.dir(id).join("log");
+        saman::blocking::FS
+            .run("leidangr-log-tail", move |b| {
+                log_lines(&tail_bytes(b, &path, bytes))
+            })
+            .await
+            .unwrap_or_default()
+    }
+}
+
+/// The lines of BUF, the end of a log: a character the cut began inside is dropped, bytes that are not UTF-8 replaced.
+fn log_lines(buf: &[u8]) -> Vec<String> {
+    // the rest of a character the cut began inside (continuation bytes, at most 3)
+    let skip = buf
+        .iter()
+        .take(3)
+        .take_while(|b| (0x80..0xc0).contains(*b))
+        .count();
+    String::from_utf8_lossy(&buf[skip..])
+        .lines()
+        .map(String::from)
+        .collect()
 }
 
 /// What a watch of job ID's log at LOG calls when the file may have grown: the feed hears the log's new end. The
@@ -1706,7 +1726,7 @@ impl Runner {
 fn log_tell(queue: Arc<Queue>, id: &str, log: PathBuf) -> LogTell {
     let job = id.to_string();
     Box::new(move |b| {
-        let len = eitri::fs::metadata(&log).map_or(0, |m| m.len());
+        let len = eitri::fs::metadata(b, &log).map_or(0, |m| m.len());
         queue
             .feed()
             .wrote(b, &job, 1, &log, len, crate::runners::link::wall_ms());
@@ -1800,9 +1820,9 @@ fn unsandboxed_for_tests(_hooks: &Hooks) -> bool {
 }
 
 /// The rows of the whole log at PATH (`vordr::rows`), read a line at a time; none when it cannot be read.
-fn rows_of(path: &Path) -> Vec<vordr::rows::Row> {
+fn rows_of(b: &saman::Blocking, path: &Path) -> Vec<vordr::rows::Row> {
     use std::io::BufRead;
-    let Ok(f) = eitri::fs::open(path) else {
+    let Ok(f) = eitri::fs::open(b, path) else {
         return Vec::new();
     };
     let mut r = std::io::BufReader::new(f);
@@ -1817,14 +1837,14 @@ fn rows_of(path: &Path) -> Vec<vordr::rows::Row> {
 }
 
 /// The last megabyte of a log, as text.
-fn tail_of(path: &Path) -> String {
-    String::from_utf8_lossy(&tail_bytes(path, 1 << 20)).into_owned()
+fn tail_of(b: &saman::Blocking, path: &Path) -> String {
+    String::from_utf8_lossy(&tail_bytes(b, path, 1 << 20)).into_owned()
 }
 
 /// The last MAX bytes of the file at PATH (seeking from its end; nothing when it cannot be read).
-fn tail_bytes(path: &Path, max: u64) -> Vec<u8> {
+fn tail_bytes(b: &saman::Blocking, path: &Path, max: u64) -> Vec<u8> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = eitri::fs::open(path) else {
+    let Ok(mut f) = eitri::fs::open(b, path) else {
         return Vec::new();
     };
     let len = f.metadata().map_or(0, |m| m.len());
@@ -1977,9 +1997,9 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &Ask) -> Result<UserJo
 }
 
 /// CWD (a true name) when it is WORKTREE or inside it, else a refusal that says so.
-pub fn confined(cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
+pub fn confined(b: &saman::Blocking, cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
     let real = |p: &Path| {
-        eitri::fs::canonicalize(p).map_err(|_| {
+        eitri::fs::canonicalize(b, p).map_err(|_| {
             error(
                 ErrorCode::InvalidParams,
                 format!("{} is not a folder", p.display()),

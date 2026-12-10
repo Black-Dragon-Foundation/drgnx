@@ -103,7 +103,7 @@ impl Inner {
     /// not known, so it is no one's evidence).
     pub(super) async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
         let path = self.dir(id).join(FACTS);
-        let text = crate::clock::blocking(move |_b| eitri::fs::read(path))
+        let text = crate::clock::blocking(move |b| eitri::fs::read(b, path))
             .await
             .ok()?
             .ok()?;
@@ -234,14 +234,14 @@ impl Inner {
 
     /// The spec with its folders made true names, and a session's job confined: its CWD is the session's worktree or
     /// inside it (a link out of it is resolved first), else refused.  A user's job works in the CWD it names.
-    fn confine(mut spec: ExecSpec) -> Result<ExecSpec, Refusal> {
-        let cwd = eitri::fs::canonicalize(&spec.cwd)
+    fn confine(b: &saman::Blocking, mut spec: ExecSpec) -> Result<ExecSpec, Refusal> {
+        let cwd = eitri::fs::canonicalize(b, &spec.cwd)
             .ok()
             .filter(|c| c.is_dir())
             .ok_or_else(|| refusal(format!("{} is not a folder", spec.cwd.display())))?;
         match (&spec.starter, spec.worktree.take()) {
             (Starter::Session(_) | Starter::Sealed(_), Some(wt)) => {
-                let wt = eitri::fs::canonicalize(&wt)
+                let wt = eitri::fs::canonicalize(b, &wt)
                     .map_err(|_| refusal(format!("{} is not a folder", wt.display())))?;
                 if !cwd.starts_with(&wt) {
                     return Err(refusal(format!(
@@ -340,7 +340,10 @@ impl Inner {
             restored.wait_for(|done| *done).await.map(|_| ()),
             "restored",
         );
-        let spec = Self::confine(spec)?;
+        let spec = saman::blocking::FS
+            .run("leidangr-confine", move |b| Self::confine(b, spec))
+            .await
+            .map_err(|e| setup(format!("the job's folders are not read: {e}")))??;
         let id = self.new_id();
         let dir = self.dir(&id);
         crate::disk::make_dirs(&dir)

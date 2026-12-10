@@ -117,7 +117,7 @@ impl Queue {
 
     pub fn adopt_on_owner(&self, id: &str, own: Priority, now: u64) {
         let id = id.to_string();
-        self.hand(move |_, q, st| q.adopt_in(st, &id, own, now))
+        self.hand(move |b, q, st| q.adopt_in(b, st, &id, own, now))
     }
 
     pub fn serve_on_owner(&self, s: Submit, now: u64) -> villa::Result<()> {
@@ -310,7 +310,7 @@ impl Queue {
 
     pub fn check_needs_on_owner(&self, spec: &JobSpec) -> villa::Result<()> {
         let spec = spec.clone();
-        self.hand(move |_, q, st| q.check_needs_in(st, &spec))
+        self.hand(move |b, q, st| q.check_needs_in(b, st, &spec))
     }
 
     pub fn check_state_on_owner(
@@ -419,11 +419,12 @@ impl Queue {
 
     pub fn take_keys_on_owner(
         &self,
+        _b: &saman::Blocking,
         pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
         now: u64,
     ) -> Vec<String> {
         let pairs: Vec<_> = pairs.into_iter().collect();
-        self.hand(move |_, q, st| q.take_keys_in(st, pairs, now))
+        self.hand(move |b, q, st| q.take_keys_in(b, st, pairs, now))
     }
 
     pub fn telemetry_watch_on_owner(
@@ -460,8 +461,8 @@ impl Queue {
     /// The job store's writer takes no batch until the guard is dropped (a test holds it to look at an owner whose disk is
     /// slow).
     #[cfg(test)]
-    pub(crate) fn pause_writer(&self) -> jb::writer::Pause {
-        self.hand(|_, _, st| st.store.pause_writer())
+    pub(crate) fn pause_writer(&self, _b: &saman::Blocking) -> jb::writer::Pause {
+        self.hand(|b, _, st| st.store.pause_writer(b))
     }
 
     /// The last batch the owner sent to the writer.
@@ -493,30 +494,30 @@ impl Queue {
     /// writer made of the one before).
     /// The file work of each round is done too ([`Queue::files_idle`]), and the owner's steps from its answers taken.
     #[cfg(test)]
-    pub(super) fn settle(&self) {
+    pub(super) fn settle(&self, b: &saman::Blocking) {
         for _ in 0..3 {
             for _ in 0..3 {
-                self.hand(|_, _, st| st.store.flush());
+                self.hand(|b, _, st| st.store.flush(b));
             }
-            self.files_idle();
+            self.files_idle(b);
         }
         for _ in 0..3 {
             if self.held_effects() == 0 {
                 return;
             }
-            self.hand(|_, _, st| st.store.flush());
+            self.hand(|b, _, st| st.store.flush(b));
         }
     }
 
     /// Every piece of file work sent so far is done (what it sends the owner is in the mailbox).
     #[cfg(test)]
-    pub(super) fn files_idle(&self) {
+    pub(super) fn files_idle(&self, b2: &saman::Blocking) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.files.run(Box::new(move |_b| {
             saman::delivered(tx.send(()), "the file thread's turn");
         }));
         assert!(
-            saman::recv_timeout(&rx, std::time::Duration::from_secs(10)).is_ok(),
+            saman::recv_timeout(b2, &rx, std::time::Duration::from_secs(10)).is_ok(),
             "the queue's file thread did not reach the test's turn within 10 s"
         );
     }

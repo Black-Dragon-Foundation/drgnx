@@ -105,7 +105,7 @@ pub(super) fn serve(
 ) -> Option<jb::Ended> {
     batches(b, &q, inbox, out, &mut core);
     // a no-op for a writer that ended in the stop's batch
-    core.store.close(jb::CLOSE_BOUND);
+    core.store.close(b, jb::CLOSE_BOUND);
     core.store.ended()
 }
 
@@ -294,7 +294,7 @@ fn run(
                 q.heard.notify_waiters();
             }
             Msg::Submit { s, reply } => match Queue::check_kind(&s.spec)
-                .and_then(|()| q.check_needs_in(core, &s.spec))
+                .and_then(|()| q.check_needs_in(b, core, &s.spec))
             {
                 Err(e) => {
                     saman::delivered(reply.send(Err(e.message().to_string())), "submit refusal");
@@ -459,11 +459,11 @@ fn run(
         // the owner ends: what the writer has is acknowledged and carried out, and what it has not is dropped. A writer
         // stuck past the bound takes the forced end, and the owner does not end before it: the hub's stop (which joins
         // the owner before it lets the hub's lock go) never lets a next hub open `jobs.db` beside this writer
-        let state = core.store.close(jb::CLOSE_BOUND);
+        let state = core.store.close(b, jb::CLOSE_BOUND);
         core.end_turn(b, q);
         core.gate.drop_all();
         if matches!(state, jb::WriterState::Stuck { .. }) {
-            q.writer_stuck(core, &state);
+            q.writer_stuck(b, core, &state);
         }
     }
     q.writer_look(core);
@@ -693,13 +693,13 @@ impl Queue {
         // the old writer ends after it has committed every batch sent: `jobs.db` has one writing connection at every
         // moment, never the old and the fresh one side by side. What waited for those batches is carried out over the
         // old state, once, and what is left is dropped.
-        let state = st.store.close(jb::CLOSE_BOUND);
+        let state = st.store.close(b, jb::CLOSE_BOUND);
         st.end_turn(b, self);
         st.gate.drop_all();
         // a writer stuck past the bound: no rebuild in this process. The forced end ends it, and the next start rebuilds
         // from the store
         if matches!(state, jb::WriterState::Stuck { .. }) {
-            self.writer_stuck(st, &state);
+            self.writer_stuck(b, st, &state);
             return false;
         }
         // the next writer opens with the end of the old one: no path opens beside a writer that has not ended
@@ -773,7 +773,7 @@ impl Queue {
     /// The job store's writer is STATE (`Stuck`): the stall record (the writer, its call, since when), then the forced
     /// end. When the forced end returns (a test's), the owner waits for the writer to end: it never ends before it, so
     /// the hub's lock goes only with the process, and the bound of this wait is the forced end.
-    pub(super) fn writer_stuck(&self, st: &mut Core, state: &jb::WriterState) {
+    pub(super) fn writer_stuck(&self, b: &saman::Blocking, st: &mut Core, state: &jb::WriterState) {
         if let jb::WriterState::Stuck { since, call } = state {
             tracing::error!(
                 writer = "jobs.db",
@@ -786,7 +786,7 @@ impl Queue {
             Some(f) => f(state),
             None => std::process::exit(FORCED_EXIT),
         }
-        st.store.join_writer();
+        st.store.join_writer(b);
     }
 
     /// How many rebuilds a minute the owner makes before it stops.
@@ -809,7 +809,7 @@ impl Queue {
     /// session with the queue's state. Then [`Queue::is_stopped`] is true. What the writer's join gave is the file's end
     /// ([`jb::Ended`], what [`Queue::open_after`] takes); none when the writer did not end (stuck: the forced end took
     /// the process), or the owner ended in a panic, or the queue was stopped before.
-    pub(super) fn end_inner(&self) -> Option<jb::Ended> {
+    pub(super) fn end_inner(&self, b: &saman::Blocking) -> Option<jb::Ended> {
         self.stopped.store(true, Ordering::SeqCst);
         // the runner process's task first: it holds a handle of the queue and ends its supervisor's loop
         if let Some(task) = saman::lock(&self.runner).take() {
@@ -817,14 +817,14 @@ impl Queue {
         }
         self.stop_soon();
         let thread = saman::lock(&self.owner).take()?;
-        let ended = match saman::join(thread) {
+        let ended = match saman::join(b, thread) {
             Ok(ended) => ended,
             Err(_) => {
                 tracing::error!("runners: the queue's owner thread ended in a panic");
                 None
             }
         };
-        if !self.files.stop() {
+        if !self.files.stop(b) {
             tracing::error!("runners: the queue's file thread ended in a panic");
         }
         ended

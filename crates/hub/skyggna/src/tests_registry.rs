@@ -738,7 +738,10 @@ fn the_store_is_kept_per_project_in_the_state_directory() {
         d.breakpoints("/q", Some(add_bp("/q/b.js", 8, None)), None)
             .await;
         d.written().await;
-        assert_eq!(eitri::fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(
+            eitri::fs::read_dir_async(dir.path()).await.unwrap().count(),
+            2
+        );
         let again = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
         assert_eq!(
             again.breakpoints("/p", None, Some("/p/a.js")).await["breakpoints"][0]["line"],
@@ -985,9 +988,10 @@ fn a_source_reference_is_fetched_from_the_adapter() {
 /// with values, changed against the session's previous stop; the session's end forgets them.
 #[test]
 fn a_stop_publishes_its_inline_values() {
+    saman::entry(|b| {
     saman::block_on_paused(async move {
         let dir = std::env::temp_dir().join(format!("drgnx-inline-hub-{}", std::process::id()));
-        eitri::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all_async(&dir).await.unwrap();
         let path = dir.join("app.py");
         eitri::fs::write_async(&path, "def f(n):\n    total = n * 2\n    return total\n")
             .await
@@ -1011,7 +1015,7 @@ fn a_stop_publishes_its_inline_values() {
         s.extend(end());
         let (d, ev, m, _) = setup(vec![s]);
         // the hub gives its parser set; without it every file reads as text and has no values
-        d.on_parsers(crate::test_parsers());
+        d.on_parsers(crate::test_parsers(b));
         let id = d.start(7, "/p", start(), m.clone()).await.unwrap();
         until(|| ev.named("debug-inline").len() == 1).await;
         let (_, _, first) = &ev.named("debug-inline")[0];
@@ -1038,6 +1042,7 @@ fn a_stop_publishes_its_inline_values() {
         .unwrap();
         assert!(m.finish().await.into_iter().all(|r| r.is_ok()));
     })
+}).unwrap();
 }
 
 /// debugpy's child (`startDebugging`: an attach whose `connect` names the parent adapter's own client listener)

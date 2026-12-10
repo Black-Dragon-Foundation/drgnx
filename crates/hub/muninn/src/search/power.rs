@@ -45,7 +45,7 @@ pub fn on_battery(b: &saman::Blocking, root: &Path) -> bool {
 
 /// The sysfs rule: a `Mains` supply exists and none of them is online.
 pub fn sysfs_on_battery(b: &saman::Blocking, root: &Path) -> bool {
-    let Ok(entries) = eitri::fs::read_dir(root.join("class/power_supply")) else {
+    let Ok(entries) = eitri::fs::read_dir(b, root.join("class/power_supply")) else {
         return false;
     };
     // `class/power_supply/NAME` is a link into the device tree
@@ -74,7 +74,7 @@ mod tests {
 
     fn supply(b: &saman::Blocking, root: &Path, name: &str, ty: &str, online: Option<&str>) {
         let d = root.join("class/power_supply").join(name);
-        eitri::fs::create_dir_all(&d).unwrap();
+        eitri::fs::create_dir_all(b, &d).unwrap();
         eitri::fs::write(b, d.join("type"), format!("{ty}\n")).unwrap();
         if let Some(o) = online {
             eitri::fs::write(b, d.join("online"), format!("{o}\n")).unwrap();
@@ -105,11 +105,11 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let real = root.path().join("devices/ACPI:00/AC");
-            eitri::fs::create_dir_all(&real).unwrap();
+            eitri::fs::create_dir_all(b, &real).unwrap();
             eitri::fs::write(b, real.join("type"), "Mains\n").unwrap();
             eitri::fs::write(b, real.join("online"), "0\n").unwrap();
-            eitri::fs::create_dir_all(root.path().join("class/power_supply")).unwrap();
-            eitri::fs::symlink(&real, root.path().join("class/power_supply/AC")).unwrap();
+            eitri::fs::create_dir_all(b, root.path().join("class/power_supply")).unwrap();
+            eitri::fs::symlink(b, &real, root.path().join("class/power_supply/AC")).unwrap();
             assert!(sysfs_on_battery(b, root.path()));
         })
         .unwrap();

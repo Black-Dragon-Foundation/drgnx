@@ -177,7 +177,7 @@ pub trait Replay: Send + Sync {
 
 /// The tracer's files written into DIR (`<tree>/.drgnx-origin`): the folder to put first on `PYTHONPATH`.
 pub fn write_tracer(b: &saman::Blocking, dir: &Path) -> std::io::Result<PathBuf> {
-    eitri::fs::create_dir_all(dir)?;
+    eitri::fs::create_dir_all(b, dir)?;
     eitri::fs::write(b, dir.join("drgnx_origin.py"), TRACER)?;
     eitri::fs::write(b, dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
     Ok(dir.to_owned())
@@ -204,7 +204,7 @@ pub fn read_trace(b: &saman::Blocking, tree: &Path, root: &Path) -> villa::Resul
     let text = eitri::fs::read_to_string(b, tree.join(DIR).join(OUT)).unwrap_or_default();
     Ok(match traced(&text)? {
         Traced::Records(mut r) => {
-            rebase(&mut r, tree, root);
+            rebase(b, &mut r, tree, root);
             Traced::Records(r)
         }
         old => old,
@@ -212,8 +212,8 @@ pub fn read_trace(b: &saman::Blocking, tree: &Path, root: &Path) -> villa::Resul
 }
 
 /// RECS' files as the project's: a file under TREE (the replay's copy, as named or as resolved) is named under ROOT.
-pub fn rebase(recs: &mut [Rec], tree: &Path, root: &Path) {
-    let real = eitri::fs::canonicalize(tree).ok();
+pub fn rebase(b: &saman::Blocking, recs: &mut [Rec], tree: &Path, root: &Path) {
+    let real = eitri::fs::canonicalize(b, tree).ok();
     for r in recs {
         let file = Path::new(&r.file);
         let rel = file
@@ -902,25 +902,28 @@ mod pack_tests {
 
     #[test]
     fn a_language_with_no_grammar_says_so_on_its_trail() {
-        saman::block_on_current(async move {
-            // text has no grammar in any build: the stores cannot be looked for, and the card must not look like a
-            // program that never stored the value
-            let files = vec![("/p/a.txt".to_owned(), "x = 1\n".to_owned())];
-            let t = probed_trail(
-                &crate::test_set(),
-                &Never,
-                "r1",
-                1,
-                "x",
-                3,
-                Lang::Text,
-                &files,
-                |_| {},
-            )
-            .await
-            .unwrap();
-            assert!(t.links.is_empty());
-            assert_eq!(t.note.as_deref(), Some("no grammar for text"));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                // text has no grammar in any build: the stores cannot be looked for, and the card must not look like a
+                // program that never stored the value
+                let files = vec![("/p/a.txt".to_owned(), "x = 1\n".to_owned())];
+                let t = probed_trail(
+                    &crate::test_set(b),
+                    &Never,
+                    "r1",
+                    1,
+                    "x",
+                    3,
+                    Lang::Text,
+                    &files,
+                    |_| {},
+                )
+                .await
+                .unwrap();
+                assert!(t.links.is_empty());
+                assert_eq!(t.note.as_deref(), Some("no grammar for text"));
+            })
         })
+        .unwrap();
     }
 }

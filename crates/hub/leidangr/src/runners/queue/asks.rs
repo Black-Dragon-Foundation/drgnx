@@ -337,7 +337,7 @@ impl Queue {
         now: u64,
     ) -> villa::Result<Vec<String>> {
         let pairs: Vec<_> = pairs.into_iter().collect();
-        self.ask_owner(move |_, q, st| q.take_keys_in(st, pairs, now))
+        self.ask_owner(move |b, q, st| q.take_keys_in(b, st, pairs, now))
             .await
     }
 
@@ -623,7 +623,7 @@ impl Queue {
     /// Whether a job of SPEC may need what it names.
     pub async fn check_needs(&self, spec: &JobSpec) -> villa::Result<()> {
         let spec = spec.clone();
-        self.ask_owner(move |_, q, st| q.check_needs_in(st, &spec))
+        self.ask_owner(move |b, q, st| q.check_needs_in(b, st, &spec))
             .await?
     }
 
@@ -631,9 +631,9 @@ impl Queue {
 
     /// A job that runs here since before a hub restart: it counts against this machine's room. The hub's start adopts
     /// before the restore, so this runs at once (a setup message), and nothing waits for it.
-    pub fn adopt(&self, id: &str, own: Priority, now: u64) {
+    pub fn adopt(&self, _b: &saman::Blocking, id: &str, own: Priority, now: u64) {
         let id = id.to_string();
-        self.setup_tell(move |_, q, st| q.adopt_in(st, &id, own, now));
+        self.setup_tell(move |b, q, st| q.adopt_in(b, st, &id, own, now));
     }
 
     /// The user's server S enters the job store running here at NOW.

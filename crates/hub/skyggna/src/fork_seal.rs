@@ -65,7 +65,7 @@ pub fn sweep(b: &saman::Blocking, root: &Path) {
     }
     crate::clock::spawn("debug:fork-sweep", async move {
         annall::done(
-            crate::clock::blocking(move |_b| eitri::fs::remove_dir_all(aside)).await,
+            crate::clock::blocking(move |b| eitri::fs::remove_dir_all(b, aside)).await,
             "crate::clock::blocking",
         );
     });
@@ -86,11 +86,11 @@ fn env_name(n: &str) -> bool {
 }
 
 /// TREE's regular files (relative names) and their contents' hashes; links and `.env` files are left out.
-pub fn manifest(tree: &Path) -> BTreeMap<String, u64> {
+pub fn manifest(b: &saman::Blocking, tree: &Path) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
     let mut dirs = vec![tree.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        let Ok(rd) = eitri::fs::read_dir(&d) else {
+        let Ok(rd) = eitri::fs::read_dir(b, &d) else {
             continue;
         };
         for e in rd.flatten() {
@@ -102,7 +102,7 @@ pub fn manifest(tree: &Path) -> BTreeMap<String, u64> {
             } else if t.is_file()
                 && !e.file_name().to_str().is_some_and(env_name)
                 && out.len() < MANIFEST_MAX
-                && let (Ok(rel), Ok(bytes)) = (p.strip_prefix(tree), eitri::fs::read(&p))
+                && let (Ok(rel), Ok(bytes)) = (p.strip_prefix(tree), eitri::fs::read(b, &p))
             {
                 out.insert(
                     rel.to_string_lossy().into_owned(),
@@ -164,7 +164,7 @@ impl Trees for DirTrees {
                 tracing::info!(target: "drgnx::debug", fork = id, skipped = ?r.skipped, "the fork's tree leaves paths out");
             }
             let at = w.clone();
-            let m = crate::clock::blocking(move |_b| manifest(&at))
+            let m = crate::clock::blocking(move |b| manifest(b, &at))
                 .await
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             saman::lock(&self.made).insert(w.clone(), m);
@@ -178,15 +178,15 @@ impl Trees for DirTrees {
                 return vec![];
             };
             let at = tree.to_path_buf();
-            crate::clock::blocking(move |_b| differ(&before, &manifest(&at)))
+            crate::clock::blocking(move |b| differ(&before, &manifest(b, &at)))
                 .await
                 .unwrap_or_default()
         })
     }
 
-    fn scratch(&self, id: &str) -> villa::Result<PathBuf> {
+    fn scratch(&self, b: &saman::Blocking, id: &str) -> villa::Result<PathBuf> {
         let tmp = self.root.join(id).join("tmp");
-        eitri::fs::create_dir_all(&tmp)
+        eitri::fs::create_dir_all(b, &tmp)
             .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
         Ok(tmp)
     }
@@ -201,7 +201,7 @@ impl Trees for DirTrees {
             {
                 let dir = dir.to_path_buf();
                 annall::done(
-                    crate::clock::blocking(move |_b| eitri::fs::remove_dir_all(dir)).await,
+                    crate::clock::blocking(move |b| eitri::fs::remove_dir_all(b, dir)).await,
                     "crate::clock::blocking",
                 );
             }
@@ -211,7 +211,12 @@ impl Trees for DirTrees {
 
 /// The project's files a fork's program may read but never gets a copy of: `.env` and `.env.*` at ROOT and in the
 /// configuration's cwd, and its `envFile`; as (source in ROOT, place in TREE).
-pub fn env_files(root: &Path, tree: &Path, config: &Value) -> Vec<(PathBuf, PathBuf)> {
+pub fn env_files(
+    b: &saman::Blocking,
+    root: &Path,
+    tree: &Path,
+    config: &Value,
+) -> Vec<(PathBuf, PathBuf)> {
     let mut dirs = vec![root.to_path_buf()];
     if let Some(cwd) = config.get("cwd").and_then(Value::as_str) {
         let back = PathBuf::from(super::fork::from_tree(cwd, root, tree));
@@ -229,7 +234,7 @@ pub fn env_files(root: &Path, tree: &Path, config: &Value) -> Vec<(PathBuf, Path
         }
     };
     for d in dirs {
-        if let Ok(rd) = eitri::fs::read_dir(&d) {
+        if let Ok(rd) = eitri::fs::read_dir(b, &d) {
             let mut names: Vec<PathBuf> = rd
                 .flatten()
                 .map(|e| e.path())
@@ -262,20 +267,20 @@ pub struct Shape<'a> {
 
 /// The system folders a fork reads, by their true names, found once: Gleipnir takes no path with a link in it, and a
 /// system may put one above them (macOS's `/etc` is `/private/etc`). One that is not there is left out.
-fn system_roots() -> &'static [PathBuf] {
+fn system_roots(b: &saman::Blocking) -> &'static [PathBuf] {
     static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
     ROOTS.get_or_init(|| {
         ["/usr", "/etc", "/opt"]
             .iter()
-            .filter_map(|p| eitri::fs::canonicalize(p).ok())
+            .filter_map(|p| eitri::fs::canonicalize(b, p).ok())
             .collect()
     })
 }
 
 /// A fork's Gleipnir spec: the system and S's roots read-only, the tree and the temp writable, the `.env` files bound
 /// read-only over empty files in the tree, an isolated network with its own loopback and no relay.
-pub fn spec(s: &Shape<'_>, target: Target) -> Spec {
-    let mut read: Vec<PathBuf> = system_roots().to_vec();
+pub fn spec(b: &saman::Blocking, s: &Shape<'_>, target: Target) -> Spec {
+    let mut read: Vec<PathBuf> = system_roots(b).to_vec();
     for r in &s.read {
         if !read.iter().any(|x| r.starts_with(x)) {
             read.push(r.clone());
@@ -323,8 +328,8 @@ pub fn spec(s: &Shape<'_>, target: Target) -> Spec {
 /// A fork's Seatbelt spec on macOS (spec §21): as [`spec`], with PORTS (the session's block) its only loopback ports
 /// and each `.env` file pinned read-only where it is (no mount namespace: the tree has a link to it,
 /// [`link_env_files`]).
-pub fn mac_spec(s: &Shape<'_>, ports: &[u16]) -> Spec {
-    let mut out = spec(s, Target::Macos);
+pub fn mac_spec(b: &saman::Blocking, s: &Shape<'_>, ports: &[u16]) -> Spec {
+    let mut out = spec(b, s, Target::Macos);
     out.binds = s
         .env_files
         .iter()
@@ -345,23 +350,23 @@ pub fn mac_spec(s: &Shape<'_>, ports: &[u16]) -> Spec {
 
 /// Each `.env` file's place in the tree a link to it (macOS: read where it is, never copied). A link already there
 /// stays; anything else at that place in the tree is replaced by the link.
-pub fn link_env_files(files: &[(PathBuf, PathBuf)]) -> villa::Result<()> {
+pub fn link_env_files(b: &saman::Blocking, files: &[(PathBuf, PathBuf)]) -> villa::Result<()> {
     for (src, dst) in files {
         let shown = |e: std::io::Error| format!("{}: {e}", dst.display());
-        if let Ok(m) = eitri::fs::symlink_metadata(dst) {
-            if m.file_type().is_symlink() && eitri::fs::read_link(dst).is_ok_and(|t| &t == src) {
+        if let Ok(m) = eitri::fs::symlink_metadata(b, dst) {
+            if m.file_type().is_symlink() && eitri::fs::read_link(b, dst).is_ok_and(|t| &t == src) {
                 continue;
             }
-            eitri::fs::remove_file(dst)
+            eitri::fs::remove_file(b, dst)
                 .map_err(shown)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
         }
         if let Some(dir) = dst.parent() {
-            eitri::fs::create_dir_all(dir)
+            eitri::fs::create_dir_all(b, dir)
                 .map_err(shown)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
         }
-        eitri::fs::symlink(src, dst)
+        eitri::fs::symlink(b, src, dst)
             .map_err(shown)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
@@ -397,7 +402,12 @@ fn seatbelt(spec: Spec, ctx: gleipnir::Context) -> super::blocked::Seal {
             if let Some(cwd) = &d.cwd {
                 s.chdir = cwd.clone();
             }
-            let valid = gleipnir::validate(s, &ctx, target)
+            let ctx = ctx.clone();
+            let valid = saman::blocking::FS
+                .run("skyggna-validate", move |b| {
+                    gleipnir::validate(b, s, &ctx, target)
+                })
+                .await?
                 .map_err(|r| format!("the fork's sandbox: {}", r.message))
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let mut argv = vec![d.program.display().to_string()];
@@ -431,8 +441,8 @@ pub struct Sealed {
 }
 
 /// The install root of PROGRAM: `PREFIX` of `PREFIX/bin/x`.
-fn prefix_of(program: &Path) -> Option<PathBuf> {
-    let real = eitri::fs::canonicalize(program).ok()?;
+fn prefix_of(b: &saman::Blocking, program: &Path) -> Option<PathBuf> {
+    let real = eitri::fs::canonicalize(b, program).ok()?;
     real.parent()?.parent().map(Path::to_path_buf)
 }
 
@@ -456,9 +466,9 @@ impl Sealer for Sealed {
             path: self.path.clone(),
             tools: self.tools.clone(),
         };
-        let found = adapters::find(a, &env)
+        let found = adapters::find(b, a, &env)
             .ok_or_else(|| villa::Error::invalid(format!("{} is not installed", a.name)))?;
-        eitri::fs::create_dir_all(tmp)
+        eitri::fs::create_dir_all(b, tmp)
             .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
         let mut read = vec![];
         let argv: Vec<String> = match (adapter, &found) {
@@ -466,14 +476,14 @@ impl Sealer for Sealed {
                 let shim = tmp.join("drgnx-debug-fork-shim.py");
                 eitri::fs::write(b, &shim, SHIM_PY)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
-                read.extend(prefix_of(py));
+                read.extend(prefix_of(b, py));
                 // the venv itself (its site-packages), besides the Python it links to
                 read.extend(py.parent().and_then(Path::parent).map(Path::to_path_buf));
                 vec![py.display().to_string(), shim.display().to_string()]
             }
             ("js-debug", Found::Program(server)) => {
                 // its true place: the release folder is bound, not a link to it
-                let server = eitri::fs::canonicalize(server).unwrap_or_else(|_| server.clone());
+                let server = eitri::fs::canonicalize(b, server).unwrap_or_else(|_| server.clone());
                 let node = self
                     .path
                     .iter()
@@ -483,7 +493,7 @@ impl Sealer for Sealed {
                 let shim = tmp.join("drgnx-debug-fork-shim.js");
                 eitri::fs::write(b, &shim, SHIM_JS)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
-                read.extend(prefix_of(&node));
+                read.extend(prefix_of(b, &node));
                 // js-debug's whole release (src/ and its dependencies)
                 read.extend(
                     server
@@ -513,15 +523,15 @@ impl Sealer for Sealed {
             .ok()
             .and_then(|p| p.into_string().ok())
             .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
-        let env_files = env_files(Path::new(&run.root), tree, config);
+        let env_files = env_files(b, Path::new(&run.root), tree, config);
         if cfg!(target_os = "macos") {
             // Seatbelt has no namespaces: the session keeps to a port block (spec §21), the .env files are read in
             // place, each by its true name (Gleipnir takes no path through a link)
             let env_files: Vec<(PathBuf, PathBuf)> = env_files
                 .into_iter()
-                .map(|(src, dst)| (eitri::fs::canonicalize(&src).unwrap_or(src), dst))
+                .map(|(src, dst)| (eitri::fs::canonicalize(b, &src).unwrap_or(src), dst))
                 .collect();
-            link_env_files(&env_files)?;
+            link_env_files(b, &env_files)?;
             let shape = Shape {
                 tree,
                 tmp,
@@ -547,11 +557,11 @@ impl Sealer for Sealed {
             path,
             cwd,
         };
-        let mut ctx = crate::sandbox::context(&self.env);
+        let mut ctx = crate::sandbox::context(b, &self.env);
         // the adapters drgnx installed are read inside, nothing else of its data folder
         ctx.open_inside_closed.push(self.tools.clone());
         Ok(Arc::new(SealedLauncher {
-            spec: spec(&shape, Target::LinuxBwrap),
+            spec: spec(b, &shape, Target::LinuxBwrap),
             ctx,
             argv,
             mux: Mutex::new(None),
@@ -581,9 +591,9 @@ impl Sealed {
             tools: self.tools.clone(),
         };
         let plan = super::blocked::plan(adapter, found, &env, config, &ports, shape.tmp, &preload)?;
-        let spec = mac_spec(shape, &ports);
+        let spec = mac_spec(b, shape, &ports);
         let base = spec.env.iter().map(|(k, v)| (k.into(), v.into())).collect();
-        let mut ctx = crate::sandbox::context(&self.env);
+        let mut ctx = crate::sandbox::context(b, &self.env);
         ctx.open_inside_closed.push(self.tools.clone());
         let mut launcher = super::blocked::Blocked::new(plan, base, shape.cwd.clone(), Some(block))
             .sealed(seatbelt(spec, ctx));
@@ -628,7 +638,12 @@ impl Launcher for SealedLauncher {
             let target = sb
                 .target()
                 .ok_or_else(|| villa::Error::unavailable("no sandbox here"))?;
-            let valid = gleipnir::validate(self.spec.clone(), &self.ctx, target)
+            let (spec, ctx) = (self.spec.clone(), self.ctx.clone());
+            let valid = saman::blocking::FS
+                .run("skyggna-validate", move |b| {
+                    gleipnir::validate(b, spec, &ctx, target)
+                })
+                .await?
                 .map_err(|r| villa::Error::invalid(format!("the fork's sandbox: {}", r.message)))?;
             // the sandbox is prepared on a blocking thread (it writes the profile)
             let argv = self.argv.clone();

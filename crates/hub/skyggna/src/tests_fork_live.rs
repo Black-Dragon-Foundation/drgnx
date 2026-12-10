@@ -50,10 +50,10 @@ impl Runs for OneRun {
 }
 
 /// The hub built beside the tests is the sandbox's helper (as `exec::tests` does).
-fn pin_hub() {
+fn pin_hub(b: &saman::Blocking) {
     let hub = skuld::workspace_bin("ratatoskr", None, None);
     assert!(hub.is_file(), "{} is not built", hub.display());
-    stofn::exe::pin_exe_for_test(eitri::fs::canonicalize(&hub).unwrap());
+    stofn::exe::pin_exe_for_test(eitri::fs::canonicalize(b, &hub).unwrap());
 }
 
 /// A tools folder as Debug: Install Adapter makes it: `venv/` with debugpy, `js-debug/`. The venv is a real one
@@ -86,8 +86,8 @@ fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
     );
     let t = at.join("tools");
     let site = t.join(format!("venv/lib/{ver}/site-packages"));
-    eitri::fs::create_dir_all(t.join("venv/bin")).unwrap();
-    eitri::fs::create_dir_all(&site).unwrap();
+    eitri::fs::create_dir_all(b, t.join("venv/bin")).unwrap();
+    eitri::fs::create_dir_all(b, &site).unwrap();
     eitri::fs::write(
         b,
         t.join("venv/pyvenv.cfg"),
@@ -97,7 +97,7 @@ fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
         ),
     )
     .unwrap();
-    eitri::fs::symlink(exe, t.join("venv/bin/python3")).unwrap();
+    eitri::fs::symlink(b, exe, t.join("venv/bin/python3")).unwrap();
     // copied, not linked: the fork's sandbox binds the venv, and a link out of it (to a venv elsewhere) dangles there
     let copied = crate::proc::Command::new("cp")
         .args(["-r", pkg])
@@ -108,7 +108,7 @@ fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
     let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
         .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
     let release = Path::new(&js).parent().unwrap().parent().unwrap();
-    eitri::fs::symlink(release, t.join("js-debug")).unwrap();
+    eitri::fs::symlink(b, release, t.join("js-debug")).unwrap();
     t
 }
 
@@ -157,14 +157,14 @@ async fn fixture_at(
     value: impl Fn(u32) -> String,
     (n, point): (u32, u32),
 ) -> Fixture {
-    pin_hub();
+    crate::clock::blocking(pin_hub).await.unwrap();
     let d = tempfile::tempdir_in("/tmp").unwrap();
     // by its true name: macOS's /tmp is a link to /private/tmp, and Gleipnir takes no path through a link
     let base = d.path().canonicalize().unwrap();
     let home = base.as_path().join("home");
     let root = base.as_path().join("proj");
-    eitri::fs::create_dir_all(&home).unwrap();
-    eitri::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all_async(&home).await.unwrap();
+    eitri::fs::create_dir_all_async(&root).await.unwrap();
     eitri::fs::write_async(
         root.join(file),
         text.replace("@ROOT@", &root.display().to_string()),
@@ -348,66 +348,72 @@ fn local<'a>(view: &'a Value, name: &str) -> &'a str {
 #[test]
 #[ignore = "live: the adapter image with bwrap"]
 fn a_python_fork_replays_its_run_sealed() {
-    saman::block_on_current(async move {
-        let f = fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
-            ((i * 7) % 13).to_string()
+    saman::entry(|_b| {
+        saman::block_on_current(async move {
+            let f = fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
+                ((i * 7) % 13).to_string()
+            })
+            .await;
+            let v = f.fork(f.ask(Until::NextStop, f.resolved.clone())).await;
+            assert_eq!(v["state"], json!("done"), "{v}");
+            assert_eq!(
+                v["matched"],
+                json!({"matched": 20, "of": 20, "first": null}),
+                "{v}"
+            );
+            assert_eq!(v["now"]["line"], json!(24), "{v}");
+            // nothing gets out, nothing is written outside the tree, the .env is read in place and never copied or shown
+            assert_eq!(local(&v, "net"), "'blocked'");
+            assert_eq!(local(&v, "wrote"), "'refused'");
+            assert_eq!(local(&v, "has_env"), "True");
+            assert!(!f.root.join("escaped.txt").exists());
+            let tree = PathBuf::from(v["tree"].as_str().unwrap());
+            assert_eq!(eitri::fs::read_async(tree.join(".env")).await.unwrap(), b"");
+            assert!(
+                !saman::lock(&f.events.0)
+                    .iter()
+                    .any(|(_, d)| d.to_string().contains("s3cr3t")),
+                "an environment value is in an event"
+            );
+            // after the point: the same values, then and now
+            let lane = &v["lanes"][0];
+            assert_eq!(lane["then"], lane["now"], "{v}");
         })
-        .await;
-        let v = f.fork(f.ask(Until::NextStop, f.resolved.clone())).await;
-        assert_eq!(v["state"], json!("done"), "{v}");
-        assert_eq!(
-            v["matched"],
-            json!({"matched": 20, "of": 20, "first": null}),
-            "{v}"
-        );
-        assert_eq!(v["now"]["line"], json!(24), "{v}");
-        // nothing gets out, nothing is written outside the tree, the .env is read in place and never copied or shown
-        assert_eq!(local(&v, "net"), "'blocked'");
-        assert_eq!(local(&v, "wrote"), "'refused'");
-        assert_eq!(local(&v, "has_env"), "True");
-        assert!(!f.root.join("escaped.txt").exists());
-        let tree = PathBuf::from(v["tree"].as_str().unwrap());
-        assert_eq!(eitri::fs::read(tree.join(".env")).unwrap(), b"");
-        assert!(
-            !saman::lock(&f.events.0)
-                .iter()
-                .any(|(_, d)| d.to_string().contains("s3cr3t")),
-            "an environment value is in an event"
-        );
-        // after the point: the same values, then and now
-        let lane = &v["lanes"][0];
-        assert_eq!(lane["then"], lane["now"], "{v}");
     })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "live: the adapter image with bwrap"]
 fn a_clock_fixture_shows_its_first_difference() {
-    saman::block_on_current(async move {
-        let f = fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
-            ((i * 7) % 13).to_string()
+    saman::entry(|_b| {
+        saman::block_on_current(async move {
+            let f = fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
+                ((i * 7) % 13).to_string()
+            })
+            .await;
+            let mut resolved = f.resolved.clone();
+            resolved["env"] = json!({"FIXTURE_CLOCK": "1"});
+            // the configuration resolves differently: refused, never a fork of another run
+            assert!(
+                fork_on(&f.forks, f.ask(Until::Exit, resolved))
+                    .await
+                    .is_err()
+            );
+            // the run's own configuration with the clock in the program: the hits differ
+            let clock = PY.replace(r#"os.environ.get("FIXTURE_CLOCK") == "1""#, "True");
+            let g = fixture("stock.py", &clock, py_config, (5, 8, 24), |i| {
+                ((i * 7) % 13).to_string()
+            })
+            .await;
+            let v = g.fork(g.ask(Until::Exit, g.resolved.clone())).await;
+            assert_eq!(v["state"], json!("done"), "{v}");
+            assert_eq!(v["matched"]["of"], json!(20), "{v}");
+            assert!(v["matched"]["first"].is_object(), "{v}");
+            assert_eq!(v["now"]["kind"], json!("exit"), "{v}");
         })
-        .await;
-        let mut resolved = f.resolved.clone();
-        resolved["env"] = json!({"FIXTURE_CLOCK": "1"});
-        // the configuration resolves differently: refused, never a fork of another run
-        assert!(
-            fork_on(&f.forks, f.ask(Until::Exit, resolved))
-                .await
-                .is_err()
-        );
-        // the run's own configuration with the clock in the program: the hits differ
-        let clock = PY.replace(r#"os.environ.get("FIXTURE_CLOCK") == "1""#, "True");
-        let g = fixture("stock.py", &clock, py_config, (5, 8, 24), |i| {
-            ((i * 7) % 13).to_string()
-        })
-        .await;
-        let v = g.fork(g.ask(Until::Exit, g.resolved.clone())).await;
-        assert_eq!(v["state"], json!("done"), "{v}");
-        assert_eq!(v["matched"]["of"], json!(20), "{v}");
-        assert!(v["matched"]["first"].is_object(), "{v}");
-        assert_eq!(v["now"]["kind"], json!("exit"), "{v}");
     })
+    .unwrap();
 }
 
 const JS: &str = r#"function step(i) {
@@ -429,20 +435,23 @@ fn js_config(root: &Path) -> Value {
 #[test]
 #[ignore = "live: the adapter image with bwrap"]
 fn a_js_fork_replays_its_run_sealed() {
-    saman::block_on_current(async move {
-        let f = fixture("stock.js", JS, js_config, (3, 7, 9), |i| {
-            ((i * 7) % 13).to_string()
+    saman::entry(|_b| {
+        saman::block_on_current(async move {
+            let f = fixture("stock.js", JS, js_config, (3, 7, 9), |i| {
+                ((i * 7) % 13).to_string()
+            })
+            .await;
+            let v = f.fork(f.ask(Until::NextStop, f.resolved.clone())).await;
+            assert_eq!(v["state"], json!("done"), "{v}");
+            assert_eq!(
+                v["matched"],
+                json!({"matched": 20, "of": 20, "first": null}),
+                "{v}"
+            );
+            assert_eq!(v["now"]["line"], json!(9), "{v}");
         })
-        .await;
-        let v = f.fork(f.ask(Until::NextStop, f.resolved.clone())).await;
-        assert_eq!(v["state"], json!("done"), "{v}");
-        assert_eq!(
-            v["matched"],
-            json!({"matched": 20, "of": 20, "first": null}),
-            "{v}"
-        );
-        assert_eq!(v["now"]["line"], json!(9), "{v}");
     })
+    .unwrap();
 }
 
 /// The trace row's program: given `TRACE_AT` (the tree's path), it writes what it saw into the tree first.
@@ -451,41 +460,44 @@ const PY_SEES: &str = "O = __import__('os').environ.get('TRACE_AT'); O and open(
 #[test]
 #[ignore = "live: the adapter image with bwrap"]
 fn a_python_trace_sees_its_injected_env_and_file() {
-    saman::block_on_current(async move {
-        // one line first: the run's lines move down by one
-        let text = format!("{PY_SEES}{PY}");
-        let f = fixture("stock.py", &text, py_config, (6, 9, 25), |i| {
-            ((i * 7) % 13).to_string()
-        })
-        .await;
-        let g = f
-            .forks
-            .trace(
-                "r1",
-                AT,
-                f.resolved.clone(),
-                |tree: &Path| vec![("TRACE_AT".into(), tree.display().to_string())],
-                vec![("in/given.txt".into(), b"origin-17".to_vec())],
-                vec![],
-            )
-            .await
-            .unwrap();
-        let seen = eitri::fs::read_to_string_async(g.path.join("seen.txt"))
-            .await
-            .unwrap();
-        assert_eq!(seen, format!("{}|origin-17", g.path.display()));
-        // no fork entry; the tree goes with the guard
-        assert!(f.forks.list().is_empty());
-        let tree = g.path.clone();
-        drop(g);
-        for _ in 0..100 {
-            if !tree.exists() {
-                break;
+    saman::entry(|_b| {
+        saman::block_on_current(async move {
+            // one line first: the run's lines move down by one
+            let text = format!("{PY_SEES}{PY}");
+            let f = fixture("stock.py", &text, py_config, (6, 9, 25), |i| {
+                ((i * 7) % 13).to_string()
+            })
+            .await;
+            let g = f
+                .forks
+                .trace(
+                    "r1",
+                    AT,
+                    f.resolved.clone(),
+                    |tree: &Path| vec![("TRACE_AT".into(), tree.display().to_string())],
+                    vec![("in/given.txt".into(), b"origin-17".to_vec())],
+                    vec![],
+                )
+                .await
+                .unwrap();
+            let seen = eitri::fs::read_to_string_async(g.path.join("seen.txt"))
+                .await
+                .unwrap();
+            assert_eq!(seen, format!("{}|origin-17", g.path.display()));
+            // no fork entry; the tree goes with the guard
+            assert!(f.forks.list().is_empty());
+            let tree = g.path.clone();
+            drop(g);
+            for _ in 0..100 {
+                if !tree.exists() {
+                    break;
+                }
+                crate::clock::sleep(Duration::from_millis(50)).await;
             }
-            crate::clock::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(!tree.exists(), "{} is still there", tree.display());
+            assert!(!tree.exists(), "{} is still there", tree.display());
+        })
     })
+    .unwrap();
 }
 
 /// D3's replay through these forks: the trace's tree gets the tracer, its records are read back as the project's.
@@ -548,129 +560,136 @@ impl super::origin::Replay for Traces {
 #[test]
 #[ignore = "live: the adapter image with bwrap"]
 fn a_python_trail_is_traced_in_sealed_replays() {
-    saman::block_on_current(async move {
-        // the origin fixture, stopped at its first pass of `return shortfall` (line 16)
-        let text = include_str!("../tests/fixtures/origin/stock.py");
-        let f = fixture_at(
-            "stock.py",
-            text,
-            py_config,
-            (15, 16, 23),
-            |_| "16".into(),
-            (1, 1),
-        )
-        .await;
-        let r = Traces {
-            forks: f.forks.clone(),
-            resolved: f.resolved.clone(),
-            root: f.root.clone(),
-        };
-        let t = super::origin::trail(
-            &crate::test_set(),
-            &r,
-            &super::origin::Ask {
-                run: "r1",
-                stop: AT,
-                question: "shortfall",
-                depth: 3,
-            },
-            Vec::new,
-            |_| {},
-        )
-        .await
-        .unwrap();
-        let got: Vec<(u32, &str, Option<&str>, u32)> = t
-            .links
-            .iter()
-            .map(|l| (l.level, l.target.as_str(), l.value.as_deref(), l.line))
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                (1, "shortfall", Some("16"), 15),
-                (2, "self.min", Some("10"), 4),
-                (2, "self.qty", Some("2"), 3),
-                (2, "item.reserve", Some("8"), 10),
-            ],
-            "{:#?}",
-            t.links
-        );
-        // the links name the project's file, not the trace's tree, and are traced
-        let file = f.root.join("stock.py").display().to_string();
-        assert!(
-            t.links.iter().all(|l| l.path == file && l.traced),
-            "{:#?}",
-            t.links
-        );
-        assert!(t.note.is_none());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            // the origin fixture, stopped at its first pass of `return shortfall` (line 16)
+            let text = include_str!("../tests/fixtures/origin/stock.py");
+            let f = fixture_at(
+                "stock.py",
+                text,
+                py_config,
+                (15, 16, 23),
+                |_| "16".into(),
+                (1, 1),
+            )
+            .await;
+            let r = Traces {
+                forks: f.forks.clone(),
+                resolved: f.resolved.clone(),
+                root: f.root.clone(),
+            };
+            let t = super::origin::trail(
+                &crate::test_set(b),
+                &r,
+                &super::origin::Ask {
+                    run: "r1",
+                    stop: AT,
+                    question: "shortfall",
+                    depth: 3,
+                },
+                Vec::new,
+                |_| {},
+            )
+            .await
+            .unwrap();
+            let got: Vec<(u32, &str, Option<&str>, u32)> = t
+                .links
+                .iter()
+                .map(|l| (l.level, l.target.as_str(), l.value.as_deref(), l.line))
+                .collect();
+            assert_eq!(
+                got,
+                vec![
+                    (1, "shortfall", Some("16"), 15),
+                    (2, "self.min", Some("10"), 4),
+                    (2, "self.qty", Some("2"), 3),
+                    (2, "item.reserve", Some("8"), 10),
+                ],
+                "{:#?}",
+                t.links
+            );
+            // the links name the project's file, not the trace's tree, and are traced
+            let file = f.root.join("stock.py").display().to_string();
+            assert!(
+                t.links.iter().all(|l| l.path == file && l.traced),
+                "{:#?}",
+                t.links
+            );
+            assert!(t.note.is_none());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "live: the adapter image with bwrap"]
 fn a_js_trail_is_traced_by_logpoints_in_sealed_replays() {
-    saman::block_on_current(async move {
-        // the JS origin fixture, stopped at its first pass of `return shortfall` (line 17)
-        let text = include_str!("../tests/fixtures/origin/stock.js");
-        let f = fixture_at(
-            "stock.js",
-            text,
-            js_config,
-            (16, 17, 22),
-            |_| "16".into(),
-            (1, 1),
-        )
-        .await;
-        let r = Traces {
-            forks: f.forks.clone(),
-            resolved: f.resolved.clone(),
-            root: f.root.clone(),
-        };
-        let file = f.root.join("stock.js").display().to_string();
-        let sources = || vec![(file.clone(), text.to_owned())];
-        let t = super::origin::trail(
-            &crate::test_set(),
-            &r,
-            &super::origin::Ask {
-                run: "r1",
-                stop: AT,
-                question: "shortfall",
-                depth: 3,
-            },
-            sources,
-            |_| {},
-        )
-        .await;
-        assert!(t.is_ok(), "{t:?}");
-        let t = t.unwrap();
-        let got: Vec<(u32, &str, Option<&str>, u32)> = t
-            .links
-            .iter()
-            .map(|l| (l.level, l.target.as_str(), l.value.as_deref(), l.line))
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                (1, "shortfall", Some("16"), 16),
-                (2, "this.min", Some("10"), 4),
-                (2, "this.qty", Some("2"), 3),
-                (2, "item.reserve", Some("8"), 11),
-            ],
-            "{:#?}",
-            t.links
-        );
-        assert!(
-            t.links.iter().all(|l| l.path == file && l.traced),
-            "{:#?}",
-            t.links
-        );
-        assert_eq!(t.note.as_deref(), Some(super::origin::PROBED));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            // the JS origin fixture, stopped at its first pass of `return shortfall` (line 17)
+            let text = include_str!("../tests/fixtures/origin/stock.js");
+            let f = fixture_at(
+                "stock.js",
+                text,
+                js_config,
+                (16, 17, 22),
+                |_| "16".into(),
+                (1, 1),
+            )
+            .await;
+            let r = Traces {
+                forks: f.forks.clone(),
+                resolved: f.resolved.clone(),
+                root: f.root.clone(),
+            };
+            let file = f.root.join("stock.js").display().to_string();
+            let sources = || vec![(file.clone(), text.to_owned())];
+            let t = super::origin::trail(
+                &crate::test_set(b),
+                &r,
+                &super::origin::Ask {
+                    run: "r1",
+                    stop: AT,
+                    question: "shortfall",
+                    depth: 3,
+                },
+                sources,
+                |_| {},
+            )
+            .await;
+            assert!(t.is_ok(), "{t:?}");
+            let t = t.unwrap();
+            let got: Vec<(u32, &str, Option<&str>, u32)> = t
+                .links
+                .iter()
+                .map(|l| (l.level, l.target.as_str(), l.value.as_deref(), l.line))
+                .collect();
+            assert_eq!(
+                got,
+                vec![
+                    (1, "shortfall", Some("16"), 16),
+                    (2, "this.min", Some("10"), 4),
+                    (2, "this.qty", Some("2"), 3),
+                    (2, "item.reserve", Some("8"), 11),
+                ],
+                "{:#?}",
+                t.links
+            );
+            assert!(
+                t.links.iter().all(|l| l.path == file && l.traced),
+                "{:#?}",
+                t.links
+            );
+            assert_eq!(t.note.as_deref(), Some(super::origin::PROBED));
+        })
     })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "live: the adapter image with bwrap"]
 fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
+    saman::entry(|_b| {
     saman::block_on_current(async move {
         let f = fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
             ((i * 7) % 13).to_string()
@@ -679,8 +698,8 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         let slots = f._dir.path().join("runs/debug-forks/slots/b1");
         // slot 1: the project as it is; the probe's values, the program's exit
         let one = slots.join("s1");
-        eitri::fs::create_dir_all(&one).unwrap();
-        eitri::fs::copy(f.root.join("stock.py"), one.join("stock.py")).unwrap();
+        eitri::fs::create_dir_all_async(&one).await.unwrap();
+        eitri::fs::copy_async(f.root.join("stock.py"), one.join("stock.py")).await.unwrap();
         let end = f
             .forks
             .run_in(
@@ -702,7 +721,7 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         assert!(!end.timed_out && end.exception_at.is_none(), "{end:?}");
         // slot 2: a version that raises (one caught on line 2 first): the watched raise is found
         let two = slots.join("s2");
-        eitri::fs::create_dir_all(&two).unwrap();
+        eitri::fs::create_dir_all_async(&two).await.unwrap();
         eitri::fs::write_async(
         two.join("stock.py"),
         "def f():\n    raise ValueError('x')\ntry:\n    f()\nexcept ValueError:\n    pass\nraise KeyError('y')\n",
@@ -725,7 +744,7 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         assert_eq!(end.exception_at, Some(("stock.py".into(), 7)), "{end:?}");
         // slot 3: a program that never ends: the time box
         let three = slots.join("s3");
-        eitri::fs::create_dir_all(&three).unwrap();
+        eitri::fs::create_dir_all_async(&three).await.unwrap();
         eitri::fs::write_async(
             three.join("stock.py"),
             "import time\nwhile True:\n    time.sleep(0.1)\n",
@@ -751,6 +770,7 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         assert!(!end.probe_values.is_empty(), "{end:?}");
         assert_ne!(end, RunEnd::default());
     })
+}).unwrap();
 }
 
 struct NoTerms;
@@ -802,186 +822,189 @@ impl Launcher for Debugpy {
 #[test]
 #[ignore = "live: the adapter image with bwrap"]
 fn a_recorded_python_run_is_forked_end_to_end() {
-    saman::block_on_current(async move {
-        pin_hub();
-        let d = tempfile::tempdir_in("/tmp").unwrap();
-        let home = d.path().join("home");
-        let root = d.path().join("proj");
-        eitri::fs::create_dir_all(&home).unwrap();
-        eitri::fs::create_dir_all(&root).unwrap();
-        let text = PY.replace("@ROOT@", &root.display().to_string());
-        let file = root.join("stock.py");
-        eitri::fs::write_async(&file, &text).await.unwrap();
-        let path = file.display().to_string();
-        let root_s = root.display().to_string();
-        let resolved = py_config(&root);
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            pin_hub(b2);
+            let d = tempfile::tempdir_in("/tmp").unwrap();
+            let home = d.path().join("home");
+            let root = d.path().join("proj");
+            eitri::fs::create_dir_all_async(&home).await.unwrap();
+            eitri::fs::create_dir_all_async(&root).await.unwrap();
+            let text = PY.replace("@ROOT@", &root.display().to_string());
+            let file = root.join("stock.py");
+            eitri::fs::write_async(&file, &text).await.unwrap();
+            let path = file.display().to_string();
+            let root_s = root.display().to_string();
+            let resolved = py_config(&root);
 
-        // the user's run, recorded: a probe on `shortfall`, a breakpoint at the end
-        let ev = Arc::new(Events::default());
-        let dbg = super::Debug::new(ev.clone(), Arc::new(NoTerms));
-        let rec = dbg.record_into(super::record::Opts::new(
-            d.path().join("runs"),
-            d.path().join("checkpoints"),
-        ));
-        let (r, p, t) = (root_s.clone(), path.clone(), text.clone());
-        super::tests_record::on_rec(&rec, move |b, rec| {
-            rec.probes(b, &r, |probes| {
-                probes
-                    .apply(super::probes::Op::Result {
-                        path: p,
-                        line: 4,
-                        expr: "shortfall".into(),
-                        text: t,
-                        lang: super::probes::Lang::Python,
-                    })
-                    .unwrap()
+            // the user's run, recorded: a probe on `shortfall`, a breakpoint at the end
+            let ev = Arc::new(Events::default());
+            let dbg = super::Debug::new(ev.clone(), Arc::new(NoTerms));
+            let rec = dbg.record_into(super::record::Opts::new(
+                d.path().join("runs"),
+                d.path().join("checkpoints"),
+            ));
+            let (r, p, t) = (root_s.clone(), path.clone(), text.clone());
+            super::tests_record::on_rec(&rec, move |b, rec| {
+                rec.probes(b, &r, |probes| {
+                    probes
+                        .apply(super::probes::Op::Result {
+                            path: p,
+                            line: 4,
+                            expr: "shortfall".into(),
+                            text: t,
+                            lang: super::probes::Lang::Python,
+                        })
+                        .unwrap()
+                })
             })
-        })
-        .await;
-        // the project's breakpoint store: sessions start from it
-        dbg.breakpoints(
-            &root_s,
-            Some(super::breakpoints::Op::Add {
-                path: path.clone(),
-                line: 24,
-                column: None,
-                enabled: true,
-                condition: None,
-                hit: None,
-                log: None,
-            }),
-            None,
-        )
-        .await;
-        let start = super::session::Start {
-            name: "Stock".into(),
-            adapter_id: "debugpy".into(),
-            request: super::session::Request::Launch,
-            arguments: resolved.clone(),
-            breakpoints: vec![],
-            functions: vec![],
-            exception_filters: None,
-        };
-        let launch = super::record::Launch {
-            config_hash: Some(config_hash(&resolved)),
-            start: json!({"root": root_s, "config": "launch:0"}),
-            ..Default::default()
-        };
-        let id = dbg
-            .start_with(1, &root_s, start, Arc::new(Debugpy), launch)
+            .await;
+            // the project's breakpoint store: sessions start from it
+            dbg.breakpoints(
+                &root_s,
+                Some(super::breakpoints::Op::Add {
+                    path: path.clone(),
+                    line: 24,
+                    column: None,
+                    enabled: true,
+                    condition: None,
+                    hit: None,
+                    log: None,
+                }),
+                None,
+            )
+            .await;
+            let start = super::session::Start {
+                name: "Stock".into(),
+                adapter_id: "debugpy".into(),
+                request: super::session::Request::Launch,
+                arguments: resolved.clone(),
+                breakpoints: vec![],
+                functions: vec![],
+                exception_filters: None,
+            };
+            let launch = super::record::Launch {
+                config_hash: Some(config_hash(&resolved)),
+                start: json!({"root": root_s, "config": "launch:0"}),
+                ..Default::default()
+            };
+            let id = dbg
+                .start_with(1, &root_s, start, Arc::new(Debugpy), launch)
+                .await
+                .unwrap();
+            let mut stop = None;
+            for _ in 0..600 {
+                stop = dbg.stop_of(&id);
+                if stop.is_some() {
+                    break;
+                }
+                crate::clock::sleep(Duration::from_millis(100)).await;
+            }
+            let stop = stop.unwrap_or_else(|| {
+                let seen: Vec<String> = saman::lock(&ev.0)
+                    .iter()
+                    .map(|(e, d)| {
+                        format!(
+                            "{e} {}",
+                            d.to_string().chars().take(400).collect::<String>()
+                        )
+                    })
+                    .collect();
+                panic!(
+                    "the run never stopped at the end; events:\n{}",
+                    seen.join("\n")
+                )
+            });
+            dbg.control(
+                &id,
+                super::Op::Continue {
+                    thread: Some(stop.thread),
+                },
+            )
             .await
             .unwrap();
-        let mut stop = None;
-        for _ in 0..600 {
-            stop = dbg.stop_of(&id);
-            if stop.is_some() {
-                break;
+            let ended = || {
+                saman::lock(&ev.0)
+                    .iter()
+                    .any(|(e, d)| e == "debug-run" && d["state"] == json!("ended"))
+            };
+            for _ in 0..600 {
+                if ended() {
+                    break;
+                }
+                crate::clock::sleep(Duration::from_millis(100)).await;
             }
-            crate::clock::sleep(Duration::from_millis(100)).await;
-        }
-        let stop = stop.unwrap_or_else(|| {
-            let seen: Vec<String> = saman::lock(&ev.0)
-                .iter()
-                .map(|(e, d)| {
-                    format!(
-                        "{e} {}",
-                        d.to_string().chars().take(400).collect::<String>()
-                    )
-                })
-                .collect();
-            panic!(
-                "the run never stopped at the end; events:\n{}",
-                seen.join("\n")
-            )
-        });
-        dbg.control(
-            &id,
-            super::Op::Continue {
-                thread: Some(stop.thread),
-            },
-        )
-        .await
-        .unwrap();
-        let ended = || {
-            saman::lock(&ev.0)
-                .iter()
-                .any(|(e, d)| e == "debug-run" && d["state"] == json!("ended"))
-        };
-        for _ in 0..600 {
-            if ended() {
-                break;
-            }
-            crate::clock::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(ended(), "the run did not end");
-        let r = root_s.clone();
-        let (listed, info) = super::tests_record::on_rec(&rec, move |b, rec| {
-            let runs = rec.list(b, &r);
-            let info = runs.first().and_then(|m| rec.run(b, &m.id));
-            (runs.len(), info)
-        })
-        .await;
-        assert_eq!(listed, 1);
-        let info = info.unwrap();
-        assert_eq!(info.hits.len(), N as usize);
-        assert_eq!(info.stops.len(), 1);
+            assert!(ended(), "the run did not end");
+            let r = root_s.clone();
+            let (listed, info) = super::tests_record::on_rec(&rec, move |b, rec| {
+                let runs = rec.list(b, &r);
+                let info = runs.first().and_then(|m| rec.run(b, &m.id));
+                (runs.len(), info)
+            })
+            .await;
+            assert_eq!(listed, 1);
+            let info = info.unwrap();
+            assert_eq!(info.hits.len(), N as usize);
+            assert_eq!(info.stops.len(), 1);
 
-        // forked from its stop, sealed, to the end: every hit before the point matched
-        let path_env = std::env::var("PATH").unwrap();
-        let env = runstav::paths::Env::new(
-            &[
-                (stig::HOME_VAR, home.to_str().unwrap()),
-                ("PATH", &path_env),
-                (
-                    stig::SYSTEM_RUNTIME_VAR,
-                    d.path().join("run").to_str().unwrap(),
-                ),
-            ],
-            unsafe { libc::getuid() },
-        );
-        let fev = Arc::new(Events::default());
-        let forks = Forks::new(
-            fev.clone(),
-            rec.clone(),
-            Arc::new(DirTrees::new(d.path().join("runs/debug-forks"))),
-            Arc::new(Sealed {
-                env,
-                path: std::env::split_paths(&path_env).collect(),
-                tools: tools_on(d.path()).await,
-                groups: None,
-            }),
-            true,
-        );
-        let asked = Ask {
-            run: info.id.clone(),
-            at: At::Stop(info.stops[0].index),
-            change: Change::Nothing,
-            until: Until::Exit,
-            confirm: false,
-            anyway: false,
-            resolved,
-        };
-        let Made::Fork(fork) = fork_on(&forks, asked).await.unwrap() else {
-            panic!("asked");
-        };
-        let mut v = Value::Null;
-        for _ in 0..1200 {
-            if let Some(l) = fev.last(&fork)
-                && matches!(l["state"].as_str(), Some("done" | "failed"))
-            {
-                v = l;
-                break;
+            // forked from its stop, sealed, to the end: every hit before the point matched
+            let path_env = std::env::var("PATH").unwrap();
+            let env = runstav::paths::Env::new(
+                &[
+                    (stig::HOME_VAR, home.to_str().unwrap()),
+                    ("PATH", &path_env),
+                    (
+                        stig::SYSTEM_RUNTIME_VAR,
+                        d.path().join("run").to_str().unwrap(),
+                    ),
+                ],
+                unsafe { libc::getuid() },
+            );
+            let fev = Arc::new(Events::default());
+            let forks = Forks::new(
+                fev.clone(),
+                rec.clone(),
+                Arc::new(DirTrees::new(d.path().join("runs/debug-forks"))),
+                Arc::new(Sealed {
+                    env,
+                    path: std::env::split_paths(&path_env).collect(),
+                    tools: tools_on(d.path()).await,
+                    groups: None,
+                }),
+                true,
+            );
+            let asked = Ask {
+                run: info.id.clone(),
+                at: At::Stop(info.stops[0].index),
+                change: Change::Nothing,
+                until: Until::Exit,
+                confirm: false,
+                anyway: false,
+                resolved,
+            };
+            let Made::Fork(fork) = fork_on(&forks, asked).await.unwrap() else {
+                panic!("asked");
+            };
+            let mut v = Value::Null;
+            for _ in 0..1200 {
+                if let Some(l) = fev.last(&fork)
+                    && matches!(l["state"].as_str(), Some("done" | "failed"))
+                {
+                    v = l;
+                    break;
+                }
+                crate::clock::sleep(Duration::from_millis(100)).await;
             }
-            crate::clock::sleep(Duration::from_millis(100)).await;
-        }
-        assert_eq!(v["state"], json!("done"), "{v}");
-        assert_eq!(
-            v["matched"],
-            json!({"matched": N, "of": N, "first": null}),
-            "{v}"
-        );
-        assert_eq!(v["now"]["kind"], json!("exit"), "{v}");
+            assert_eq!(v["state"], json!("done"), "{v}");
+            assert_eq!(
+                v["matched"],
+                json!({"matched": N, "of": N, "first": null}),
+                "{v}"
+            );
+            assert_eq!(v["now"]["kind"], json!("exit"), "{v}");
+        })
     })
+    .unwrap();
 }
 
 /// `debug-fork-start` (spec §22, at most 2 s at the 95th percentile on Linux): a fork's tree restored, its sandbox and

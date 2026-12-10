@@ -99,6 +99,7 @@ fn a_requeue_runs_only_the_rows_without_a_result() {
 /// that is not a setup, and the file thread's answer `Msg::FileDone` is one). The clock (kept by the caller) is a
 /// `stund::Manual` at the test's time 100, so the owner's own ticks are at the test's time too.
 async fn a_rows_job_on_r1(
+    b: &saman::Blocking,
     dir: &std::path::Path,
     restore: bool,
 ) -> (
@@ -110,12 +111,15 @@ async fn a_rows_job_on_r1(
     let clock =
         stund::Manual::with_wall(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
             .on_this_thread();
-    let (q, rx) = Queue::for_test(QueueCfg {
-        hub_id: "h".into(),
-        exec_root: dir.to_path_buf(),
-        local: one_slot_runner(dir),
-        store: dir.join("jobs.db"),
-    });
+    let (q, rx) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: "h".into(),
+            exec_root: dir.to_path_buf(),
+            local: one_slot_runner(b, dir),
+            store: dir.join("jobs.db"),
+        },
+    );
     if restore {
         q.restore_owned(kept(&q, None).await, Default::default())
             .await
@@ -194,7 +198,9 @@ async fn a_rows_job_on_r1(
         Some("r1".into())
     );
     // every listed row reached the hub's copy before the link was lost
-    eitri::fs::create_dir_all(dir.join("x1")).unwrap();
+    eitri::fs::create_dir_all_async(dir.join("x1"))
+        .await
+        .unwrap();
     let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
     eitri::fs::write_async(dir.join("x1/log"), rows)
         .await
@@ -214,31 +220,35 @@ fn r1_lost() -> LinkEvent {
 // answer the owner would hold until the restore: at once, with the reason, never a job that waits for ever
 #[test]
 fn a_link_event_before_the_restore_that_files_work_is_refused() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx, _clock) = a_rows_job_on_r1(dir.path(), false).await;
-        let e = q
-            .try_on_link(r1_lost(), 110)
-            .expect_err("refused before the restore");
-        assert!(
-            e.message().contains("the queue is not restored"),
-            "{}",
-            e.message()
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx, _clock) = a_rows_job_on_r1(b, dir.path(), false).await;
+            let e = q
+                .try_on_link(r1_lost(), 110)
+                .expect_err("refused before the restore");
+            assert!(
+                e.message().contains("the queue is not restored"),
+                "{}",
+                e.message()
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (a runner's link fed by hand): attempt 1 is lost after every row is in the hub's copy of its log; the
 // job ends from those rows, judged as a finish is, and nothing runs again
 #[test]
 fn a_requeue_with_every_row_done_finishes_from_the_rows() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx, _clock) = a_rows_job_on_r1(dir.path(), true).await;
+        let (q, _rx, _clock) = a_rows_job_on_r1(b, dir.path(), true).await;
         let mut outs = q.take_out().expect("the queue's output");
         let mut out = q.on_link(r1_lost(), 110);
         // the log is kept and read on the queue's file thread, and the rows decide the job on the owner after it
-        q.settle();
+        q.settle(b);
         while let Ok(o) = outs.try_recv() {
             out.extend(o.fx.outcomes);
         }
@@ -254,7 +264,7 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
         ] = &out[..]
         else {
             let job = q.core(|st| st.job("x1").map(|j| (j.attempt, j.phase)));
-            let files: Vec<_> = eitri::fs::read_dir(dir.path().join("x1"))
+            let files: Vec<_> = eitri::fs::read_dir_async(dir.path().join("x1")).await
                 .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
                 .unwrap_or_default();
             panic!(
@@ -270,19 +280,21 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
         assert_eq!(q.row_on_owner("x1"), None, "the job left the queue");
         assert!(q.tick(120).starts.is_empty());
     })
+}).unwrap();
 }
 
 // [D] pure (jobs.db in a folder): what placement learned comes back after a hub restart; with no history,
 // nothing is learned and placement is the static rule's
 #[test]
 fn learned_placement_comes_back_after_a_restart() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let queue = || {
-            Queue::for_test(QueueCfg {
+            Queue::for_test(b, QueueCfg {
                 hub_id: "h".into(),
                 exec_root: dir.path().to_path_buf(),
-                local: one_slot_runner(dir.path()),
+                local: one_slot_runner(b, dir.path()),
                 store: dir.path().join("jobs.db"),
             })
             .0
@@ -292,7 +304,7 @@ fn learned_placement_comes_back_after_a_restart() {
         assert_eq!(fresh.core(|st| st.learned.clone()), Learned::default());
         assert!(fresh.core(|st| st.history.is_empty()));
         // one writer per file: each hub's queue ends before the next one opens, as a hub's stop does
-        assert!(fresh.end().is_some(), "the queue ended");
+        assert!(fresh.end(b).is_some(), "the queue ended");
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
         let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "io_mib": 1200, "disturbed": disturbed});
@@ -313,7 +325,7 @@ fn learned_placement_comes_back_after_a_restart() {
         q.flush().await;
         let live = q.core(|st| st.learned.clone());
         assert_eq!(live.ratio("laptop", "desktop"), Some(1.5));
-        assert!(q.end().is_some(), "the queue ended");
+        assert!(q.end(b).is_some(), "the queue ended");
         let again = queue();
         again.restore_kept_on_owner(kept(&again, None).await);
         let key = forseti::history_key(&spec);
@@ -333,14 +345,16 @@ fn learned_placement_comes_back_after_a_restart() {
             "the IO a job read and wrote survives a restart"
         );
     })
+}).unwrap();
 }
 
 // [D] pure (Task 10b): what a result says its cgroup read and wrote becomes the job's expected IO, per runner
 #[test]
 fn an_offer_carries_the_jobs_expected_io() {
+    saman::entry(|b| {
     saman::entry(|_| {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
+    let (q, _rx) = test_queue(b, dir.path(), None, false);
     let spec = blank_spec("x1");
     let ran = |io: u64| json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 100, "io_mib": io});
     let (before, after) = q.hand(move |_, q, st| {
@@ -351,15 +365,17 @@ fn an_offer_carries_the_jobs_expected_io() {
     assert_eq!(before, None);
     assert_eq!(after, Some(20.0));
 }).unwrap();
+}).unwrap();
 }
 
 // [D] pure (design §0.3 R6): admission reads the job's history. A runner's offer carries what the job's runs there
 // expect (else its runs elsewhere); a job with no runs anywhere is offered with nothing known.
 #[test]
 fn an_offer_carries_the_jobs_history_on_that_runner() {
-    saman::entry(|_| {
+    saman::entry(|b| {
+        saman::entry(|_| {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
+    let (q, _rx) = test_queue(b, dir.path(), None, false);
     let spec = blank_spec("x1");
     let ran =
         |peak: u64| json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak});
@@ -375,15 +391,18 @@ fn an_offer_carries_the_jobs_history_on_that_runner() {
         assert!(!forseti::admit::small(&st.expected_on(&spec, "r2")));
     });
 }).unwrap();
+    })
+    .unwrap();
 }
 
 // [D] pure (design §5.7): the time box a runner is offered is the pack's, capped at three times the job's p95 wall
 // time there (else elsewhere's); a job with no runs keeps the pack's
 #[test]
 fn an_offer_caps_the_time_box_at_three_p95() {
-    saman::entry(|_| {
+    saman::entry(|b| {
+        saman::entry(|_| {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
+    let (q, _rx) = test_queue(b, dir.path(), None, false);
     let mut spec = blank_spec("x1");
     spec.timeout_s = 3600;
     let ran =
@@ -400,6 +419,8 @@ fn an_offer_caps_the_time_box_at_three_p95() {
         assert!(st.timeout_on(&spec, "r9") <= 3600);
     });
 }).unwrap();
+    })
+    .unwrap();
 }
 
 // [D] pure (a cgroup tree in a folder, as `slices.rs`'s rows): a job here counts what its slice uses (design §0.3
@@ -412,7 +433,7 @@ fn a_local_job_counts_what_its_slice_uses() {
         let manager = dir.path().join("cg");
         let slice = crate::exec::unit::job_slice_name("x1");
         let at = manager.join(sleipnir::linux::probe::slice_path(&slice));
-        eitri::fs::create_dir_all(&at).unwrap();
+        eitri::fs::create_dir_all(b, &at).unwrap();
         eitri::fs::write(b, at.join("memory.current"), format!("{}\n", 3u64 << 30)).unwrap();
         eitri::fs::write(
             b,
@@ -420,7 +441,7 @@ fn a_local_job_counts_what_its_slice_uses() {
             format!("anon 1\nfile {}\n", 512u64 << 20),
         )
         .unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
+        let (q, _rx) = test_queue(b, dir.path(), None, false);
         q.read_local_use(Box::new(move |b, id| {
             super::super::local::slice_used_mib(b, &manager, &crate::exec::unit::job_slice_name(id))
         }));
@@ -447,29 +468,32 @@ fn here(q: &Queue, id: &str) -> RunningJob {
 // long past the stop's wait: the next job starts only after the exit
 #[test]
 fn the_room_is_held_from_the_kill_until_the_exit() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        q.submit_on_owner(here_job("x1", Priority::P3, 64), 100);
-        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        q.stop_on_owner("x1", "you", 101).unwrap();
-        q.submit_on_owner(here_job("x2", Priority::P3, 64), 101);
-        let late = 101 + jb::STOP_WAIT_S * 10;
-        assert!(
-            q.tick(late).starts.is_empty(),
-            "x1's process still holds the room"
-        );
-        assert!(
-            matches!(
-                q.job_on_owner("x1").map(|j| j.phase),
-                Some(Phase::Stopping { .. })
-            ),
-            "a stop here ends at the exit, not at its wait"
-        );
-        assert_eq!(q.local_slots_on_owner(), (1, 0));
-        q.ended_on_owner("x1", Exited::new(Verdict::Cancelled, 5.0), late + 1);
-        q.release_on_owner("x1");
-        assert_eq!(q.tick(late + 2).starts, vec!["x2".to_string()]);
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.submit_on_owner(here_job("x1", Priority::P3, 64), 100);
+            assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+            q.stop_on_owner("x1", "you", 101).unwrap();
+            q.submit_on_owner(here_job("x2", Priority::P3, 64), 101);
+            let late = 101 + jb::STOP_WAIT_S * 10;
+            assert!(
+                q.tick(late).starts.is_empty(),
+                "x1's process still holds the room"
+            );
+            assert!(
+                matches!(
+                    q.job_on_owner("x1").map(|j| j.phase),
+                    Some(Phase::Stopping { .. })
+                ),
+                "a stop here ends at the exit, not at its wait"
+            );
+            assert_eq!(q.local_slots_on_owner(), (1, 0));
+            q.ended_on_owner("x1", Exited::new(Verdict::Cancelled, 5.0), late + 1);
+            q.release_on_owner("x1");
+            assert_eq!(q.tick(late + 2).starts, vec!["x2".to_string()]);
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -478,27 +502,30 @@ fn the_room_is_held_from_the_kill_until_the_exit() {
 // here holds what its placing granted, and the next job waits for it
 #[test]
 fn a_restart_rebuilds_the_room_from_the_store_alone() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let granted = {
-            let (q, _rx) = test_queue(dir.path(), None, false);
-            q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
-            assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-            let granted = here(&q, "x1");
-            // the hub's end: the queue and its writer end before the next one opens the file
-            assert!(q.end().is_some(), "the queue ended");
-            granted
-        };
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        q.restart_on_owner(["x1".to_string()].into(), 200);
-        let back = here(&q, "x1");
-        assert_eq!(
-            (back.reserve_mib, back.cores, back.started),
-            (granted.reserve_mib, granted.cores, granted.started)
-        );
-        assert_eq!(q.local_slots_on_owner(), (1, 0));
-        q.submit_on_owner(here_job("x2", Priority::P3, 64), 201);
-        assert!(q.tick(201).starts.is_empty(), "x1 still holds the room");
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let granted = {
+                let (q, _rx) = test_queue(b, dir.path(), None, false);
+                q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
+                assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+                let granted = here(&q, "x1");
+                // the hub's end: the queue and its writer end before the next one opens the file
+                assert!(q.end(b).is_some(), "the queue ended");
+                granted
+            };
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.restart_on_owner(["x1".to_string()].into(), 200);
+            let back = here(&q, "x1");
+            assert_eq!(
+                (back.reserve_mib, back.cores, back.started),
+                (granted.reserve_mib, granted.cores, granted.started)
+            );
+            assert_eq!(q.local_slots_on_owner(), (1, 0));
+            q.submit_on_owner(here_job("x2", Priority::P3, 64), 201);
+            assert!(q.tick(201).starts.is_empty(), "x1 still holds the room");
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -507,25 +534,28 @@ fn a_restart_rebuilds_the_room_from_the_store_alone() {
 // default one beside it
 #[test]
 fn an_adopted_job_counts_once_with_its_placings_room() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let granted = {
-            let (q, _rx) = test_queue(dir.path(), None, false);
-            q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
-            assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-            let granted = here(&q, "x1");
-            assert!(q.end().is_some(), "the queue ended");
-            granted
-        };
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        q.restart_on_owner(["x1".to_string()].into(), 200);
-        q.adopt_on_owner("x1", Priority::P3, 200);
-        let room = q.core(|st| st.local_running_now());
-        assert_eq!(room.len(), 1, "{room:?}");
-        assert_eq!(
-            (room[0].reserve_mib, room[0].started),
-            (granted.reserve_mib, 100)
-        );
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let granted = {
+                let (q, _rx) = test_queue(b, dir.path(), None, false);
+                q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
+                assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+                let granted = here(&q, "x1");
+                assert!(q.end(b).is_some(), "the queue ended");
+                granted
+            };
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.restart_on_owner(["x1".to_string()].into(), 200);
+            q.adopt_on_owner("x1", Priority::P3, 200);
+            let room = q.core(|st| st.local_running_now());
+            assert_eq!(room.len(), 1, "{room:?}");
+            assert_eq!(
+                (room[0].reserve_mib, room[0].started),
+                (granted.reserve_mib, 100)
+            );
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -533,17 +563,20 @@ fn an_adopted_job_counts_once_with_its_placings_room() {
 // [D] pure: a slice that can't be read counts the job's whole reservation as used, and the queue says so once
 #[test]
 fn an_unreadable_slice_counts_its_reserve_and_says_so_once() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        q.read_local_use(Box::new(|_, _| None));
-        q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
-        q.tick(100);
-        q.tick(101);
-        q.tick(102);
-        let rj = here(&q, "x1");
-        assert_eq!(rj.current_mib, rj.reserve_mib);
-        assert_eq!(q.core(|st| st.unread_said), 1, "said once, not per tick");
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.read_local_use(Box::new(|_, _| None));
+            q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
+            q.tick(100);
+            q.tick(101);
+            q.tick(102);
+            let rj = here(&q, "x1");
+            assert_eq!(rj.current_mib, rj.reserve_mib);
+            assert_eq!(q.core(|st| st.unread_said), 1, "said once, not per tick");
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -563,12 +596,19 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
     saman::entry(|b| {
         saman::entry(|_| {
             let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = Queue::for_test(QueueCfg {
-                hub_id: "h".into(),
-                exec_root: dir.path().to_path_buf(),
-                local: LocalRunner::new(b, super::super::local::Admission::Fixed(4), dir.path()),
-                store: dir.path().join("jobs.db"),
-            });
+            let (q, _rx) = Queue::for_test(
+                b,
+                QueueCfg {
+                    hub_id: "h".into(),
+                    exec_root: dir.path().to_path_buf(),
+                    local: LocalRunner::new(
+                        b,
+                        super::super::local::Admission::Fixed(4),
+                        dir.path(),
+                    ),
+                    store: dir.path().join("jobs.db"),
+                },
+            );
             let ran = |q: &Queue, id: &str, at: u64| {
                 q.ended_on_owner(id, Exited::new(Verdict::Pass, 5.0), at);
                 q.release_on_owner(id);
@@ -619,12 +659,15 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
 
 /// A queue whose machine admits four jobs at once, and a whole-machine timing run T pinned to MACHINE.
 fn drain_queue(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
-    Queue::for_test(QueueCfg {
-        hub_id: "h".into(),
-        exec_root: dir.to_path_buf(),
-        local: LocalRunner::new(b, super::super::local::Admission::Fixed(4), dir),
-        store: dir.join("jobs.db"),
-    })
+    Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: "h".into(),
+            exec_root: dir.to_path_buf(),
+            local: LocalRunner::new(b, super::super::local::Admission::Fixed(4), dir),
+            store: dir.join("jobs.db"),
+        },
+    )
     .0
 }
 
@@ -702,56 +745,62 @@ fn p5_upkeep_is_evicted_for_the_drain() {
 // saying why; its P4 work runs on
 #[test]
 fn p5_upkeep_on_a_runner_is_requeued_for_the_drain() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        for (id, p) in [("p5", Priority::P5), ("w", Priority::P4)] {
-            let mut s = job(id, p, 64);
-            s.place.machine = Machine::Runner("r1".into());
-            q.submit_on_owner(s, 100);
-        }
-        q.tick(100);
-        for id in ["p5", "w"] {
-            let r = current(&q, id);
-            admitted(&q, "r1", &r, 64, 101);
-            started(&q, "r1", &r, 102);
-        }
-        q.submit_on_owner(whole_run(Machine::Runner("r1".into())), 103);
-        q.tick(103);
-        let late = 103 + forseti::drain::DRAIN_EVICT_P5_S;
-        q.tick(late);
-        let row = q.row_on_owner("p5").unwrap();
-        assert_eq!(row.machine, None, "{row:?}");
-        assert!(
-            row.waiting
-                .as_deref()
-                .is_some_and(|w| w.contains("evicted for a whole-machine run")),
-            "{row:?}"
-        );
-        assert_eq!(q.row_on_owner("w").unwrap().machine.as_deref(), Some("r1"));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            for (id, p) in [("p5", Priority::P5), ("w", Priority::P4)] {
+                let mut s = job(id, p, 64);
+                s.place.machine = Machine::Runner("r1".into());
+                q.submit_on_owner(s, 100);
+            }
+            q.tick(100);
+            for id in ["p5", "w"] {
+                let r = current(&q, id);
+                admitted(&q, "r1", &r, 64, 101);
+                started(&q, "r1", &r, 102);
+            }
+            q.submit_on_owner(whole_run(Machine::Runner("r1".into())), 103);
+            q.tick(103);
+            let late = 103 + forseti::drain::DRAIN_EVICT_P5_S;
+            q.tick(late);
+            let row = q.row_on_owner("p5").unwrap();
+            assert_eq!(row.machine, None, "{row:?}");
+            assert!(
+                row.waiting
+                    .as_deref()
+                    .is_some_and(|w| w.contains("evicted for a whole-machine run")),
+                "{row:?}"
+            );
+            assert_eq!(q.row_on_owner("w").unwrap().machine.as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (design §5.2 item 2): a job waits for its needs as `needs`, holding no slot and no reservation; it is
 // placed once they pass
 #[test]
 fn a_consumer_waits_as_needs_and_holds_nothing() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        // the store takes a need only once it holds it: the need first, then its consumer
-        q.submit_on_owner(here_job("img", Priority::P3, 64), 100);
-        q.submit_on_owner(needing("use", Priority::P3, &["img"]), 101);
-        let t = q.tick(102);
-        assert_eq!(t.starts, vec!["img".to_string()]);
-        let row = q.row_on_owner("use").unwrap();
-        assert_eq!(row.waiting.as_deref(), Some("waits for job img"), "{row:?}");
-        assert!(q.core(|st| st.local_running_now().iter().all(|r| r.id.0 != "use")));
-        q.ended_on_owner("img", Exited::new(Verdict::Pass, 5.0), 110);
-        q.release_on_owner("img");
-        assert_eq!(q.tick(111).starts, vec!["use".to_string()]);
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            // the store takes a need only once it holds it: the need first, then its consumer
+            q.submit_on_owner(here_job("img", Priority::P3, 64), 100);
+            q.submit_on_owner(needing("use", Priority::P3, &["img"]), 101);
+            let t = q.tick(102);
+            assert_eq!(t.starts, vec!["img".to_string()]);
+            let row = q.row_on_owner("use").unwrap();
+            assert_eq!(row.waiting.as_deref(), Some("waits for job img"), "{row:?}");
+            assert!(q.core(|st| st.local_running_now().iter().all(|r| r.id.0 != "use")));
+            q.ended_on_owner("img", Exited::new(Verdict::Pass, 5.0), 110);
+            q.release_on_owner("img");
+            assert_eq!(q.tick(111).starts, vec!["use".to_string()]);
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -759,15 +808,18 @@ fn a_consumer_waits_as_needs_and_holds_nothing() {
 // [D] pure: a P1 job lifts the job it needs to P1, queued or running, so eviction and order see the P1 behind it
 #[test]
 fn a_p1_consumer_lifts_its_need_to_p1() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        q.submit_on_owner(here_job("img", Priority::P4, 64), 100);
-        assert_eq!(q.tick(100).starts, vec!["img".to_string()]);
-        q.submit_on_owner(needing("use", Priority::P1, &["img"]), 101);
-        q.tick(101);
-        // what eviction reads: the running job's priority
-        assert_eq!(here(&q, "img").priority, Priority::P1);
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.submit_on_owner(here_job("img", Priority::P4, 64), 100);
+            assert_eq!(q.tick(100).starts, vec!["img".to_string()]);
+            q.submit_on_owner(needing("use", Priority::P1, &["img"]), 101);
+            q.tick(101);
+            // what eviction reads: the running job's priority
+            assert_eq!(here(&q, "img").priority, Priority::P1);
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -775,25 +827,28 @@ fn a_p1_consumer_lifts_its_need_to_p1() {
 // [D] pure: a need that ends without passing ends its consumer, never run, as infra naming the need
 #[test]
 fn a_need_that_fails_ends_its_consumer_as_infra() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        q.submit_on_owner(here_job("img", Priority::P3, 64), 100);
-        q.tick(100);
-        q.submit_on_owner(needing("use", Priority::P3, &["img"]), 101);
-        q.ended_on_owner("img", Exited::new(Verdict::Red, 5.0), 110);
-        q.release_on_owner("img");
-        let t = q.tick(111);
-        assert!(t.starts.is_empty());
-        let [Outcome::Done { id, result, .. }] = &t.outcomes[..] else {
-            panic!("{:?}", t.outcomes)
-        };
-        assert_eq!(id, "use");
-        assert_eq!(
-            verdict_of(result),
-            Some(forseti::Verdict::Infra("needed job img failed".into()))
-        );
-        assert!(q.row_on_owner("use").is_none());
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.submit_on_owner(here_job("img", Priority::P3, 64), 100);
+            q.tick(100);
+            q.submit_on_owner(needing("use", Priority::P3, &["img"]), 101);
+            q.ended_on_owner("img", Exited::new(Verdict::Red, 5.0), 110);
+            q.release_on_owner("img");
+            let t = q.tick(111);
+            assert!(t.starts.is_empty());
+            let [Outcome::Done { id, result, .. }] = &t.outcomes[..] else {
+                panic!("{:?}", t.outcomes)
+            };
+            assert_eq!(id, "use");
+            assert_eq!(
+                verdict_of(result),
+                Some(forseti::Verdict::Infra("needed job img failed".into()))
+            );
+            assert!(q.row_on_owner("use").is_none());
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -801,24 +856,27 @@ fn a_need_that_fails_ends_its_consumer_as_infra() {
 // [D] pure: a job may need only jobs the queue knows, and never one that waits on it
 #[test]
 fn a_cycle_is_refused_at_submit() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        // the store takes a need only once it holds it: `a` first, then `b` needing it; `a` again needing `b` is a cycle
-        q.submit_on_owner(job("a", Priority::P3, 64), 100);
-        q.submit_on_owner(needing("b", Priority::P3, &["a"]), 100);
-        let err = q
-            .check_needs_on_owner(&needing("a", Priority::P3, &["b"]).spec)
-            .unwrap_err();
-        assert!(err.message().contains("a → b → a"), "{err}");
-        let err = q
-            .check_needs_on_owner(&needing("c", Priority::P3, &["nope"]).spec)
-            .unwrap_err();
-        assert!(err.message().contains("nope"), "{err}");
-        assert!(
-            q.check_needs_on_owner(&needing("d", Priority::P3, &["b"]).spec)
-                .is_ok()
-        );
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // the store takes a need only once it holds it: `a` first, then `b` needing it; `a` again needing `b` is a cycle
+            q.submit_on_owner(job("a", Priority::P3, 64), 100);
+            q.submit_on_owner(needing("b", Priority::P3, &["a"]), 100);
+            let err = q
+                .check_needs_on_owner(&needing("a", Priority::P3, &["b"]).spec)
+                .unwrap_err();
+            assert!(err.message().contains("a → b → a"), "{err}");
+            let err = q
+                .check_needs_on_owner(&needing("c", Priority::P3, &["nope"]).spec)
+                .unwrap_err();
+            assert!(err.message().contains("nope"), "{err}");
+            assert!(
+                q.check_needs_on_owner(&needing("d", Priority::P3, &["b"]).spec)
+                    .is_ok()
+            );
+        })
+        .unwrap();
     })
     .unwrap();
 }
@@ -875,32 +933,35 @@ fn image_committed(q: &Queue, runner: &str, k: &str, now: u64) {
 // the image is built by this machine's own runner (the build job carries the consumer's tree), then its stage runs there
 #[test]
 fn this_machine_alone_builds_an_image_artifact_when_granted_then_runs_its_stage() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &["podman"]);
-        q.set_local_feature_on_owner(&ProjectId::from("p"), Feature::BuildNet, true);
-        let (s, k) = image_consumer("use", 'a');
-        let art = image_build_on('a', LOCAL);
-        q.submit_on_owner(s, 100);
-        assert!(q.tick(100).starts.is_empty(), "never started in place");
-        assert_eq!(
-            q.row_on_owner(&art).unwrap().machine.as_deref(),
-            Some(LOCAL)
-        );
-        assert_eq!(
-            q.spec_on_owner(&art).map(|s| s.tree),
-            Some(PathBuf::from("/w/tree")),
-            "the build reads the consumer's tree"
-        );
-        image_committed(&q, LOCAL, &k, 110);
-        finished_on(&q, LOCAL, &art, "Pass", 110);
-        q.tick(111);
-        assert_eq!(
-            q.row_on_owner("use").unwrap().machine.as_deref(),
-            Some(LOCAL)
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &["podman"]);
+            q.set_local_feature_on_owner(&ProjectId::from("p"), Feature::BuildNet, true);
+            let (s, k) = image_consumer("use", 'a');
+            let art = image_build_on('a', LOCAL);
+            q.submit_on_owner(s, 100);
+            assert!(q.tick(100).starts.is_empty(), "never started in place");
+            assert_eq!(
+                q.row_on_owner(&art).unwrap().machine.as_deref(),
+                Some(LOCAL)
+            );
+            assert_eq!(
+                q.spec_on_owner(&art).map(|s| s.tree),
+                Some(PathBuf::from("/w/tree")),
+                "the build reads the consumer's tree"
+            );
+            image_committed(&q, LOCAL, &k, 110);
+            finished_on(&q, LOCAL, &art, "Pass", 110);
+            q.tick(111);
+            assert_eq!(
+                q.row_on_owner("use").unwrap().machine.as_deref(),
+                Some(LOCAL)
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: with build-net not granted here (r1 has its own grant for the project), an image build never runs here: while
@@ -908,32 +969,35 @@ fn this_machine_alone_builds_an_image_artifact_when_granted_then_runs_its_stage(
 // runner is ready the consumer is held there and its image is built there
 #[test]
 fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &["podman"]);
-        add(&q, "r1", 600);
-        enable(&q, &[(Feature::BuildNet, "p")]);
-        let (s, _) = image_consumer("use", 'b');
-        q.submit_on_owner(s, 100);
-        assert!(
-            q.tick(100).starts.is_empty(),
-            "built here without build-net"
-        );
-        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
-        assert!(
-            w.contains("build-net")
-                && w.contains("drgnx jobs allow p build-net mine")
-                && w.contains("r1: its runner can't be reached"),
-            "{w}"
-        );
-        hello(&q, "r1", true, 101);
-        ready(&q, "r1", 8000, &[], &[], 101);
-        q.tick(102);
-        let art = image_build_on('b', "r1");
-        assert_eq!(q.row_on_owner(&art).unwrap().machine.as_deref(), Some("r1"));
-        assert!(q.row_on_owner("use").unwrap().machine.is_none());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &["podman"]);
+            add(&q, "r1", 600);
+            enable(&q, &[(Feature::BuildNet, "p")]);
+            let (s, _) = image_consumer("use", 'b');
+            q.submit_on_owner(s, 100);
+            assert!(
+                q.tick(100).starts.is_empty(),
+                "built here without build-net"
+            );
+            let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+            assert!(
+                w.contains("build-net")
+                    && w.contains("drgnx jobs allow p build-net mine")
+                    && w.contains("r1: its runner can't be reached"),
+                "{w}"
+            );
+            hello(&q, "r1", true, 101);
+            ready(&q, "r1", 8000, &[], &[], 101);
+            q.tick(102);
+            let art = image_build_on('b', "r1");
+            assert_eq!(q.row_on_owner(&art).unwrap().machine.as_deref(), Some("r1"));
+            assert!(q.row_on_owner("use").unwrap().machine.is_none());
+        })
     })
+    .unwrap();
 }
 
 /// Whether the build of `p`'s image of key C entered on MACHINE.
@@ -943,8 +1007,8 @@ fn image_build_entered(q: &Queue, c: char, machine: &str) -> bool {
 
 /// A queue whose machine here is busy, with runner `r9` added but never heard (a refusal that passes: the consumers
 /// wait, never end) and the runners NAMES linked and ready, their probes finding podman.
-fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> TestQueue {
-    let (q, _rx) = test_queue(dir, None, true);
+fn build_net_queue(b: &saman::Blocking, dir: &std::path::Path, names: &[&str]) -> TestQueue {
+    let (q, _rx) = test_queue(b, dir, None, true);
     add(&q, "r9", 600);
     for n in names {
         add(&q, n, 600);
@@ -960,37 +1024,41 @@ fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> TestQueue {
 // it a mine runner builds it. The class's one value is `mine`.
 #[test]
 fn one_allow_covers_every_mine_runner() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let q = build_net_queue(dir.path(), &["r1", "r2"]);
-        let (s, _) = image_consumer("use", 'n');
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        assert!(
-            !image_build_entered(&q, 'n', "r1") && !image_build_entered(&q, 'n', "r2"),
-            "built without the consent"
-        );
-        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
-        for m in ["r1", "r2"] {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = build_net_queue(b, dir.path(), &["r1", "r2"]);
+            let (s, _) = image_consumer("use", 'n');
+            q.submit_on_owner(s, 100);
+            q.tick(100);
             assert!(
-                w.split("; ")
-                    .any(|r| r.starts_with(m) && r.contains("`drgnx jobs allow p build-net mine`")),
-                "{m}: {w}"
+                !image_build_entered(&q, 'n', "r1") && !image_build_entered(&q, 'n', "r2"),
+                "built without the consent"
             );
-        }
-        let p = ProjectId::from("p");
-        assert!(
-            q.set_allow_on_owner(&p, "build-net", "all", true).is_err(),
-            "the value is `mine`"
-        );
-        q.set_allow_on_owner(&p, "build-net", "mine", true).unwrap();
-        q.tick(101);
-        assert!(
-            image_build_entered(&q, 'n', "r1") || image_build_entered(&q, 'n', "r2"),
-            "{:?}",
-            q.row_on_owner("use").unwrap().waiting
-        );
+            let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+            for m in ["r1", "r2"] {
+                assert!(
+                    w.split("; ")
+                        .any(|r| r.starts_with(m)
+                            && r.contains("`drgnx jobs allow p build-net mine`")),
+                    "{m}: {w}"
+                );
+            }
+            let p = ProjectId::from("p");
+            assert!(
+                q.set_allow_on_owner(&p, "build-net", "all", true).is_err(),
+                "the value is `mine`"
+            );
+            q.set_allow_on_owner(&p, "build-net", "mine", true).unwrap();
+            q.tick(101);
+            assert!(
+                image_build_entered(&q, 'n', "r1") || image_build_entered(&q, 'n', "r2"),
+                "{:?}",
+                q.row_on_owner("use").unwrap().waiting
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (placement spec decision 2): the project's consent covers `mine` runners only: a my-cloud runner builds the
@@ -998,94 +1066,103 @@ fn one_allow_covers_every_mine_runner() {
 // which the wait names
 #[test]
 fn a_shared_runner_never_gets_build_net_from_the_allow() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let q = build_net_queue(dir.path(), &["r1"]);
-        q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
-        q.set_allow_on_owner(&ProjectId::from("p"), "build-net", "mine", true)
-            .unwrap();
-        let (s, _) = image_consumer("use", 'q');
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        assert!(
-            !image_build_entered(&q, 'q', "r1"),
-            "the allow reached a my-cloud runner"
-        );
-        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
-        assert!(
-            w.contains("ratatoskr runner feature r1 build-net on --project p"),
-            "{w}"
-        );
-        enable(&q, &[(Feature::BuildNet, "p")]);
-        q.tick(101);
-        assert!(image_build_entered(&q, 'q', "r1"), "its own grant");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = build_net_queue(b, dir.path(), &["r1"]);
+            q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
+            q.set_allow_on_owner(&ProjectId::from("p"), "build-net", "mine", true)
+                .unwrap();
+            let (s, _) = image_consumer("use", 'q');
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            assert!(
+                !image_build_entered(&q, 'q', "r1"),
+                "the allow reached a my-cloud runner"
+            );
+            let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+            assert!(
+                w.contains("ratatoskr runner feature r1 build-net on --project p"),
+                "{w}"
+            );
+            enable(&q, &[(Feature::BuildNet, "p")]);
+            q.tick(101);
+            assert!(image_build_entered(&q, 'q', "r1"), "its own grant");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (placement spec decision 2): a runner whose own `runner.conf` says `build-net = "off"` (its probe lists
 // `build-net-off`) builds no image from the tree, whatever the project allows; the wait says it is that runner's choice
 #[test]
 fn a_runner_may_opt_out_in_its_conf() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let q = build_net_queue(dir.path(), &["r1"]);
-        q.set_features_on_owner("r1", vec!["podman".into(), "build-net-off".into()]);
-        q.set_allow_on_owner(&ProjectId::from("p"), "build-net", "mine", true)
-            .unwrap();
-        enable(&q, &[(Feature::BuildNet, "p")]);
-        let (s, _) = image_consumer("use", 's');
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        assert!(
-            !image_build_entered(&q, 's', "r1"),
-            "built against its own conf"
-        );
-        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
-        assert!(w.contains("r1") && w.contains("runner.conf"), "{w}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = build_net_queue(b, dir.path(), &["r1"]);
+            q.set_features_on_owner("r1", vec!["podman".into(), "build-net-off".into()]);
+            q.set_allow_on_owner(&ProjectId::from("p"), "build-net", "mine", true)
+                .unwrap();
+            enable(&q, &[(Feature::BuildNet, "p")]);
+            let (s, _) = image_consumer("use", 's');
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            assert!(
+                !image_build_entered(&q, 's', "r1"),
+                "built against its own conf"
+            );
+            let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+            assert!(w.contains("r1") && w.contains("runner.conf"), "{w}");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: a build's id is fixed per key, variant and machine, so a rebuild after a failed build reuses it: entering
 // it clears the old end, and the rebuild's commit makes the artifact present here
 #[test]
 fn a_rebuild_under_the_same_id_has_no_old_end() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &["podman"]);
-        q.set_local_feature_on_owner(&ProjectId::from("p"), Feature::BuildNet, true);
-        let (s, k) = image_consumer("use1", 'd');
-        let art = image_build_on('d', LOCAL);
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        finished_on(&q, LOCAL, &art, "Red", 105);
-        q.release_on_owner(&art);
-        q.tick(106);
-        let (s, _) = image_consumer("use2", 'd');
-        q.submit_on_owner(s, 107);
-        q.tick(108);
-        assert!(
-            q.job_on_owner(&art)
-                .is_some_and(|j| j.phase.ended().is_none()),
-            "the old end is gone"
-        );
-        assert_eq!(
-            q.row_on_owner(&art).unwrap().machine.as_deref(),
-            Some(LOCAL)
-        );
-        image_committed(&q, LOCAL, &k, 110);
-        finished_on(&q, LOCAL, &art, "Pass", 110);
-        let at = q.core(move |st| {
-            let c = crate::runners::artifact::CopyId {
-                project: "p".into(),
-                key: k,
-                variant: forseti::artifact::Variant::Author,
-                machine: LOCAL.into(),
-            };
-            astore::copy(&st.store, &c).map(|c| c.name())
-        });
-        assert_eq!(at, Some("present"));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &["podman"]);
+            q.set_local_feature_on_owner(&ProjectId::from("p"), Feature::BuildNet, true);
+            let (s, k) = image_consumer("use1", 'd');
+            let art = image_build_on('d', LOCAL);
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            finished_on(&q, LOCAL, &art, "Red", 105);
+            q.release_on_owner(&art);
+            q.tick(106);
+            let (s, _) = image_consumer("use2", 'd');
+            q.submit_on_owner(s, 107);
+            q.tick(108);
+            assert!(
+                q.job_on_owner(&art)
+                    .is_some_and(|j| j.phase.ended().is_none()),
+                "the old end is gone"
+            );
+            assert_eq!(
+                q.row_on_owner(&art).unwrap().machine.as_deref(),
+                Some(LOCAL)
+            );
+            image_committed(&q, LOCAL, &k, 110);
+            finished_on(&q, LOCAL, &art, "Pass", 110);
+            let at = q.core(move |st| {
+                let c = crate::runners::artifact::CopyId {
+                    project: "p".into(),
+                    key: k,
+                    variant: forseti::artifact::Variant::Author,
+                    machine: LOCAL.into(),
+                };
+                astore::copy(&st.store, &c).map(|c| c.name())
+            });
+            assert_eq!(at, Some("present"));
+        })
     })
+    .unwrap();
 }
 
 use super::end_of;
@@ -1095,26 +1172,29 @@ use super::end_of;
 // can't be built here without build-net, and no runner takes a tree in no registered project
 #[test]
 fn a_job_no_machine_can_take_ends_at_once_saying_why() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &["podman"]);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        let (mut s, _) = image_consumer("use", 'g');
-        s.spec.project = ProjectId::default();
-        s.place.unregistered = Some("its tree is in no registered project".into());
-        q.submit_on_owner(s, 100);
-        let t = q.tick(100);
-        let end = end_of(&t, "use").unwrap_or_default();
-        assert!(
-            end.contains("build-net")
-                && end.contains("no registered project")
-                && end.contains("ci"),
-            "the stage ends at once, naming its input and why: {end:?}"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &["podman"]);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let (mut s, _) = image_consumer("use", 'g');
+            s.spec.project = ProjectId::default();
+            s.place.unregistered = Some("its tree is in no registered project".into());
+            q.submit_on_owner(s, 100);
+            let t = q.tick(100);
+            let end = end_of(&t, "use").unwrap_or_default();
+            assert!(
+                end.contains("build-net")
+                    && end.contains("no registered project")
+                    && end.contains("ci"),
+                "the stage ends at once, naming its input and why: {end:?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (the org hub's step 9, a fourth time: the node fixture's image build waited 40 minutes saying only "local:
@@ -1122,39 +1202,43 @@ fn a_job_no_machine_can_take_ends_at_once_saying_why() {
 // added) ends at once, naming every machine with the command that ends its refusal
 #[test]
 fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
-    saman::block_on_current(async move {
-        // no runner at all
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &["podman"]);
-        let (s, _) = image_consumer("use", 'k');
-        q.submit_on_owner(s, 100);
-        let end = end_of(&q.tick(100), "use").unwrap_or_default();
-        assert!(
-            end.contains("drgnx jobs allow p build-net mine") && end.contains("runner add"),
-            "{end:?}"
-        );
-        // its one runner benched
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &["podman"]);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        // r1 has its own build-net grant: what keeps it from the build is the bench alone
-        enable(&q, &[(Feature::BuildNet, "p")]);
-        q.core(|st| {
-            st.runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into())
-        });
-        let (s, _) = image_consumer("use", 'm');
-        q.submit_on_owner(s, 101);
-        let end = end_of(&q.tick(101), "use").unwrap_or_default();
-        assert!(
-            end.contains("drgnx jobs allow p build-net mine")
-                && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
-            "{end:?}"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            // no runner at all
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &["podman"]);
+            let (s, _) = image_consumer("use", 'k');
+            q.submit_on_owner(s, 100);
+            let end = end_of(&q.tick(100), "use").unwrap_or_default();
+            assert!(
+                end.contains("drgnx jobs allow p build-net mine") && end.contains("runner add"),
+                "{end:?}"
+            );
+            // its one runner benched
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &["podman"]);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            // r1 has its own build-net grant: what keeps it from the build is the bench alone
+            enable(&q, &[(Feature::BuildNet, "p")]);
+            q.core(|st| {
+                st.runners.get_mut("r1").unwrap().state =
+                    RunnerState::Benched("infra: setup".into())
+            });
+            let (s, _) = image_consumer("use", 'm');
+            q.submit_on_owner(s, 101);
+            let end = end_of(&q.tick(101), "use").unwrap_or_default();
+            assert!(
+                end.contains("drgnx jobs allow p build-net mine")
+                    && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
+                "{end:?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// The machines job ID's wait names, from the job store's reason (none: it doesn't wait on machines).
@@ -1172,85 +1256,98 @@ fn waits_on(q: &Queue, id: &str) -> Option<BTreeSet<String>> {
 // store's reason, every machine with its refusal; a runner removed leaves it at the next tick
 #[test]
 fn a_wait_names_every_machine_and_drops_a_removed_runner() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        add(&q, "r2", 600);
-        q.submit_on_owner(job("xw", Priority::P3, 64), 100);
-        q.tick(100);
-        let all: BTreeSet<String> = ["local", "r1", "r2"].map(String::from).into();
-        assert_eq!(waits_on(&q, "xw"), Some(all));
-        q.remove_runner_on_owner("r2").unwrap();
-        q.tick(101);
-        let left: BTreeSet<String> = ["local", "r1"].map(String::from).into();
-        assert_eq!(waits_on(&q, "xw"), Some(left));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            add(&q, "r2", 600);
+            q.submit_on_owner(job("xw", Priority::P3, 64), 100);
+            q.tick(100);
+            let all: BTreeSet<String> = ["local", "r1", "r2"].map(String::from).into();
+            assert_eq!(waits_on(&q, "xw"), Some(all));
+            q.remove_runner_on_owner("r2").unwrap();
+            q.tick(101);
+            let left: BTreeSet<String> = ["local", "r1"].map(String::from).into();
+            assert_eq!(waits_on(&q, "xw"), Some(left));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: the wait limit is `jobs.wait-limit` as the settings say at the wait (`Queue::read_wait_limit`): a job
 // pinned to a runner that never comes ends at that limit, naming it, not at the default hour
 #[test]
 fn a_wait_on_a_runner_that_never_comes_ends_at_the_settings_limit() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        q.read_wait_limit(std::sync::Arc::new(|| 5));
-        add(&q, "r1", 600);
-        let mut s = job("xl", Priority::P3, 64);
-        s.place.machine = Machine::Runner("r1".into());
-        q.submit_on_owner(s, 100);
-        assert_eq!(end_of(&q.tick(100), "xl"), None, "it waits for r1 first");
-        assert_eq!(end_of(&q.tick(104), "xl"), None, "within the limit");
-        let end = end_of(&q.tick(106), "xl").unwrap_or_default();
-        assert!(
-            end.contains("r1"),
-            "it ends at the limit, naming r1: {end:?}"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.read_wait_limit(std::sync::Arc::new(|| 5));
+            add(&q, "r1", 600);
+            let mut s = job("xl", Priority::P3, 64);
+            s.place.machine = Machine::Runner("r1".into());
+            q.submit_on_owner(s, 100);
+            assert_eq!(end_of(&q.tick(100), "xl"), None, "it waits for r1 first");
+            assert_eq!(end_of(&q.tick(104), "xl"), None, "within the limit");
+            let end = end_of(&q.tick(106), "xl").unwrap_or_default();
+            assert!(
+                end.contains("r1"),
+                "it ends at the limit, naming r1: {end:?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (review finding 5: `jobs stop` on a queue-made build already on a runner answered "no job"): the stop
 // of a job offered to a runner answers Stopping, its cancel sent there
 #[test]
 fn a_stop_of_a_build_offered_to_a_runner_answers_stopping() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        enable(&q, &[(Feature::BuildNet, "p")]);
-        let (s, _) = image_consumer("use", 'n');
-        let art = image_build_on('n', "r1");
-        q.submit_on_owner(s, 101);
-        q.tick(101);
-        assert_eq!(q.row_on_owner(&art).unwrap().machine.as_deref(), Some("r1"));
-        let p = q.stop_on_owner(&art, "you", 102);
-        assert!(matches!(p, Ok(Phase::Stopping { .. })), "{p:?}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            enable(&q, &[(Feature::BuildNet, "p")]);
+            let (s, _) = image_consumer("use", 'n');
+            let art = image_build_on('n', "r1");
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            assert_eq!(q.row_on_owner(&art).unwrap().machine.as_deref(), Some("r1"));
+            let p = q.stop_on_owner(&art, "you", 102);
+            assert!(matches!(p, Ok(Phase::Stopping { .. })), "{p:?}");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (review finding 11: "no machine can take it" ended a job only when this machine refused it too): a job
 // pinned to a benched runner ends at once with the unbench, though this machine has room
 #[test]
 fn a_job_pinned_to_a_benched_runner_ends_at_once() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        q.core(|st| {
-            st.runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into())
-        });
-        let mut s = job("xpin", Priority::P3, 64);
-        s.place.machine = Machine::Runner("r1".into());
-        s.place.by_user = true;
-        q.submit_on_owner(s, 101);
-        let end = end_of(&q.tick(101), "xpin").unwrap_or_default();
-        assert!(end.contains("runner unbench r1"), "{end:?}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.core(|st| {
+                st.runners.get_mut("r1").unwrap().state =
+                    RunnerState::Benched("infra: setup".into())
+            });
+            let mut s = job("xpin", Priority::P3, 64);
+            s.place.machine = Machine::Runner("r1".into());
+            s.place.by_user = true;
+            q.submit_on_owner(s, 101);
+            let end = end_of(&q.tick(101), "xpin").unwrap_or_default();
+            assert!(end.contains("runner unbench r1"), "{end:?}");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (step 9 rows v8: `--out` held no stage log, and a stage boxed out said `fail`): a finished check's
@@ -1259,7 +1356,7 @@ fn a_job_pinned_to_a_benched_runner_ends_at_once() {
 fn a_finished_checks_stages_name_their_log_and_their_end() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
+        let (q, _rx) = test_queue(b, dir.path(), None, false);
         q.submit_on_owner(here_job("x1", Priority::P3, 64), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
         q.open_check_on_owner(
@@ -1284,7 +1381,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
             },
             BTreeMap::new(),
         );
-        eitri::fs::create_dir_all(dir.path().join("x1")).unwrap();
+        eitri::fs::create_dir_all(b, dir.path().join("x1")).unwrap();
         eitri::fs::write(b, dir.path().join("x1/log"), "boxed out\n").unwrap();
         q.ended_on_owner("x1", Exited::new(Verdict::Timeout, 3.0), 104);
         q.release_on_owner("x1");
@@ -1313,144 +1410,163 @@ fn networked(hosts: &[&str], c: char, base: Option<char>) -> Submit {
 // host that is not, each with the command that allows it; another project's list does not help; the last host placed it
 #[test]
 fn a_host_off_the_list_waits_with_one_line_per_host() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        q.submit_on_owner(
-            networked(&["crates.io:443", "*.crates.io:443"], 'a', Some('a')),
-            100,
-        );
-        assert_eq!(placed(&q, 100), None);
-        let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
-        for h in ["crates.io:443", "*.crates.io:443"] {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.submit_on_owner(
+                networked(&["crates.io:443", "*.crates.io:443"], 'a', Some('a')),
+                100,
+            );
+            assert_eq!(placed(&q, 100), None);
+            let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
+            for h in ["crates.io:443", "*.crates.io:443"] {
+                assert!(
+                    why.contains(&format!("drgnx jobs allow drgnx net {h}")),
+                    "{why}"
+                );
+            }
+            q.set_allow_on_owner(&ProjectId::from("other"), "net", "crates.io:443", true)
+                .unwrap();
+            assert_eq!(placed(&q, 101), None, "another project's list");
+            q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
+                .unwrap();
+            assert_eq!(placed(&q, 102), None, "one host is still off the list");
+            let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             assert!(
-                why.contains(&format!("drgnx jobs allow drgnx net {h}")),
+                !why.contains("net crates.io:443") && why.contains("net *.crates.io:443"),
                 "{why}"
             );
-        }
-        q.set_allow_on_owner(&ProjectId::from("other"), "net", "crates.io:443", true)
-            .unwrap();
-        assert_eq!(placed(&q, 101), None, "another project's list");
-        q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
-            .unwrap();
-        assert_eq!(placed(&q, 102), None, "one host is still off the list");
-        let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
-        assert!(
-            !why.contains("net crates.io:443") && why.contains("net *.crates.io:443"),
-            "{why}"
-        );
-        q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "*.crates.io:443", true)
-            .unwrap();
-        assert_eq!(placed(&q, 103).as_deref(), Some("r1"));
+            q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "*.crates.io:443", true)
+                .unwrap();
+            assert_eq!(placed(&q, 103).as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: the same wait names exact entries for a check an agent started (the card carries the exact `host:port`, never
 // a wider one than the entry asks for)
 #[test]
 fn an_agents_check_gets_the_card_with_an_exact_entry() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        let mut s = networked(&["registry.npmjs.org:443"], 'a', Some('a'));
-        s.session = Some("sess".into());
-        q.submit_on_owner(s, 100);
-        assert_eq!(placed(&q, 100), None);
-        let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
-        assert!(
-            why.contains("drgnx jobs allow drgnx net registry.npmjs.org:443"),
-            "{why}"
-        );
-        assert!(!why.contains("*."), "no wider entry is offered: {why}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let mut s = networked(&["registry.npmjs.org:443"], 'a', Some('a'));
+            s.session = Some("sess".into());
+            q.submit_on_owner(s, 100);
+            assert_eq!(placed(&q, 100), None);
+            let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
+            assert!(
+                why.contains("drgnx jobs allow drgnx net registry.npmjs.org:443"),
+                "{why}"
+            );
+            assert!(!why.contains("*."), "no wider entry is offered: {why}");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: an author's networked entry that the base lacks or has changed waits for `NAME@HASH` as well as its hosts;
 // allowing the name at that hash places it, and a bare name allows nothing
 #[test]
 fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        let p = ProjectId::from("drgnx");
-        q.set_allow_on_owner(&p, "net", "crates.io:443", true)
-            .unwrap();
-        q.submit_on_owner(networked(&["crates.io:443"], 'b', Some('a')), 100);
-        assert_eq!(placed(&q, 100), None);
-        let value = format!("lint@{}", "b".repeat(64));
-        let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
-        assert!(
-            why.contains(&format!("drgnx jobs allow drgnx net {value}")),
-            "{why}"
-        );
-        assert!(
-            q.set_allow_on_owner(&p, "net", "lint", true).is_err(),
-            "a bare name"
-        );
-        assert_eq!(placed(&q, 101), None);
-        q.set_allow_on_owner(&p, "net", &value, true).unwrap();
-        assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let p = ProjectId::from("drgnx");
+            q.set_allow_on_owner(&p, "net", "crates.io:443", true)
+                .unwrap();
+            q.submit_on_owner(networked(&["crates.io:443"], 'b', Some('a')), 100);
+            assert_eq!(placed(&q, 100), None);
+            let value = format!("lint@{}", "b".repeat(64));
+            let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
+            assert!(
+                why.contains(&format!("drgnx jobs allow drgnx net {value}")),
+                "{why}"
+            );
+            assert!(
+                q.set_allow_on_owner(&p, "net", "lint", true).is_err(),
+                "a bare name"
+            );
+            assert_eq!(placed(&q, 101), None);
+            q.set_allow_on_owner(&p, "net", &value, true).unwrap();
+            assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: an entry the base has as it is (a new lock file changes no identity) needs only its hosts
 #[test]
 fn an_unchanged_entry_with_a_new_lock_does_not_wait() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
-            .unwrap();
-        q.submit_on_owner(networked(&["crates.io:443"], 'a', Some('a')), 100);
-        assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.set_allow_on_owner(&ProjectId::from("drgnx"), "net", "crates.io:443", true)
+                .unwrap();
+            q.submit_on_owner(networked(&["crates.io:443"], 'a', Some('a')), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: a job with no hosts is never held by the `net` list
 #[test]
 fn a_job_with_no_hosts_does_not_wait_on_the_net_list() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        q.submit_on_owner(networked(&[], 'a', None), 100);
-        assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.submit_on_owner(networked(&[], 'a', None), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: a build job gets the hosts of its own entry, never its consumer's
 #[test]
 fn a_fetch_build_job_gets_its_own_hosts_not_its_consumers() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        enable(&q, &[(Feature::BuildNet, "p")]);
-        let (mut s, _) = image_consumer("use", 'i');
-        s.place.net_hosts = vec!["consumer.example:443".into()];
-        s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts = vec!["crates.io:443".into()];
-        q.submit_on_owner(s, 100);
-        // the build is made when placement holds its consumer on r1
-        ready(&q, "r1", 8000, &[], &[], 100);
-        q.tick(100);
-        let art = image_build_on('i', "r1");
-        let got = q.core(move |st| {
-            let mut got = vec![];
-            st.store
-                .edit(&art, |j| got.clone_from(&j.place.net_hosts))
-                .unwrap();
-            got
-        });
-        assert_eq!(got, vec!["crates.io:443".to_string()]);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            enable(&q, &[(Feature::BuildNet, "p")]);
+            let (mut s, _) = image_consumer("use", 'i');
+            s.place.net_hosts = vec!["consumer.example:443".into()];
+            s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts =
+                vec!["crates.io:443".into()];
+            q.submit_on_owner(s, 100);
+            // the build is made when placement holds its consumer on r1
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.tick(100);
+            let art = image_build_on('i', "r1");
+            let got = q.core(move |st| {
+                let mut got = vec![];
+                st.store
+                    .edit(&art, |j| got.clone_from(&j.place.net_hosts))
+                    .unwrap();
+                got
+            });
+            assert_eq!(got, vec!["crates.io:443".to_string()]);
+        })
     })
+    .unwrap();
 }

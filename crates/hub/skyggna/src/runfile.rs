@@ -167,7 +167,7 @@ impl RunFile {
         key: &Key,
     ) -> std::io::Result<RunFile> {
         if let Some(d) = path.parent() {
-            eitri::fs::create_dir_all(d)?;
+            eitri::fs::create_dir_all(b, d)?;
         }
         let salt = super::runkey::new_salt();
         let mut head = MAGIC.to_vec();
@@ -263,7 +263,7 @@ impl RunFile {
     /// three quarters of the cap with NEED added. With no hit left, new hits are dropped from now on.
     fn make_room(&mut self, b2: &saman::Blocking, need: u64) {
         let target = self.cap / 4 * 3;
-        let Ok(r) = Reader::with(&self.path, self.key.clone()) else {
+        let Ok(r) = Reader::with(b2, &self.path, self.key.clone()) else {
             return;
         };
         let mut blocks: Vec<Vec<Frame>> = (0..self.index.blocks.len())
@@ -328,7 +328,7 @@ impl RunFile {
     /// Every frame, written or pending, in order.
     pub fn frames(&mut self, b: &saman::Blocking) -> Vec<Frame> {
         self.flush(b);
-        Reader::with(&self.path, self.key.clone())
+        Reader::with(b, &self.path, self.key.clone())
             .map(|r| r.frames())
             .unwrap_or_default()
     }
@@ -408,10 +408,10 @@ impl std::fmt::Display for Unread {
 
 impl Reader {
     /// The run file at PATH, its salt read from its header, opened with the keyring's KEY.
-    pub fn open(path: &Path, key: &Key) -> Result<Reader, Unread> {
+    pub fn open(b: &saman::Blocking, path: &Path, key: &Key) -> Result<Reader, Unread> {
         let head = {
             let mut h = [0u8; HEAD];
-            let mut f = eitri::fs::open(path).map_err(Unread::Io)?;
+            let mut f = eitri::fs::open(b, path).map_err(Unread::Io)?;
             std::io::Read::read_exact(&mut f, &mut h).map_err(|_| Unread::Sealed)?;
             h
         };
@@ -419,15 +419,15 @@ impl Reader {
             return Err(Unread::Sealed);
         }
         let salt: [u8; SALT_LEN] = head[MAGIC.len()..].try_into().map_err(|_| Unread::Sealed)?;
-        Reader::with(path, Arc::new(FileKey::new(key, &salt)))
+        Reader::with(b, path, Arc::new(FileKey::new(key, &salt)))
     }
 
-    fn with(path: &Path, key: Arc<FileKey>) -> Result<Reader, Unread> {
-        let bytes = eitri::fs::read(path).map_err(Unread::Io)?;
+    fn with(b: &saman::Blocking, path: &Path, key: Arc<FileKey>) -> Result<Reader, Unread> {
+        let bytes = eitri::fs::read(b, path).map_err(Unread::Io)?;
         if !bytes.starts_with(MAGIC) || bytes.len() < HEAD {
             return Err(Unread::Sealed);
         }
-        let index: Index = match eitri::fs::read(idx_path(path)) {
+        let index: Index = match eitri::fs::read(b, idx_path(path)) {
             Ok(sealed) => {
                 let text = key.open(INDEX_AAD, &sealed).ok_or(Unread::Sealed)?;
                 serde_json::from_slice(&text).map_err(|_| Unread::Sealed)?

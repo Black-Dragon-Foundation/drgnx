@@ -129,10 +129,10 @@ use tokio::sync::{mpsc, watch};
 /// `ratatoskr debug-mock SCRIPT.json` (test-hooks builds): the mock adapter on stdio; exit 1 with the reason on stderr
 /// when the script fails, 2 when it cannot be read.
 #[cfg(feature = "test-hooks")]
-pub fn mock_main(script: &std::ffi::OsStr) -> std::process::ExitCode {
+pub fn mock_main(b2: &saman::Blocking, script: &std::ffi::OsStr) -> std::process::ExitCode {
     use std::process::ExitCode;
     let shown = std::path::Path::new(script).display().to_string();
-    let script: vor::mock::Script = match eitri::fs::read(script)
+    let script: vor::mock::Script = match eitri::fs::read(b2, script)
         .map_err(|e| e.to_string())
         .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
     {
@@ -150,7 +150,7 @@ pub fn mock_main(script: &std::ffi::OsStr) -> std::process::ExitCode {
         }
     };
     // inside the runtime: the mock starts its tasks at once
-    let r = rt.block_on(async {
+    let r = rt.drive(async {
         vor::mock::Mock::start(script, tokio::io::stdin(), tokio::io::stdout())
             .finish()
             .await
@@ -314,21 +314,21 @@ struct Inner {
 
 /// The set of the grammars `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` name (a test run's libraries), with no fetched
 /// pack: for the tests and the benches. Panics when they are not set.
-pub fn test_set() -> Arc<hrafn::chunk::ParserSet> {
-    Arc::new(test_parser_set())
+pub fn test_set(b: &saman::Blocking) -> Arc<hrafn::chunk::ParserSet> {
+    Arc::new(test_parser_set(b))
 }
 
 /// The holder of [`test_set`]'s grammars, for a [`Debug`] under test ([`Debug::on_parsers`]).
-pub fn test_parsers() -> Arc<hrafn::chunk::Parsers> {
-    Arc::new(hrafn::chunk::Parsers::new(test_parser_set()))
+pub fn test_parsers(b: &saman::Blocking) -> Arc<hrafn::chunk::Parsers> {
+    Arc::new(hrafn::chunk::Parsers::new(test_parser_set(b)))
 }
 
-fn test_parser_set() -> hrafn::chunk::ParserSet {
+fn test_parser_set(b: &saman::Blocking) -> hrafn::chunk::ParserSet {
     let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
     let grammars =
         PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
     hrafn::chunk::ParserSet::of_grammars(
-        skald::registry::Grammars::load_lock(&lock, &grammars).expect("the tests' grammars"),
+        skald::registry::Grammars::load_lock(b, &lock, &grammars).expect("the tests' grammars"),
     )
 }
 
@@ -395,7 +395,7 @@ fn root_key(root: &str) -> u64 {
 /// damaged one is moved aside). A file of another name is not a store.
 fn load_stores(b: &saman::Blocking, dir: &std::path::Path) -> BTreeMap<u64, Store> {
     let mut out = BTreeMap::new();
-    let Ok(entries) = eitri::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return out;
     };
     for e in entries.filter_map(Result::ok) {
@@ -443,8 +443,8 @@ impl Debug {
         match load {
             Ok(thread) => tree.blocking(
                 saman::tree::Spec::new("debug-breakpoints-load", saman::tree::Kind::Thread),
-                move || {
-                    if saman::join(thread).is_err() {
+                move |b| {
+                    if saman::join(b, thread).is_err() {
                         tracing::warn!(target: "drgnx::debug", "the breakpoints' load panicked");
                     }
                 },
@@ -1965,7 +1965,7 @@ fn terminal_args(a: &Value) -> (String, Vec<String>, Vec<(String, String)>) {
 /// DIR and its parents made, on the blocking pool (an async caller never blocks on the disk).
 pub(crate) async fn make_dirs(dir: &std::path::Path) -> std::io::Result<()> {
     let dir = dir.to_path_buf();
-    crate::clock::blocking(move |_b| eitri::fs::create_dir_all(&dir))
+    crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, &dir))
         .await
         .map_err(std::io::Error::other)?
 }

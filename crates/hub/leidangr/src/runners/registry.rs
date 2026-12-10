@@ -2327,18 +2327,19 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
-    async fn rig() -> Rig {
-        rig_with(None, None).await
+    async fn rig(b: &saman::Blocking) -> Rig {
+        rig_with(b, None, None).await
     }
 
     /// [`rig`] with the hub's bundle for x86_64 holding SLEIPNIR (none: no bundle), and every `sh -c` on the runner
     /// failing with SH_FAIL.
-    async fn rig_with(sleipnir: Option<&[u8]>, sh_fail: Option<&str>) -> Rig {
-        rig_gated(sleipnir, sh_fail, None).await
+    async fn rig_with(b: &saman::Blocking, sleipnir: Option<&[u8]>, sh_fail: Option<&str>) -> Rig {
+        rig_gated(b, sleipnir, sh_fail, None).await
     }
 
     /// [`rig_with`], every `sh -c` answering only once GATE has a place for it (a copy that takes its time).
     async fn rig_gated(
+        b2: &saman::Blocking,
         sleipnir: Option<&[u8]>,
         sh_fail: Option<&str>,
         gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -2355,12 +2356,15 @@ mod tests {
             .await
             .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
-        let (q, mut links) = Queue::for_test(QueueCfg {
-            hub_id: "h".into(),
-            exec_root: dir.path().join("exec"),
-            local,
-            store: dir.path().join("jobs.db"),
-        });
+        let (q, mut links) = Queue::for_test(
+            b2,
+            QueueCfg {
+                hub_id: "h".into(),
+                exec_root: dir.path().join("exec"),
+                local,
+                store: dir.path().join("jobs.db"),
+            },
+        );
         // the registry asks the owner thread, which holds every message until its restore has run
         q.restore_owned(crate::runners::queue::Kept::default(), Default::default())
             .await
@@ -2419,7 +2423,7 @@ mod tests {
 
     /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
     fn hub_bundle(b: &saman::Blocking, bundles: &std::path::Path, bytes: &[u8]) {
-        eitri::fs::create_dir_all(bundles.join("x86_64")).unwrap();
+        eitri::fs::create_dir_all(b, bundles.join("x86_64")).unwrap();
         eitri::replace_file(b, &bundles.join("x86_64/sleipnir"), bytes).unwrap();
     }
 
@@ -2451,37 +2455,40 @@ mod tests {
     // from it, the user's features, profile and IO limit kept
     #[test]
     fn a_new_hub_with_an_old_bundle_record_upgrades_on_connect() {
-        saman::block_on_current(async move {
-            let r = rig_with(Some(b"the new sleipnir"), None).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            let v = bundle_version(b"the new sleipnir");
-            let after = stored(&r).await;
-            assert_eq!(after.bundle, v, "recorded");
-            assert_eq!(
-                (after.profile, after.io_pct, after.enabled.clone()),
-                (rec.profile, rec.io_pct, rec.enabled.clone()),
-                "the user's choices kept"
-            );
-            assert_eq!(serves(&r), vec![format!("/r/bin/{v}/sleipnir")]);
-            let copied = saman::lock(&r.opened)
-                .iter()
-                .any(|c| c[0] == "sh" && c[2].contains(&format!("/r/bin/{v}")));
-            assert!(copied, "the bundle went to its folder");
-            until_ready(&r.q).await;
-            let row = r.reg.list().await.unwrap().remove(0);
-            assert_eq!(
-                (row.state, row.stale_bundle),
-                (wire::RunnerStatus::Ready, None)
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(b, Some(b"the new sleipnir"), None).await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                let v = bundle_version(b"the new sleipnir");
+                let after = stored(&r).await;
+                assert_eq!(after.bundle, v, "recorded");
+                assert_eq!(
+                    (after.profile, after.io_pct, after.enabled.clone()),
+                    (rec.profile, rec.io_pct, rec.enabled.clone()),
+                    "the user's choices kept"
+                );
+                assert_eq!(serves(&r), vec![format!("/r/bin/{v}/sleipnir")]);
+                let copied = saman::lock(&r.opened)
+                    .iter()
+                    .any(|c| c[0] == "sh" && c[2].contains(&format!("/r/bin/{v}")));
+                assert!(copied, "the bundle went to its folder");
+                until_ready(&r.q).await;
+                let row = r.reg.list().await.unwrap().remove(0);
+                assert_eq!(
+                    (row.state, row.stale_bundle),
+                    (wire::RunnerStatus::Ready, None)
+                );
+            })
         })
+        .unwrap();
     }
 
     /// A rig whose hub bundle has all three files (`sleipnir` 2 MB, `drgnx-key` and the px 1 MB each) and whose copy
     /// commands each wait for a place in GATE: the start's copy of a bundle that takes its time.
-    async fn rig_copying(gate: Arc<tokio::sync::Semaphore>) -> Rig {
+    async fn rig_copying(b: &saman::Blocking, gate: Arc<tokio::sync::Semaphore>) -> Rig {
         let sleipnir = vec![7u8; 2_000_000];
-        let r = rig_gated(Some(&sleipnir[..]), None, Some(gate)).await;
+        let r = rig_gated(b, Some(&sleipnir[..]), None, Some(gate)).await;
         with_choices(&r).await;
         for file in ["drgnx-key", "drgnx-px-x86_64-linux-musl"] {
             eitri::replace_file_async(
@@ -2546,64 +2553,68 @@ mod tests {
     // answer changes as the copy goes on; once the copy ends the state is the link's own
     #[test]
     fn a_check_during_the_starts_bundle_copy_answers_at_once_with_the_copy_state() {
-        saman::block_on_current(async move {
-            let gate = Arc::new(tokio::sync::Semaphore::new(0));
-            let r = rig_copying(gate.clone()).await;
-            let mut start = Box::pin(r.reg.connect_all());
-            until_copy_command(&mut start, &r, 1).await;
-            let row = check_while_copying(&mut start, &r)
-                .await
-                .expect("the check waited for the copy")
-                .expect("the check was refused during the copy");
-            assert_eq!(
-                row.state.text(),
-                "copying the bundle (1 of 3, 0 MB of 4 MB)"
-            );
-            // the first file is in: the second is on its way, and the list says the same
-            gate.add_permits(1);
-            until_copy_command(&mut start, &r, 2).await;
-            let row = check_while_copying(&mut start, &r)
-                .await
-                .expect("the check waited for the copy")
-                .expect("the check was refused during the copy");
-            assert_eq!(
-                row.state.text(),
-                "copying the bundle (2 of 3, 2 MB of 4 MB)"
-            );
-            assert_eq!(
-                state(&r.reg).await,
-                row.state.text(),
-                "the list says it too"
-            );
-            // the copy ends: the start ends, the copy is recorded and the state is the link's own
-            gate.add_permits(100);
-            for _ in 0..20_000 {
-                tokio::select! {
-                    biased;
-                    () = &mut start => break,
-                    () = tokio::task::yield_now() => {}
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let gate = Arc::new(tokio::sync::Semaphore::new(0));
+                let r = rig_copying(b, gate.clone()).await;
+                let mut start = Box::pin(r.reg.connect_all());
+                until_copy_command(&mut start, &r, 1).await;
+                let row = check_while_copying(&mut start, &r)
+                    .await
+                    .expect("the check waited for the copy")
+                    .expect("the check was refused during the copy");
+                assert_eq!(
+                    row.state.text(),
+                    "copying the bundle (1 of 3, 0 MB of 4 MB)"
+                );
+                // the first file is in: the second is on its way, and the list says the same
+                gate.add_permits(1);
+                until_copy_command(&mut start, &r, 2).await;
+                let row = check_while_copying(&mut start, &r)
+                    .await
+                    .expect("the check waited for the copy")
+                    .expect("the check was refused during the copy");
+                assert_eq!(
+                    row.state.text(),
+                    "copying the bundle (2 of 3, 2 MB of 4 MB)"
+                );
+                assert_eq!(
+                    state(&r.reg).await,
+                    row.state.text(),
+                    "the list says it too"
+                );
+                // the copy ends: the start ends, the copy is recorded and the state is the link's own
+                gate.add_permits(100);
+                for _ in 0..20_000 {
+                    tokio::select! {
+                        biased;
+                        () = &mut start => break,
+                        () = tokio::task::yield_now() => {}
+                    }
                 }
-            }
-            assert_eq!(
-                stored(&r).await.bundle,
-                bundle_version(&vec![7u8; 2_000_000]),
-                "the start's copy was recorded"
-            );
-            assert!(
-                !state(&r.reg).await.starts_with("copying"),
-                "the copy ended: {}",
-                state(&r.reg).await
-            );
+                assert_eq!(
+                    stored(&r).await.bundle,
+                    bundle_version(&vec![7u8; 2_000_000]),
+                    "the start's copy was recorded"
+                );
+                assert!(
+                    !state(&r.reg).await.starts_with("copying"),
+                    "the copy ended: {}",
+                    state(&r.reg).await
+                );
+            })
         })
+        .unwrap();
     }
 
     // [D]: only `upgrade` waits for the copy (it changes the bundle, as the copy does); and a start that ends however
     // it ends (here: dropped) leaves no copy state behind
     #[test]
     fn an_upgrade_waits_for_the_copy_and_a_dropped_start_ends_the_copy_state() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let gate = Arc::new(tokio::sync::Semaphore::new(0));
-            let r = rig_copying(gate.clone()).await;
+            let r = rig_copying(b, gate.clone()).await;
             let mut start = Box::pin(r.reg.connect_all());
             until_copy_command(&mut start, &r, 1).await;
             {
@@ -2625,36 +2636,53 @@ mod tests {
                 state(&r.reg).await
             );
         })
+    }).unwrap();
     }
 
     // [D]: a copy that fails ends the copy state too: the runner is linked and ready on the bundle it has
     #[test]
     fn a_failed_copy_ends_the_copy_state() {
-        saman::block_on_current(async move {
-            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            until_ready(&r.q).await;
-            assert_eq!(state(&r.reg).await, "ready");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
+                .await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                until_ready(&r.q).await;
+                assert_eq!(state(&r.reg).await, "ready");
+            })
         })
+        .unwrap();
     }
 
     // [D]: a copy that fails leaves the runner on the bundle it has, linked and running; its row says why, and the
     // record still names the old bundle
     #[test]
     fn a_failed_bundle_copy_keeps_the_old_one_running_and_says_why() {
-        saman::block_on_current(async move {
-            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            assert_eq!(stored(&r).await.bundle, "b");
-            assert_eq!(serves(&r), vec!["/r/bin/b/sleipnir".to_string()]);
-            until_ready(&r.q).await;
-            let row = r.reg.list().await.unwrap().remove(0);
-            assert_eq!(row.state, wire::RunnerStatus::Ready);
-            let why = row.stale_bundle.unwrap_or_default();
-            assert!(why.contains("No space left on device"), "{why}");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
+                .await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                assert_eq!(stored(&r).await.bundle, "b");
+                assert_eq!(serves(&r), vec!["/r/bin/b/sleipnir".to_string()]);
+                until_ready(&r.q).await;
+                let row = r.reg.list().await.unwrap().remove(0);
+                assert_eq!(row.state, wire::RunnerStatus::Ready);
+                let why = row.stale_bundle.unwrap_or_default();
+                assert!(why.contains("No space left on device"), "{why}");
+            })
         })
+        .unwrap();
     }
 
     // [D] (placement spec §11 M8): a bundle copy that failed is tried again by the hub itself, no `runner upgrade` asked:
@@ -2662,82 +2690,102 @@ mod tests {
     // and the row's stale mark is gone
     #[test]
     fn a_failed_bundle_copy_retries_by_itself() {
-        saman::block_on_current(async move {
-            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            assert_eq!(stored(&r).await.bundle, "b");
-            // the disk has room again
-            *saman::lock(&r.sh_fail) = None;
-            r.reg.retry_stale().await;
-            let v = bundle_version(b"the new sleipnir");
-            assert_eq!(stored(&r).await.bundle, v, "recorded");
-            assert_eq!(
-                serves(&r).last(),
-                Some(&format!("/r/bin/{v}/sleipnir")),
-                "serve starts from it"
-            );
-            until_ready(&r.q).await;
-            assert_eq!(r.reg.list().await.unwrap().remove(0).stale_bundle, None);
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
+                .await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                assert_eq!(stored(&r).await.bundle, "b");
+                // the disk has room again
+                *saman::lock(&r.sh_fail) = None;
+                r.reg.retry_stale().await;
+                let v = bundle_version(b"the new sleipnir");
+                assert_eq!(stored(&r).await.bundle, v, "recorded");
+                assert_eq!(
+                    serves(&r).last(),
+                    Some(&format!("/r/bin/{v}/sleipnir")),
+                    "serve starts from it"
+                );
+                until_ready(&r.q).await;
+                assert_eq!(r.reg.list().await.unwrap().remove(0).stale_bundle, None);
+            })
         })
+        .unwrap();
     }
 
     // [D] (placement spec §11 M8): the redial loop is what tries a failed copy again: not before STALE_RETRY has passed,
     // and on its own once it has
     #[test]
     fn the_redial_loop_retries_a_failed_copy_every_stale_retry() {
-        saman::block_on_current(async move {
-            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            *saman::lock(&r.sh_fail) = None;
-            let mut round = RedialRound::new(0);
-            r.reg
-                .redial_round(&mut round, STALE_RETRY.as_secs() - 1)
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
                 .await;
-            assert_eq!(stored(&r).await.bundle, "b", "not yet");
-            r.reg.redial_round(&mut round, STALE_RETRY.as_secs()).await;
-            assert_eq!(
-                stored(&r).await.bundle,
-                bundle_version(b"the new sleipnir"),
-                "tried again by the loop"
-            );
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                *saman::lock(&r.sh_fail) = None;
+                let mut round = RedialRound::new(0);
+                r.reg
+                    .redial_round(&mut round, STALE_RETRY.as_secs() - 1)
+                    .await;
+                assert_eq!(stored(&r).await.bundle, "b", "not yet");
+                r.reg.redial_round(&mut round, STALE_RETRY.as_secs()).await;
+                assert_eq!(
+                    stored(&r).await.bundle,
+                    bundle_version(b"the new sleipnir"),
+                    "tried again by the loop"
+                );
+            })
         })
+        .unwrap();
     }
 
     // [D] (placement spec §11 M8): a copy cut off part way leaves its `.part` file; the next copy sends only the rest,
     // appended to it, and the whole file is checked against its sum before it takes its name
     #[test]
     fn a_bundle_copy_resumes_from_its_part() {
-        saman::block_on_current(async move {
-            let sleipnir = vec![7u8; 2_000_000];
-            let r = rig_with(Some(&sleipnir[..]), None).await;
-            *saman::lock(&r.part) = Some(1_500_000);
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            let writes: Vec<(String, usize)> = saman::lock(&r.inputs)
-                .iter()
-                .filter(|(s, _)| s.contains("sleipnir.part") && !s.contains("wc -c"))
-                .cloned()
-                .collect();
-            assert_eq!(writes.len(), 1, "{writes:?}");
-            assert_eq!(writes[0].1, 500_000, "only the rest is sent");
-            assert!(writes[0].0.contains(">>"), "appended: {}", writes[0].0);
-            assert!(
-                writes[0].0.contains("sha256sum -c"),
-                "checked: {}",
-                writes[0].0
-            );
-            assert_eq!(stored(&r).await.bundle, bundle_version(&sleipnir));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let sleipnir = vec![7u8; 2_000_000];
+                let r = rig_with(b, Some(&sleipnir[..]), None).await;
+                *saman::lock(&r.part) = Some(1_500_000);
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                let writes: Vec<(String, usize)> = saman::lock(&r.inputs)
+                    .iter()
+                    .filter(|(s, _)| s.contains("sleipnir.part") && !s.contains("wc -c"))
+                    .cloned()
+                    .collect();
+                assert_eq!(writes.len(), 1, "{writes:?}");
+                assert_eq!(writes[0].1, 500_000, "only the rest is sent");
+                assert!(writes[0].0.contains(">>"), "appended: {}", writes[0].0);
+                assert!(
+                    writes[0].0.contains("sha256sum -c"),
+                    "checked: {}",
+                    writes[0].0
+                );
+                assert_eq!(stored(&r).await.bundle, bundle_version(&sleipnir));
+            })
         })
+        .unwrap();
     }
 
     // [D]: a hub whose bundle folder is another build's (its manifest names another commit or runner protocol) copies
     // none of it: the runner keeps the bundle it has, linked and running, and its row says to run `ratatoskr update`
     #[test]
     fn a_hub_with_a_foreign_bundle_copies_none_and_says_run_update() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
-            let mut r = rig_with(Some(b"the new sleipnir"), None).await;
+            let mut r = rig_with(b, Some(b"the new sleipnir"), None).await;
             r.reg.cfg.bundle_foreign = Some(
                 "the hub's bundle is not its own build (bundle c1 proto 1, hub c2 proto 2): run ratatoskr update"
                     .into(),
@@ -2757,6 +2805,7 @@ mod tests {
             let why = row.stale_bundle.unwrap_or_default();
             assert!(why.contains("run ratatoskr update"), "{why}");
         })
+    }).unwrap();
     }
 
     // [D]: `runners/upgrade` is the door for the same: the runner drained (nothing ran there), the hub's bundle copied,
@@ -2764,47 +2813,50 @@ mod tests {
     // until its canary passes (w5f commit 8)
     #[test]
     fn runner_upgrade_moves_a_linked_runner_to_the_hubs_bundle() {
-        saman::block_on_current(async move {
-            let r = rig_with(None, None).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            until_ready(&r.q).await;
-            // the hub is upgraded under it: a new bundle where its was
-            let at = r._dir.path().to_path_buf();
-            saman::blocking::FS
-                .run("leidangr-test-bundle", move |b| {
-                    hub_bundle(b, &at, b"newer")
-                })
-                .await
-                .unwrap();
-            let ticks = ticking(&r.q);
-            let row = r.reg.upgrade("r1").await;
-            ticks.abort();
-            assert!(row.is_ok(), "{row:?}");
-            let state = row.map(|w| w.state).ok();
-            assert!(
-                matches!(
-                    state,
-                    Some(wire::RunnerStatus::Unproven { .. } | wire::RunnerStatus::Ready)
-                ),
-                "the new bundle's check runs: {state:?}"
-            );
-            assert!(
-                !matches!(r.q.runner_on_owner("r1").map(|w| w.checked), Some(Some(5))),
-                "the old bundle's check no longer proves it"
-            );
-            until_ready(&r.q).await;
-            let v = bundle_version(b"newer");
-            assert_eq!(stored(&r).await.bundle, v);
-            assert_eq!(
-                serves(&r),
-                vec![
-                    "/r/bin/b/sleipnir".to_string(),
-                    format!("/r/bin/{v}/sleipnir")
-                ]
-            );
-            assert_eq!(stored(&r).await.io_pct, Some(35));
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let r = rig_with(b2, None, None).await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                until_ready(&r.q).await;
+                // the hub is upgraded under it: a new bundle where its was
+                let at = r._dir.path().to_path_buf();
+                saman::blocking::FS
+                    .run("leidangr-test-bundle", move |b| {
+                        hub_bundle(b, &at, b"newer")
+                    })
+                    .await
+                    .unwrap();
+                let ticks = ticking(&r.q);
+                let row = r.reg.upgrade("r1").await;
+                ticks.abort();
+                assert!(row.is_ok(), "{row:?}");
+                let state = row.map(|w| w.state).ok();
+                assert!(
+                    matches!(
+                        state,
+                        Some(wire::RunnerStatus::Unproven { .. } | wire::RunnerStatus::Ready)
+                    ),
+                    "the new bundle's check runs: {state:?}"
+                );
+                assert!(
+                    !matches!(r.q.runner_on_owner("r1").map(|w| w.checked), Some(Some(5))),
+                    "the old bundle's check no longer proves it"
+                );
+                until_ready(&r.q).await;
+                let v = bundle_version(b"newer");
+                assert_eq!(stored(&r).await.bundle, v);
+                assert_eq!(
+                    serves(&r),
+                    vec![
+                        "/r/bin/b/sleipnir".to_string(),
+                        format!("/r/bin/{v}/sleipnir")
+                    ]
+                );
+                assert_eq!(stored(&r).await.io_pct, Some(35));
+            })
         })
+        .unwrap();
     }
 
     /// Lets the link's tasks and the pump run, the queue ticking, until runner r1 is `ready` (an unproven one's check
@@ -2841,8 +2893,9 @@ mod tests {
     // sessions the old link let go of; both succeed and the runner ends `ready`
     #[test]
     fn a_new_profile_and_a_feature_relink_a_linked_runner() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
-            let r = rig().await;
+            let r = rig(b).await;
             r.reg.connect(&r.rec).await.unwrap();
             until_ready(&r.q).await;
             let set: wire::SetParams =
@@ -2858,75 +2911,85 @@ mod tests {
             assert!(after.is_ok(), "the feature: {after:?}");
             assert_eq!(after.unwrap().state, wire::RunnerStatus::Ready);
         })
+    }).unwrap();
     }
 
     // [D] (the org hub's step 9, 2026-11-28): this machine is the runner `local`: `runner feature local build-net on
     // --project P` lets it build P's images, and off takes that back; no runner record is made for it
     #[test]
     fn runner_feature_local_switches_this_machines_build_net_per_project() {
-        saman::block_on_current(async move {
-            let r = rig().await;
-            let p = |on: bool| -> wire::FeatureParams {
-                serde_json::from_value(serde_json::json!(
-                    {"name": "local", "project": "drgnx", "feature": "build-net", "on": on}
-                ))
-                .unwrap()
-            };
-            let row = r.reg.feature(p(true)).await;
-            assert!(row.is_ok(), "{row:?}");
-            let row = row.unwrap();
-            assert_eq!(row.name, "local");
-            assert!(
-                row.features.contains(&"drgnx:build-net".to_string()),
-                "{row:?}"
-            );
-            let drgnx = ProjectId::from("drgnx");
-            assert!(r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
-            assert!(!r.q.local_feature_on_owner(&ProjectId::from("other"), Feature::BuildNet));
-            assert_eq!(
-                r.store.list().await.unwrap().len(),
-                1,
-                "no record for local"
-            );
-            r.reg.feature(p(false)).await.unwrap();
-            assert!(!r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig(b).await;
+                let p = |on: bool| -> wire::FeatureParams {
+                    serde_json::from_value(serde_json::json!(
+                        {"name": "local", "project": "drgnx", "feature": "build-net", "on": on}
+                    ))
+                    .unwrap()
+                };
+                let row = r.reg.feature(p(true)).await;
+                assert!(row.is_ok(), "{row:?}");
+                let row = row.unwrap();
+                assert_eq!(row.name, "local");
+                assert!(
+                    row.features.contains(&"drgnx:build-net".to_string()),
+                    "{row:?}"
+                );
+                let drgnx = ProjectId::from("drgnx");
+                assert!(r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
+                assert!(!r.q.local_feature_on_owner(&ProjectId::from("other"), Feature::BuildNet));
+                assert_eq!(
+                    r.store.list().await.unwrap().len(),
+                    1,
+                    "no record for local"
+                );
+                r.reg.feature(p(false)).await.unwrap();
+                assert!(!r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
+            })
         })
+        .unwrap();
     }
 
     // [D] the org hub, 2026-11-28 (`runner add` answered `unreachable` for a runner it had linked): what a link
     // shows once `connect` returns is the link's settled state, its `hello-ok` heard
     #[test]
     fn a_link_shows_its_settled_state_when_connect_returns() {
-        saman::block_on_current(async move {
-            let r = rig().await;
-            r.reg.connect(&r.rec).await.unwrap();
-            assert_eq!(state(&r.reg).await, "ready");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig(b).await;
+                r.reg.connect(&r.rec).await.unwrap();
+                assert_eq!(state(&r.reg).await, "ready");
+            })
         })
+        .unwrap();
     }
 
     // [D] the org hub, 2026-11-28 (a check passed at 04:36, the list still said 04:31, the time of `add`): after a
     // passing health check the list shows that check's time
     #[test]
     fn a_passing_health_check_is_the_lists_checked_time() {
-        saman::block_on_current(async move {
-            let r = rig().await;
-            r.reg.connect(&r.rec).await.unwrap();
-            until_ready(&r.q).await;
-            assert_eq!(r.reg.list().await.unwrap()[0].checked, Some(5.0));
-            r.q.check_now("r1").await.unwrap();
-            r.q.tick(NOW);
-            for _ in 0..10_000 {
-                // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges
-                r.q.tick(NOW + 1);
-                if r.reg.list().await.unwrap()[0].checked == Some((NOW + 1) as f64) {
-                    return;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig(b).await;
+                r.reg.connect(&r.rec).await.unwrap();
+                until_ready(&r.q).await;
+                assert_eq!(r.reg.list().await.unwrap()[0].checked, Some(5.0));
+                r.q.check_now("r1").await.unwrap();
+                r.q.tick(NOW);
+                for _ in 0..10_000 {
+                    // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges
+                    r.q.tick(NOW + 1);
+                    if r.reg.list().await.unwrap()[0].checked == Some((NOW + 1) as f64) {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
-            panic!(
-                "the list's checked time after a passing check: {:?}",
-                r.reg.list().await.unwrap()[0].checked
-            );
+                panic!(
+                    "the list's checked time after a passing check: {:?}",
+                    r.reg.list().await.unwrap()[0].checked
+                );
+            })
         })
+        .unwrap();
     }
 }

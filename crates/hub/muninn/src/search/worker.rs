@@ -181,7 +181,7 @@ fn auto(b: &saman::Blocking, spec: &'static ModelSpec, args: &WorkerArgs) -> Cho
         .ok()
         .and_then(|t| Choice::parse(&t));
     let order = device::order(&adapters());
-    let mut probe = |d: &Device| device::probe(spec, &args.dir, d);
+    let mut probe = |d: &Device| device::probe(b, spec, &args.dir, d);
     let choice = device::choose(
         spec.id,
         battery,
@@ -250,7 +250,7 @@ pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
         DeviceArg::Auto => (auto(b2, spec, &args), false),
     };
     let mut embedder = if choice.usable {
-        match LocalEmbedder::load(spec, &args.dir, &choice.device) {
+        match LocalEmbedder::load(b2, spec, &args.dir, &choice.device) {
             Ok(e) => Some(e),
             Err(e) if choice.device != cpu => {
                 choice.why = format!(
@@ -259,7 +259,7 @@ pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
                     device_name(&choice.device).1
                 );
                 choice.device = cpu.clone();
-                LocalEmbedder::load(spec, &args.dir, &cpu)
+                LocalEmbedder::load(b2, spec, &args.dir, &cpu)
                     .map_err(|e| {
                         choice.why = format!("{}; the CPU path did not load: {e}", choice.why)
                     })
@@ -325,7 +325,7 @@ pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
         };
         let r = match next {
             Some(r) => r,
-            None => match saman::recv_timeout(&w.rx, idle) {
+            None => match saman::recv_timeout(b2, &w.rx, idle) {
                 Ok(m) => match w.take(m) {
                     Some(()) => continue,
                     None => return 0,
@@ -459,7 +459,7 @@ impl Work<'_> {
                     }
                 }
                 Err(EmbedFail::DeviceLost(reason)) if self.on_gpu => {
-                    if !self.fall_back(&reason) {
+                    if !self.fall_back(b, &reason) {
                         return Err(format!(
                             "the GPU was lost ({reason}) and the CPU path did not load"
                         ));
@@ -478,7 +478,7 @@ impl Work<'_> {
             if !self.out.line(&json!({ "parked": batch_no })) {
                 return false;
             }
-            match saman::recv(&self.rx) {
+            match saman::recv(b, &self.rx) {
                 Ok(m) => {
                     if self.take(m).is_none() {
                         return false;
@@ -513,10 +513,10 @@ impl Work<'_> {
     }
 
     /// The GPU is gone: the CPU path from now on, said first.
-    fn fall_back(&mut self, reason: &str) -> bool {
+    fn fall_back(&mut self, b: &saman::Blocking, reason: &str) -> bool {
         self.on_gpu = false;
         self.embedder = None;
-        match LocalEmbedder::load(self.spec, self.dir, &self.cpu) {
+        match LocalEmbedder::load(b, self.spec, self.dir, &self.cpu) {
             Ok(e) => {
                 self.embedder = Some(e);
                 self.out
@@ -897,7 +897,7 @@ impl WorkerEmbedder {
         drop(l.stdin.take());
         if let Some(t) = l.thread.take() {
             annall::done(
-                crate::clock::blocking(move |_b| annall::done(saman::join(t), "worker")).await,
+                crate::clock::blocking(move |b| annall::done(saman::join(b, t), "worker")).await,
                 "worker stop",
             );
         }

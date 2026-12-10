@@ -53,7 +53,7 @@ fn vars(dir: &std::path::Path) -> Vars {
 
 fn tmp(b: &saman::Blocking) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    eitri::fs::create_dir_all(d.path().join("src")).unwrap();
+    eitri::fs::create_dir_all(b, d.path().join("src")).unwrap();
     eitri::fs::write(b, d.path().join("src/main.py"), "").unwrap();
     d
 }
@@ -119,7 +119,7 @@ fn every_predefined_variable() {
         "x": "${config:debug-python-interpreter}", "y": "${config:python.defaultInterpreterPath}",
         "z": "${workspaceRoot}"
     });
-    let out = launch::substitute(&c, &vars(d.path()), &HashMap::new()).unwrap();
+    let out = launch::substitute(b, &c, &vars(d.path()), &HashMap::new()).unwrap();
     let base = d.path().file_name().unwrap().to_str().unwrap();
     let want = json!({
         "a": r, "b": base, "c": format!("{r}/src/main.py"), "d": r, "e": "src/main.py", "f": "src",
@@ -145,17 +145,18 @@ fn paths_are_given_by_their_true_names() {
             .parent()
             .unwrap()
             .join(format!("link-{}", std::process::id()));
-        annall::done(eitri::fs::remove_file(&link), "std::fs::remove_file");
-        eitri::fs::symlink(d.path(), &link).unwrap();
+        annall::done(eitri::fs::remove_file(b, &link), "std::fs::remove_file");
+        eitri::fs::symlink(b, d.path(), &link).unwrap();
         let mut v = vars(&link);
         v.file = Some(link.join("src/main.py"));
         let out = launch::substitute(
+            b,
             &json!({"p": "${file}", "w": "${workspaceFolder}"}),
             &v,
             &HashMap::new(),
         )
         .unwrap();
-        eitri::fs::remove_file(&link).unwrap();
+        eitri::fs::remove_file(b, &link).unwrap();
         let real = d.path().canonicalize().unwrap();
         assert_eq!(out["w"], json!(real.display().to_string()));
         assert_eq!(
@@ -170,10 +171,16 @@ fn paths_are_given_by_their_true_names() {
 fn an_unknown_variable_or_setting_is_an_error_that_names_it() {
     saman::entry(|b| {
         let d = tmp(b);
-        let e = launch::substitute(&json!({"a": "${nope}"}), &vars(d.path()), &HashMap::new())
-            .unwrap_err();
+        let e = launch::substitute(
+            b,
+            &json!({"a": "${nope}"}),
+            &vars(d.path()),
+            &HashMap::new(),
+        )
+        .unwrap_err();
         assert!(e.message().contains("${nope}"), "{e}");
         let e = launch::substitute(
+            b,
             &json!({"a": "${config:editor.fontSize}"}),
             &vars(d.path()),
             &HashMap::new(),
@@ -181,6 +188,7 @@ fn an_unknown_variable_or_setting_is_an_error_that_names_it() {
         .unwrap_err();
         assert!(e.message().contains("editor.fontSize"), "{e}");
         let e = launch::substitute(
+            b,
             &json!({"a": "${workspaceFolder:other}"}),
             &vars(d.path()),
             &HashMap::new(),
@@ -230,7 +238,7 @@ fn an_answer_is_taken_as_it_is_never_substituted_again_and_args_are_never_split(
         let f = launch::parse(FILE).unwrap();
         let c = launch::for_platform(&f.configs[0], Os::Linux);
         let answers = HashMap::from([("who".to_owned(), "${file} and more".to_owned())]);
-        let out = launch::substitute(&c, &vars(d.path()), &answers).unwrap();
+        let out = launch::substitute(b, &c, &vars(d.path()), &answers).unwrap();
         assert_eq!(out["args"], json!(["--name", "${file} and more", "a b"]));
     })
     .unwrap();
@@ -293,7 +301,7 @@ fn values_that_are_not_strings_pass_unchanged() {
     saman::entry(|b| {
         let d = tmp(b);
         let c = json!({"n": 3, "b": true, "o": {"deep": ["${lineNumber}", 1, null]}});
-        let out = launch::substitute(&c, &vars(d.path()), &HashMap::new()).unwrap();
+        let out = launch::substitute(b, &c, &vars(d.path()), &HashMap::new()).unwrap();
         assert_eq!(
             out,
             json!({"n": 3, "b": true, "o": {"deep": ["12", 1, null]}})
@@ -308,7 +316,7 @@ fn file_variables_without_a_file_are_an_error() {
         let d = tmp(b);
         let mut v = vars(d.path());
         v.file = None;
-        let e = launch::substitute(&json!({"a": "${file}"}), &v, &HashMap::new()).unwrap_err();
+        let e = launch::substitute(b, &json!({"a": "${file}"}), &v, &HashMap::new()).unwrap_err();
         assert!(e.message().contains("file"), "{e}");
     })
     .unwrap();

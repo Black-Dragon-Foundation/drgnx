@@ -57,9 +57,9 @@ pub fn time_of(b: &saman::Blocking, path: &Path, offset: u64) -> u64 {
 }
 
 /// The bytes from FROM to TO of the file at PATH (fewer when it is shorter; none when it cannot be read).
-pub fn read_range(path: &Path, from: u64, to: u64) -> Vec<u8> {
+pub fn read_range(b: &saman::Blocking, path: &Path, from: u64, to: u64) -> Vec<u8> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = eitri::fs::open(path) else {
+    let Ok(mut f) = eitri::fs::open(b, path) else {
         return vec![];
     };
     let mut buf = Vec::new();
@@ -75,9 +75,9 @@ pub fn read_range(path: &Path, from: u64, to: u64) -> Vec<u8> {
 /// first byte starts there.
 pub fn read(b2: &saman::Blocking, path: &Path, at: u64, max: u64) -> LogBytes {
     let first = first_of(b2, path);
-    let len = eitri::fs::metadata(path).map_or(0, |m| m.len());
+    let len = eitri::fs::metadata(b2, path).map_or(0, |m| m.len());
     let at = at.max(first).min(len);
-    let bytes = read_range(path, at, at.saturating_add(max).min(len));
+    let bytes = read_range(b2, path, at, at.saturating_add(max).min(len));
     // a cut that ends inside a character leaves it for the next read (unless nothing else is there)
     let keep = match std::str::from_utf8(&bytes) {
         Err(e) if e.error_len().is_none() && e.valid_up_to() > 0 => e.valid_up_to(),
@@ -87,7 +87,7 @@ pub fn read(b2: &saman::Blocking, path: &Path, at: u64, max: u64) -> LogBytes {
     let notes = notes_of(b2, path);
     let mut times = Vec::new();
     if !notes.is_empty() {
-        let at_line_start = at == 0 || read_range(path, at - 1, at).first() == Some(&b'\n');
+        let at_line_start = at == 0 || read_range(b2, path, at - 1, at).first() == Some(&b'\n');
         let starts = at_line_start
             .then_some(0)
             .into_iter()
@@ -182,7 +182,7 @@ mod tests {
             );
             assert_eq!(rest.times.len(), 2);
             // a log with no notes (a job that ran here and wrote its file itself): no times
-            eitri::fs::remove_file(dir.path().join("log.at")).unwrap();
+            eitri::fs::remove_file(b, dir.path().join("log.at")).unwrap();
             assert!(read(b, &log, 0, 1 << 20).times.is_empty());
         })
         .unwrap();

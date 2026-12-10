@@ -69,7 +69,8 @@ a call on that path until the test releases it (a slow disk, deterministically; 
 
 **Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above, and the scanner's `no-tree-walk`. Owner: `eitri` (in `crates/hub/eitri`
 until it moves into `crates/std`), with `hlaup` as co-owner: it creates the files a program writes and then runs, with a
-private descriptor table (a rename keeps the same file, so `replace_file` cannot give that) (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk
+private descriptor table (a rename keeps the same file, so `replace_file` cannot give that), and `saman` as co-owner: its own
+helpers call `std::fs` where the token is made (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk
 from `RLIMIT_FSIZE`).
 
 **Why.** An in-place write that fails halfway leaves a truncated file, and a write through a planted link lets a

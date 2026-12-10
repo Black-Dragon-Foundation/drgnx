@@ -10,7 +10,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Weak};
 
 /// The platform `serve` runs on in a test: a double of the OS.
-pub type Platforms = Arc<dyn Fn(&Config) -> villa::Result<Box<dyn Platform>> + Send + Sync>;
+/// It gets the token of the thread that runs `serve`.
+pub type Platforms =
+    Arc<dyn Fn(&saman::Blocking, &Config) -> villa::Result<Box<dyn Platform>> + Send + Sync>;
 
 /// A started `serve`: the hub's channels to it, and the signal that it ended.
 pub(crate) struct Link {
@@ -30,7 +32,7 @@ pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
     let (done, ended) = tokio::sync::oneshot::channel();
     let (cfg, platform) = (cfg.clone(), platform.clone());
     saman::spawn_thread("local-runner", move |b| {
-        let rc = serve::run_on(b, cfg, input, there, |c| platform(c));
+        let rc = serve::run_on(b, cfg, input, there, |c| platform(b, c));
         annall::done(done.send(rc).map_err(|_| "ended"), "the local runner");
     })?;
     let (r, w) = hub.into_split();

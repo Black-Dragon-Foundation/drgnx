@@ -45,7 +45,7 @@ impl Replay for Direct {
 fn run_traced(b: &saman::Blocking, dir: &Path, script: &str, watch: &[String]) -> Vec<origin::Rec> {
     let tracer = origin::write_tracer(b, &dir.join(origin::DIR)).unwrap();
     annall::done(
-        eitri::fs::remove_file(tracer.join(origin::OUT)),
+        eitri::fs::remove_file(b, tracer.join(origin::OUT)),
         "std::fs::remove_file",
     );
     eitri::fs::write(b, dir.join("stock.py"), script).unwrap();
@@ -90,6 +90,7 @@ fn short(l: &Link) -> String {
 
 #[test]
 fn the_trail_of_a_value_follows_its_operands_three_levels() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let tmp = tempfile::tempdir().unwrap();
         let r = Direct {
@@ -99,7 +100,7 @@ fn the_trail_of_a_value_follows_its_operands_three_levels() {
         };
         let mut levels = Vec::new();
         let t = trail(
-            &crate::test_set(),
+            &crate::test_set(b),
             &r,
             &Ask {
                 run: "r1",
@@ -129,85 +130,92 @@ fn the_trail_of_a_value_follows_its_operands_three_levels() {
         assert!(t.note.is_none());
         assert!(t.links.iter().all(|l| l.traced));
     })
+}).unwrap();
 }
 
 #[test]
 fn a_change_through_a_call_is_a_link_inside_the_method() {
-    saman::block_on_current(async move {
-        let tmp = tempfile::tempdir().unwrap();
-        let r = Direct {
-            dir: tmp.path().to_owned(),
-            script: STOCK,
-            old: false,
-        };
-        let ask = Ask {
-            run: "r1",
-            stop: 3,
-            question: "log",
-            depth: 1,
-        };
-        let t = trail(&crate::test_set(), &r, &ask, Vec::new, |_| {})
-            .await
-            .unwrap();
-        let got: Vec<String> = t.links.iter().map(short).collect();
-        assert_eq!(
-            got,
-            vec!["1 log: log = [16] @stock.py 22 [s=16] inside list.append"],
-            "{got:#?}"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let r = Direct {
+                dir: tmp.path().to_owned(),
+                script: STOCK,
+                old: false,
+            };
+            let ask = Ask {
+                run: "r1",
+                stop: 3,
+                question: "log",
+                depth: 1,
+            };
+            let t = trail(&crate::test_set(b), &r, &ask, Vec::new, |_| {})
+                .await
+                .unwrap();
+            let got: Vec<String> = t.links.iter().map(short).collect();
+            assert_eq!(
+                got,
+                vec!["1 log: log = [16] @stock.py 22 [s=16] inside list.append"],
+                "{got:#?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn python_before_3_12_gets_labelled_candidates() {
-    saman::block_on_current(async move {
-        let tmp = tempfile::tempdir().unwrap();
-        let r = Direct {
-            dir: tmp.path().to_owned(),
-            script: STOCK,
-            old: true,
-        };
-        let files = || vec![("/p/stock.py".to_owned(), STOCK.to_owned())];
-        let t = trail(
-            &crate::test_set(),
-            &r,
-            &Ask {
-                run: "r1",
-                stop: 3,
-                question: "item.reserve",
-                depth: 3,
-            },
-            files,
-            |_| {},
-        )
-        .await
-        .unwrap();
-        let got: Vec<(String, u32, bool)> = t
-            .links
-            .iter()
-            .map(|l| (l.target.clone(), l.line, l.traced))
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                ("self.reserve".into(), 5, false),
-                ("item.reserve".into(), 10, false)
-            ]
-        );
-        assert!(
-            t.note
-                .as_deref()
-                .unwrap()
-                .contains("candidates, not traced")
-        );
-        // a plain name, augmented assignments included
-        let c = origin::candidates(
-            &crate::test_set(),
-            &[("/p/a.py".into(), "x = 1\ny = x\nx += 2\n".into())],
-            "x",
-        );
-        assert_eq!(c.iter().map(|l| l.line).collect::<Vec<_>>(), vec![1, 3]);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let r = Direct {
+                dir: tmp.path().to_owned(),
+                script: STOCK,
+                old: true,
+            };
+            let files = || vec![("/p/stock.py".to_owned(), STOCK.to_owned())];
+            let t = trail(
+                &crate::test_set(b),
+                &r,
+                &Ask {
+                    run: "r1",
+                    stop: 3,
+                    question: "item.reserve",
+                    depth: 3,
+                },
+                files,
+                |_| {},
+            )
+            .await
+            .unwrap();
+            let got: Vec<(String, u32, bool)> = t
+                .links
+                .iter()
+                .map(|l| (l.target.clone(), l.line, l.traced))
+                .collect();
+            assert_eq!(
+                got,
+                vec![
+                    ("self.reserve".into(), 5, false),
+                    ("item.reserve".into(), 10, false)
+                ]
+            );
+            assert!(
+                t.note
+                    .as_deref()
+                    .unwrap()
+                    .contains("candidates, not traced")
+            );
+            // a plain name, augmented assignments included
+            let c = origin::candidates(
+                &crate::test_set(b),
+                &[("/p/a.py".into(), "x = 1\ny = x\nx += 2\n".into())],
+                "x",
+            );
+            assert_eq!(c.iter().map(|l| l.line).collect::<Vec<_>>(), vec![1, 3]);
+        })
     })
+    .unwrap();
 }
 
 #[test]
@@ -238,10 +246,11 @@ fn records_are_read_leniently_and_the_last_store_wins() {
 
 #[test]
 fn a_replays_files_are_named_as_the_projects() {
+    saman::entry(|b| {
     let dir = tempfile::tempdir().unwrap();
     let tree = dir.path().join("trace-1");
-    eitri::fs::create_dir_all(tree.join("pkg")).unwrap();
-    let real = eitri::fs::canonicalize(&tree).unwrap();
+    eitri::fs::create_dir_all(b, tree.join("pkg")).unwrap();
+    let real = eitri::fs::canonicalize(b, &tree).unwrap();
     let mut recs = origin::parse(&format!(
         "{{\"seq\":1,\"kind\":\"store\",\"target\":\"a\",\"file\":\"{}/pkg/m.py\",\"line\":1}}\n\
          {{\"seq\":2,\"kind\":\"store\",\"target\":\"b\",\"file\":\"{}/x.py\",\"line\":2}}\n\
@@ -249,7 +258,7 @@ fn a_replays_files_are_named_as_the_projects() {
         tree.display(),
         real.display()
     ));
-    origin::rebase(&mut recs, &tree, Path::new("/work/proj"));
+    origin::rebase(b, &mut recs, &tree, Path::new("/work/proj"));
     let files: Vec<&str> = recs.iter().map(|r| r.file.as_str()).collect();
     // the tree as the replay named it and as the interpreter resolved it; a file outside it stays
     assert_eq!(
@@ -260,6 +269,7 @@ fn a_replays_files_are_named_as_the_projects() {
             "/usr/lib/python3/os.py"
         ]
     );
+}).unwrap();
 }
 
 #[test]
@@ -298,47 +308,51 @@ fn the_card_shows_each_link_by_level() {
 
 #[test]
 fn a_js_files_stores_name_their_target_reads_and_pure_value() {
-    let text = include_str!("../tests/fixtures/origin/stock.js");
-    let files = vec![("/p/stock.js".to_owned(), text.to_owned())];
-    let lang = origin::lang_of("/p/stock.js").unwrap();
-    let got: Vec<(u32, String, Vec<String>, Option<String>)> =
-        origin::stores(&crate::test_set(), lang, &files, "shortfall")
-            .into_iter()
-            .chain(origin::stores(
-                &crate::test_set(),
-                lang,
-                &files,
-                "item.reserve",
-            ))
-            .map(|s| (s.line, s.target, s.operands, s.pure))
-            .collect();
-    assert_eq!(
-        got,
-        vec![
-            (
-                16,
-                "shortfall".into(),
-                vec!["item.min".into(), "item.qty".into(), "item.reserve".into()],
-                Some("item.min - item.qty + item.reserve".into())
-            ),
-            (5, "this.reserve".into(), vec![], Some("0".into())),
-            (11, "item.reserve".into(), vec![], Some("8".into())),
-        ]
-    );
-    // a call is never logged again: no value, only what it reads
-    let item = origin::stores(&crate::test_set(), lang, &files, "item");
-    assert_eq!(item.len(), 1, "{item:?}");
-    assert_eq!((item[0].line, item[0].pure.clone()), (10, None));
+    saman::entry(|b| {
+        let text = include_str!("../tests/fixtures/origin/stock.js");
+        let files = vec![("/p/stock.js".to_owned(), text.to_owned())];
+        let lang = origin::lang_of("/p/stock.js").unwrap();
+        let got: Vec<(u32, String, Vec<String>, Option<String>)> =
+            origin::stores(&crate::test_set(b), lang, &files, "shortfall")
+                .into_iter()
+                .chain(origin::stores(
+                    &crate::test_set(b),
+                    lang,
+                    &files,
+                    "item.reserve",
+                ))
+                .map(|s| (s.line, s.target, s.operands, s.pure))
+                .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    16,
+                    "shortfall".into(),
+                    vec!["item.min".into(), "item.qty".into(), "item.reserve".into()],
+                    Some("item.min - item.qty + item.reserve".into())
+                ),
+                (5, "this.reserve".into(), vec![], Some("0".into())),
+                (11, "item.reserve".into(), vec![], Some("8".into())),
+            ]
+        );
+        // a call is never logged again: no value, only what it reads
+        let item = origin::stores(&crate::test_set(b), lang, &files, "item");
+        assert_eq!(item.len(), 1, "{item:?}");
+        assert_eq!((item[0].line, item[0].pure.clone()), (10, None));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_cpp_files_stores_are_declarations_and_assignments() {
+    saman::entry(|b| {
     let text = "int f(int a, std::vector<int> b) {\n  int x = a + b[0];\n  x += a;\n  x = a;\n  return x;\n}\n";
     let files = vec![("/p/m.cpp".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/m.cpp").unwrap();
     assert_eq!(lang, hrafn::Lang::Cpp);
     let got: Vec<(u32, Vec<String>, Option<String>)> =
-        origin::stores(&crate::test_set(), lang, &files, "x")
+        origin::stores(&crate::test_set(b), lang, &files, "x")
             .into_iter()
             .map(|s| (s.line, s.operands, s.pure))
             .collect();
@@ -350,16 +364,18 @@ fn a_cpp_files_stores_are_declarations_and_assignments() {
             (4, vec!["a".into()], Some("a".into())),
         ]
     );
+}).unwrap();
 }
 
 #[test]
 fn a_csharp_files_stores_are_declarations_and_assignments() {
+    saman::entry(|b| {
     let text = "class C {\n  int F(int a, int[] b) {\n    int x = a + b[0];\n    x += a;\n    x = a;\n    return x;\n  }\n}\n";
     let files = vec![("/p/M.cs".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/M.cs").unwrap();
     assert_eq!(lang, hrafn::Lang::Csharp);
     let got: Vec<(u32, Vec<String>, Option<String>)> =
-        origin::stores(&crate::test_set(), lang, &files, "x")
+        origin::stores(&crate::test_set(b), lang, &files, "x")
             .into_iter()
             .map(|s| (s.line, s.operands, s.pure))
             .collect();
@@ -371,15 +387,17 @@ fn a_csharp_files_stores_are_declarations_and_assignments() {
             (5, vec!["a".into()], Some("a".into())),
         ]
     );
+}).unwrap();
 }
 
 #[test]
 fn a_go_files_stores_are_assignments_and_short_declarations() {
+    saman::entry(|b| {
     let text = "package main\n\nfunc f(a int, b []int) int {\n\tx := a + len(b)\n\tx += b[0]\n\tx = a\n\treturn x\n}\n";
     let files = vec![("/p/m.go".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/m.go").unwrap();
     let got: Vec<(u32, Vec<String>, Option<String>)> =
-        origin::stores(&crate::test_set(), lang, &files, "x")
+        origin::stores(&crate::test_set(b), lang, &files, "x")
             .into_iter()
             .map(|s| (s.line, s.operands, s.pure))
             .collect();
@@ -391,4 +409,5 @@ fn a_go_files_stores_are_assignments_and_short_declarations() {
             (6, vec!["a".into()], Some("a".into())),
         ]
     );
+}).unwrap();
 }

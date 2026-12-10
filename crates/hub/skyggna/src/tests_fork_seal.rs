@@ -10,21 +10,21 @@ fn an_edit_is_measured_from_the_manifest_and_env_files_are_not() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let t = d.path();
-        eitri::fs::create_dir_all(t.join("pkg")).unwrap();
+        eitri::fs::create_dir_all(b, t.join("pkg")).unwrap();
         eitri::fs::write(b, t.join("stock.py"), "a = 1\n").unwrap();
         eitri::fs::write(b, t.join("pkg/m.py"), "b = 2\n").unwrap();
         eitri::fs::write(b, t.join(".env"), "").unwrap();
-        let before = manifest(t);
+        let before = manifest(b, t);
         assert_eq!(
             before.keys().cloned().collect::<Vec<_>>(),
             ["pkg/m.py", "stock.py"]
         );
         eitri::fs::write(b, t.join("stock.py"), "a = 2\n").unwrap();
         eitri::fs::write(b, t.join("new.py"), "c = 3\n").unwrap();
-        eitri::fs::remove_file(t.join("pkg/m.py")).unwrap();
+        eitri::fs::remove_file(b, t.join("pkg/m.py")).unwrap();
         eitri::fs::write(b, t.join(".env.local"), "X=1").unwrap();
         assert_eq!(
-            differ(&before, &manifest(t)),
+            differ(&before, &manifest(b, t)),
             ["new.py", "pkg/m.py", "stock.py"]
         );
     })
@@ -37,8 +37,8 @@ fn env_files_are_bound_at_their_places_in_the_tree() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("p");
         let tree = d.path().join("forks/f1/w");
-        eitri::fs::create_dir_all(root.join("app")).unwrap();
-        eitri::fs::create_dir_all(&tree).unwrap();
+        eitri::fs::create_dir_all(b, root.join("app")).unwrap();
+        eitri::fs::create_dir_all(b, &tree).unwrap();
         for f in [".env", ".env.test", "app/.env", "app/settings.env", "envrc"] {
             eitri::fs::write(b, root.join(f), "").unwrap();
         }
@@ -46,7 +46,7 @@ fn env_files_are_bound_at_their_places_in_the_tree() {
             "cwd": tree.join("app").to_string_lossy(),
             "envFile": tree.join("app/settings.env").to_string_lossy(),
         });
-        let got = env_files(&root, &tree, &config);
+        let got = env_files(b, &root, &tree, &config);
         let names: Vec<(PathBuf, PathBuf)> =
             ["/.env", "/.env.test", "/app/.env", "/app/settings.env"]
                 .iter()
@@ -60,7 +60,7 @@ fn env_files_are_bound_at_their_places_in_the_tree() {
         assert_eq!(got, names);
         // an envFile outside the project is not bound
         let out = json!({"envFile": "/etc/passwd"});
-        assert_eq!(env_files(&root, &tree, &out).len(), 2);
+        assert_eq!(env_files(b, &root, &tree, &out).len(), 2);
     })
     .unwrap();
 }
@@ -75,7 +75,7 @@ fn the_spec_is_sealed_and_validates() {
         let tmp = base.join("f1/tmp");
         let root = base.join("p");
         for p in [&tree, &tmp, &root] {
-            eitri::fs::create_dir_all(p).unwrap();
+            eitri::fs::create_dir_all(b, p).unwrap();
         }
         eitri::fs::write(b, root.join(".env"), "").unwrap();
         eitri::fs::write(b, tree.join(".env"), "").unwrap();
@@ -87,7 +87,7 @@ fn the_spec_is_sealed_and_validates() {
             path: "/usr/bin:/bin".into(),
             cwd: tree.clone(),
         };
-        let s = spec(&shape, Target::LinuxBwrap);
+        let s = spec(b, &shape, Target::LinuxBwrap);
         assert_eq!(s.write, [tree.clone(), tmp.clone()]);
         assert!(matches!(
             &s.net,
@@ -105,7 +105,7 @@ fn the_spec_is_sealed_and_validates() {
             program_dirs: vec![],
             env_deny: vec![],
         };
-        gleipnir::validate(s, &ctx, Target::LinuxBwrap).expect("a fork's spec validates");
+        gleipnir::validate(b, s, &ctx, Target::LinuxBwrap).expect("a fork's spec validates");
     })
     .unwrap();
 }
@@ -122,13 +122,13 @@ fn the_mac_spec_keeps_to_its_block_and_reads_env_files_in_place() {
         let tmp = base.join("f1/tmp");
         let root = base.join("p");
         for p in [&tree, &tmp, &root] {
-            eitri::fs::create_dir_all(p).unwrap();
+            eitri::fs::create_dir_all(b, p).unwrap();
         }
         eitri::fs::write(b, root.join(".env"), "API_TOKEN=x\n").unwrap();
         let env_files = vec![(root.join(".env"), tree.join(".env"))];
-        link_env_files(&env_files).unwrap();
+        link_env_files(b, &env_files).unwrap();
         assert_eq!(
-            eitri::fs::read_link(tree.join(".env")).unwrap(),
+            eitri::fs::read_link(b, tree.join(".env")).unwrap(),
             root.join(".env")
         );
         assert_eq!(
@@ -136,7 +136,7 @@ fn the_mac_spec_keeps_to_its_block_and_reads_env_files_in_place() {
             "API_TOKEN=x\n"
         );
         // a second fork of the same tree finds the link there
-        link_env_files(&env_files).unwrap();
+        link_env_files(b, &env_files).unwrap();
         let shape = Shape {
             tree: &tree,
             tmp: &tmp,
@@ -146,7 +146,7 @@ fn the_mac_spec_keeps_to_its_block_and_reads_env_files_in_place() {
             cwd: tree.clone(),
         };
         let block = [47008, 47009, 47010, 47011, 47012, 47013, 47014, 47015];
-        let s = mac_spec(&shape, &block);
+        let s = mac_spec(b, &shape, &block);
         assert_eq!(s.write, [tree.clone(), tmp.clone()]);
         assert!(matches!(
             &s.net,
@@ -166,7 +166,7 @@ fn the_mac_spec_keeps_to_its_block_and_reads_env_files_in_place() {
             program_dirs: vec![],
             env_deny: vec![],
         };
-        gleipnir::validate(s, &ctx, Target::Macos).expect("a fork's macOS spec validates");
+        gleipnir::validate(b, s, &ctx, Target::Macos).expect("a fork's macOS spec validates");
     })
     .unwrap();
 }

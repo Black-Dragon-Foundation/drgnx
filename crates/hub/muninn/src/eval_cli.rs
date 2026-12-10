@@ -592,7 +592,7 @@ fn scratch(what: &str) -> PathBuf {
 fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
     let rt = runtime()?;
     let state = scratch("gen");
-    eitri::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::create_dir_all(b, &state).map_err(|e| villa::Error::io(e.to_string()))?;
     let store = CodeStore::open_scratch(b, &state, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let rows = rt.drive(async {
@@ -602,7 +602,10 @@ fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Re
             .map_err(|e| villa::Error::invalid(e.to_string()))
     });
     store.shutdown();
-    annall::done(eitri::fs::remove_dir_all(&state), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b, &state),
+        "std::fs::remove_dir_all",
+    );
     let rows = rows?;
     let dir =
         out.unwrap_or_else(|| PathBuf::from("crates/hub/hrafn/eval").join(project_name(root)));
@@ -709,6 +712,7 @@ impl DocSource for ServerSource<'_> {
 
 /// The source ARG names. A built-in model loads from MODELS on DEVICE; a server needs nothing loaded.
 fn open_source<'a>(
+    b: &saman::Blocking,
     arg: &SourceArg,
     spec: &'static ModelSpec,
     models: &Path,
@@ -728,7 +732,7 @@ fn open_source<'a>(
     };
     match arg {
         SourceArg::Builtin => {
-            let embedder = LocalEmbedder::load(spec, &models.join(spec.id), device)
+            let embedder = LocalEmbedder::load(b, spec, &models.join(spec.id), device)
                 .map_err(|e| villa::Error::invalid(format!("loading {}: {e:?}", spec.id)))?;
             Ok(Box::new(LocalSource { spec, embedder }))
         }
@@ -826,7 +830,7 @@ fn dump_chunks(
     let out = out.ok_or_else(|| villa::Error::invalid("--dump-chunks needs --out FILE"))?;
     let rt = runtime()?;
     let state_dir = state.unwrap_or_else(|| scratch("dump"));
-    eitri::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::create_dir_all(b, &state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
     let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
@@ -901,7 +905,7 @@ fn run_set(
             .join(project_name(root))
             .join(format!("{set}.jsonl"))
     });
-    let questions: Vec<EvalRow> = eval::read_set(&rows_path)
+    let questions: Vec<EvalRow> = eval::read_set(b, &rows_path)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", rows_path.display())))?;
     if questions.is_empty() {
         return Err(villa::Error::invalid(format!(
@@ -918,10 +922,10 @@ fn run_set(
         },
     };
     let rt = runtime()?;
-    let mut docs = open_source(&source, spec, &models, &dev, &rt)?;
+    let mut docs = open_source(b, &source, spec, &models, &dev, &rt)?;
     let mut queries = query_source
         .as_ref()
-        .map(|a| open_source(a, spec, &models, &dev, &rt))
+        .map(|a| open_source(b, a, spec, &models, &dev, &rt))
         .transpose()?;
     let model_id = docs.id();
     let dims = docs.dims()?;
@@ -934,7 +938,7 @@ fn run_set(
         )));
     }
     let state_dir = state.clone().unwrap_or_else(|| scratch("run"));
-    eitri::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::create_dir_all(b, &state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
     let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)

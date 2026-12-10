@@ -319,7 +319,8 @@ fn the_store_survives_the_hub_and_writes_atomically() {
             s.set_filters("debugpy", vec!["raised".into()]);
             s.disk().unwrap().written().await;
         }
-        let names: Vec<_> = eitri::fs::read_dir(dir.path())
+        let names: Vec<_> = eitri::fs::read_dir_async(dir.path())
+            .await
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();

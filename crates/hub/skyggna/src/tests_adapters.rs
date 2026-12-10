@@ -5,9 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 fn exe(b: &saman::Blocking, p: &Path) {
-    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::fs::write(b, p, "#!/bin/sh\n").unwrap();
-    eitri::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(b, p, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -97,28 +97,29 @@ fn an_adapter_is_found_on_path_in_the_tools_folder_or_as_a_python_module() {
         let bin = d.path().join("bin");
         let tools = d.path().join("tools");
         exe(b, &bin.join("dlv"));
-        eitri::fs::create_dir_all(tools.join("js-debug/src")).unwrap();
+        eitri::fs::create_dir_all(b, tools.join("js-debug/src")).unwrap();
         eitri::fs::write(b, tools.join("js-debug/src/dapDebugServer.js"), "").unwrap();
         exe(b, &tools.join("venv/bin/python3"));
-        eitri::fs::create_dir_all(tools.join("venv/lib/python3.15/site-packages/debugpy")).unwrap();
+        eitri::fs::create_dir_all(b, tools.join("venv/lib/python3.15/site-packages/debugpy"))
+            .unwrap();
         let env = Env {
             path: vec![bin.clone()],
             tools: tools.clone(),
         };
         let t = Table::builtin();
         assert_eq!(
-            adapters::find(t.by_id("delve").unwrap(), &env),
+            adapters::find(b, t.by_id("delve").unwrap(), &env),
             Some(Found::Program(bin.join("dlv")))
         );
         assert_eq!(
-            adapters::find(t.by_id("js-debug").unwrap(), &env),
+            adapters::find(b, t.by_id("js-debug").unwrap(), &env),
             Some(Found::Program(tools.join("js-debug/src/dapDebugServer.js")))
         );
         assert_eq!(
-            adapters::find(t.by_id("debugpy").unwrap(), &env),
+            adapters::find(b, t.by_id("debugpy").unwrap(), &env),
             Some(Found::Python(tools.join("venv/bin/python3")))
         );
-        assert_eq!(adapters::find(t.by_id("lldb-dap").unwrap(), &env), None);
+        assert_eq!(adapters::find(b, t.by_id("lldb-dap").unwrap(), &env), None);
     })
     .unwrap();
 }
@@ -133,7 +134,7 @@ fn a_file_on_path_that_is_not_executable_is_not_found() {
             tools: d.path().join("tools"),
         };
         assert_eq!(
-            adapters::find(Table::builtin().by_id("delve").unwrap(), &env),
+            adapters::find(b, Table::builtin().by_id("delve").unwrap(), &env),
             None
         );
     })

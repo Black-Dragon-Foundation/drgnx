@@ -113,7 +113,10 @@ impl Inner {
         let job = spec.container.as_ref().expect("a container job");
         let podman = self.podman()?;
         let mut caps = job.caps.clone();
-        let owner = container::owner_tag();
+        let owner = saman::blocking::FS
+            .run("leidangr-owner-tag", container::owner_tag)
+            .await
+            .map_err(|e| setup(format!("the hub's owner tag is not read: {e}")))?;
         // the mount is the session's worktree, never a folder the request names; the command runs in its CWD inside
         let worktree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
         let subdir = spec
@@ -242,10 +245,10 @@ impl Inner {
             // a sealed job has no agent session: its key socket goes in the job's dir, as a user job's
             Starter::User | Starter::Sealed(_) => None,
         };
-        let path = keys::socket_path(&env, session, dir, id)
+        let path = keys::socket_path(b2, &env, session, dir, id)
             .ok_or_else(|| setup("the job's key socket has no path within a socket's length"))?;
         if let Some(sid) = session {
-            runstav::paths::make_session_dir(b2, &env, &runstav::paths::socket_path(&env), sid)
+            runstav::paths::make_session_dir(b2, &env, &runstav::paths::socket_path(b2, &env), sid)
                 .map_err(|e| setup(format!("the session's folder: {e}")))?;
         }
         let jk = keys::JobKeys::new(
@@ -523,7 +526,7 @@ impl Inner {
                 }),
             );
             Keyed {
-                _socket: k.socket,
+                socket: k.socket,
                 pump,
             }
         });
@@ -658,7 +661,7 @@ impl Inner {
         self.tasks.spawn("exec:progress", async move {
             // a job's progress file is another program's: nothing announces a write to it
             let mut due = stund::Schedule::every("a job's progress file", progress::EVERY);
-            while me.end(&id).await.is_none() && me.look_progress(&id, false) {
+            while me.end(&id).await.is_none() && me.look_progress(&id, false).await {
                 due.next().await;
             }
             // a job that left the table without its end (lost) takes its watch with it
@@ -668,16 +671,25 @@ impl Inner {
 
     /// One look at job ID's progress: what changed goes to the editors as `exec-progress`. LAST: the job ended, its
     /// watch goes. False when the job has no watch (any more).
-    pub(super) fn look_progress(&self, id: &str, last: bool) -> bool {
+    pub(super) async fn look_progress(&self, id: &str, last: bool) -> bool {
+        let Some(file) = saman::lock(&self.progress)
+            .get(id)
+            .map(|(file, _)| file.clone())
+        else {
+            return false;
+        };
+        let plan = progress::plan_of(&file);
+        let (step, plan) = saman::blocking::FS
+            .run("leidangr-progress-read", move |b| {
+                (progress::read(b, &file), progress::read(b, &plan))
+            })
+            .await
+            .unwrap_or((None, None));
         let mut all = saman::lock(&self.progress);
         let Some((file, watch)) = all.get_mut(id) else {
             return false;
         };
-        let mut events = watch.look(
-            id,
-            progress::read(file),
-            progress::read(&progress::plan_of(file)),
-        );
+        let mut events = watch.look(id, step, plan);
         for e in &mut events {
             e["file"] = json!(file.display().to_string());
         }

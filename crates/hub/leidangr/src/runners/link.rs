@@ -23,7 +23,7 @@ pub const LOST_AFTER: Duration = Duration::from_secs(45);
 /// Where a runner's log frames go: the log file of an attempt the hub placed on that runner with that nonce, or
 /// `None` (the frame is ignored with a notice).
 pub trait Route: Send + Sync {
-    fn log_path(&self, runner: &str, r: &JobRef) -> Option<PathBuf>;
+    fn log_path(&self, b: &saman::Blocking, runner: &str, r: &JobRef) -> Option<PathBuf>;
 
     /// Writes BYTES, which start at OFFSET of the runner's log of R and which the runner read at AT_MS (its clock; 0:
     /// an older runner, so the hub's clock stands), into the hub's copy: what the copy gained, in the copy's offsets;
@@ -37,7 +37,7 @@ pub trait Route: Send + Sync {
         at_ms: u64,
         bytes: &[u8],
     ) -> Option<std::io::Result<Appended>> {
-        let path = self.log_path(runner, r)?;
+        let path = self.log_path(b, runner, r)?;
         Some(append_timed(b, &path, offset, at_ms, bytes))
     }
 }
@@ -547,7 +547,7 @@ pub(super) mod tests {
     struct NoRoute;
 
     impl Route for NoRoute {
-        fn log_path(&self, _: &str, _: &JobRef) -> Option<PathBuf> {
+        fn log_path(&self, _b: &saman::Blocking, _: &str, _: &JobRef) -> Option<PathBuf> {
             None
         }
     }
@@ -644,7 +644,7 @@ pub(super) mod tests {
     struct AtPath(PathBuf);
 
     impl Route for AtPath {
-        fn log_path(&self, _: &str, _: &JobRef) -> Option<PathBuf> {
+        fn log_path(&self, _b: &saman::Blocking, _: &str, _: &JobRef) -> Option<PathBuf> {
             Some(self.0.clone())
         }
     }
@@ -653,62 +653,65 @@ pub(super) mod tests {
     // thread as a task, so the link's reader gives its worker back; the frame is logged once the class is free
     #[test]
     fn log_frames_are_written_in_the_fs_class() {
-        use saman::blocking::FS;
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        let rt = saman::Executor::new(1).unwrap();
-        let held = raun::hold(&rt.handle(), &FS);
-        let (hub_rx, mut answer) = tokio::io::duplex(1 << 16);
-        let (events, mut heard) = mpsc::unbounded_channel();
-        let _s = rt.block_on(async {
-            let c = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
-            let channels = Channels {
-                control: Channel::new(Box::new(tokio::io::sink()), Box::new(hub_rx)),
-                bulk_in: c(),
-                bulk_out: c(),
+        saman::entry(|b| {
+            use saman::blocking::FS;
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let rt = saman::Executor::new(1).unwrap();
+            let held = raun::hold(&rt.handle(), &FS);
+            let (hub_rx, mut answer) = tokio::io::duplex(1 << 16);
+            let (events, mut heard) = mpsc::unbounded_channel();
+            let _s = rt.block_on(async {
+                let c = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+                let channels = Channels {
+                    control: Channel::new(Box::new(tokio::io::sink()), Box::new(hub_rx)),
+                    bulk_in: c(),
+                    bulk_out: c(),
+                };
+                Session::start("r1", channels, Arc::new(AtPath(log.clone())), events)
+            });
+            let r = JobRef {
+                job: "j1".into(),
+                attempt: 1,
+                nonce: sleipnir::proto::Nonce([7; 16]),
             };
-            Session::start("r1", channels, Arc::new(AtPath(log.clone())), events)
-        });
-        let r = JobRef {
-            job: "j1".into(),
-            attempt: 1,
-            nonce: sleipnir::proto::Nonce([7; 16]),
-        };
-        let mut w = FrameWriter::new(Vec::new());
-        w.write(&Frame::Log {
-            r,
-            offset: 0,
-            at_ms: 0,
-            bytes: b"hello".to_vec(),
+            let mut w = FrameWriter::new(Vec::new());
+            w.write(&Frame::Log {
+                r,
+                offset: 0,
+                at_ms: 0,
+                bytes: b"hello".to_vec(),
+            })
+            .unwrap();
+            rt.block_on(async {
+                AsyncWriteExt::write_all(&mut answer, &w.into_inner())
+                    .await
+                    .unwrap();
+            });
+            assert!(
+                raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1),
+                "the write waits for a file thread: {:?}",
+                FS.now()
+            );
+            assert!(
+                !log.exists() && heard.try_recv().is_err(),
+                "the write went on without the class"
+            );
+            held.release();
+            let mut upto = None;
+            assert!(
+                raun::wait_for(Duration::from_secs(10), || {
+                    if let Ok(LinkEvent::Logged { upto: u, .. }) = heard.try_recv() {
+                        upto = Some(u);
+                    }
+                    upto.is_some()
+                }),
+                "the frame was logged once the class was free"
+            );
+            assert_eq!(upto, Some(5));
+            assert_eq!(eitri::fs::read(b, &log).unwrap(), b"hello");
         })
         .unwrap();
-        rt.block_on(async {
-            AsyncWriteExt::write_all(&mut answer, &w.into_inner())
-                .await
-                .unwrap();
-        });
-        assert!(
-            raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1),
-            "the write waits for a file thread: {:?}",
-            FS.now()
-        );
-        assert!(
-            !log.exists() && heard.try_recv().is_err(),
-            "the write went on without the class"
-        );
-        held.release();
-        let mut upto = None;
-        assert!(
-            raun::wait_for(Duration::from_secs(10), || {
-                if let Ok(LinkEvent::Logged { upto: u, .. }) = heard.try_recv() {
-                    upto = Some(u);
-                }
-                upto.is_some()
-            }),
-            "the frame was logged once the class was free"
-        );
-        assert_eq!(upto, Some(5));
-        assert_eq!(eitri::fs::read(&log).unwrap(), b"hello");
     }
 
     // [C] handshake (the file class held): a log frame waits for its append, and the reader does not wait with it: a ping
@@ -805,14 +808,14 @@ pub(super) mod tests {
             assert_eq!(end(append_timed(b, &log, 0, 5, b"hello ").unwrap()), 6);
             assert_eq!(end(append_timed(b, &log, 3, 5, b"lo world").unwrap()), 11);
             assert!(append_timed(b, &log, 20, 5, b"gap").is_err());
-            assert_eq!(eitri::fs::read(&log).unwrap(), b"hello world");
+            assert_eq!(eitri::fs::read(b, &log).unwrap(), b"hello world");
         })
         .unwrap();
     }
 
     /// The `log.at` records of the log at LOG, as `(to, at_ms)`.
-    fn times_of(log: &Path) -> Vec<(u64, u64)> {
-        eitri::fs::read(times_file(log))
+    fn times_of(b: &saman::Blocking, log: &Path) -> Vec<(u64, u64)> {
+        eitri::fs::read(b, times_file(log))
             .unwrap_or_default()
             .chunks(16)
             .map(|c| {
@@ -857,12 +860,12 @@ pub(super) mod tests {
                 }
             );
             append_timed(b, &log, 8, 0, b"three\n").unwrap();
-            let t = times_of(&log);
+            let t = times_of(b, &log);
             assert_eq!(t.len(), 3, "{t:?}");
             assert_eq!(&t[..2], &[(4, 1_000), (8, 2_000)]);
             assert_eq!(t[2].0, 14);
             assert!(t[2].1 >= before && t[2].1 <= wall_ms(), "{t:?}");
-            assert_eq!(eitri::fs::read(&log).unwrap(), b"one\ntwo\nthree\n");
+            assert_eq!(eitri::fs::read(b, &log).unwrap(), b"one\ntwo\nthree\n");
         })
         .unwrap();
     }

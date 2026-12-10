@@ -126,7 +126,7 @@ pub fn resolve(
     let driver = machine.nvidia_driver;
     let key = engine_pick::pin_key(&listed_all, driver, hrafn_embed::models::ENGINE_TAG);
     let pin_path = cache.join("engines").join("pin.json");
-    let pin = Pin::load(&pin_path, &key);
+    let pin = Pin::load(b, &pin_path, &key);
     let listed = |a: &EngineAsset| {
         states
             .iter()

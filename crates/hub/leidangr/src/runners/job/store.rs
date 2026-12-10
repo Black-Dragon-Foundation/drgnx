@@ -626,7 +626,7 @@ impl Store {
     }
 
     /// The turn ends and this waits until the writer has acknowledged every batch (or ended).
-    pub fn flush(&mut self) {
+    pub fn flush(&mut self, b: &saman::Blocking) {
         self.seal();
         let (tx, rx) = std::sync::mpsc::channel();
         let post: Post = Box::new(move |_| {
@@ -634,7 +634,7 @@ impl Store {
         });
         self.sink.post(post);
         // a writer that ended answers nothing: the owner learns it from the failure, not from this wait
-        if super::writer::recv_within(&rx, ASK_ACK_BOUND).is_none() {
+        if super::writer::recv_within(b, &rx, ASK_ACK_BOUND).is_none() {
             tracing::debug!("runners: the job store's writer did not answer a flush");
         }
         self.publish_acked();
@@ -642,25 +642,25 @@ impl Store {
 
     /// The writer is told to end after every batch sent so far, and waited for within BOUND: `Ended` or `Stuck`
     /// ([`super::writer::Writer::close`]). The open batch is dropped.
-    pub fn close(&mut self, bound: std::time::Duration) -> WriterState {
+    pub fn close(&mut self, b: &saman::Blocking, bound: std::time::Duration) -> WriterState {
         self.batch = Batch::default();
-        let state = self.sink.close(bound);
+        let state = self.sink.close(b, bound);
         self.publish_acked();
         state
     }
 
     /// A stuck writer waited for with no bound, after the forced end was asked for (the process ends first when the
     /// writer does not): `Ended`.
-    pub fn join_writer(&mut self) -> WriterState {
-        let state = self.sink.join();
+    pub fn join_writer(&mut self, b: &saman::Blocking) -> WriterState {
+        let state = self.sink.join(b);
         self.publish_acked();
         state
     }
 
     /// The writer takes no batch until the guard is dropped.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn pause_writer(&self) -> Pause {
-        self.sink.pause()
+    pub fn pause_writer(&self, b: &saman::Blocking) -> Pause {
+        self.sink.pause(b)
     }
 
     /// The next batch fails in the writer (a test of the commit's failure).
@@ -1474,9 +1474,11 @@ impl Store {
         self.sink.post(Box::new(move |c| {
             saman::delivered(tx.send(f(c)), "a read of the job store");
         }));
-        match saman::recv_timeout(&rx, std::time::Duration::from_secs(30)) {
-            Ok(r) => r,
-            Err(e) => panic!("the job store's writer did not answer: {e}"),
+        // a test's reader runs on a plain thread (a test body or an owner thread), which makes its own token
+        match saman::entry(|b| saman::recv_timeout(b, &rx, std::time::Duration::from_secs(30))) {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => panic!("the job store's writer did not answer: {e}"),
+            Err(e) => panic!("a store read needs a thread that no runtime owns: {e}"),
         }
     }
 

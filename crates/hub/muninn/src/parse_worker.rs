@@ -106,7 +106,7 @@ impl Launch for Sandboxed {
             .target()
             .ok_or("there is no sandbox backend here: a fetched pack's grammar does not run")?;
         let spec = self.spec(w, target)?;
-        let valid = gleipnir::validate(spec, &self.ctx, target).map_err(|r| r.message)?;
+        let valid = gleipnir::validate(b, spec, &self.ctx, target).map_err(|r| r.message)?;
         let command: Vec<String> = [
             self.exe.to_string_lossy().into_owned(),
             "hrafn-parse".into(),
@@ -203,7 +203,7 @@ pub fn fetched(
     env: &runstav::paths::Env,
 ) -> Vec<hrafn::chunk::worker::Fetched> {
     use hrafn::chunk::worker::{Fetched, Init};
-    let Ok(active) = eitri::fs::read(runstav::paths::state_dir(env).join("packs/active.eld"))
+    let Ok(active) = eitri::fs::read(b2, runstav::paths::state_dir(env).join("packs/active.eld"))
     else {
         return Vec::new();
     };
@@ -211,7 +211,7 @@ pub fn fetched(
         return Vec::new();
     };
     let grammars = runstav::paths::data_dir(env).join("grammars");
-    let locked = eitri::fs::read(runstav::paths::config_dir(env).join("drgnx.lock.eld"))
+    let locked = eitri::fs::read(b2, runstav::paths::config_dir(env).join("drgnx.lock.eld"))
         .ok()
         .and_then(|b| skald::registry::from_lock(&b, &grammars).ok())
         .unwrap_or_default();
@@ -220,7 +220,7 @@ pub fn fetched(
         if skald::builtin::get(&p.name).is_some() {
             continue;
         }
-        let Ok(bytes) = eitri::fs::read(&p.manifest) else {
+        let Ok(bytes) = eitri::fs::read(b2, &p.manifest) else {
             continue;
         };
         let Ok(m) = skald::read(&bytes) else { continue };
@@ -285,7 +285,7 @@ fn launcher(b: &saman::Blocking, env: &runstav::paths::Env) -> Arc<dyn Launch> {
                 crate::sandbox::helper_at(&exe),
                 None,
             ) {
-                Ok(sb) => Arc::new(Sandboxed::new(sb, crate::sandbox::context(env), exe)),
+                Ok(sb) => Arc::new(Sandboxed::new(sb, crate::sandbox::context(b, env), exe)),
                 Err(r) => Arc::new(Unavailable(format!(
                     "no full-tier sandbox for a fetched pack's grammar: {}",
                     r.message
@@ -320,7 +320,7 @@ pub fn load_with(
     launch: Arc<dyn Launch>,
 ) -> villa::Result<hrafn::chunk::ParserSet> {
     let (lock, grammars) = grammar_paths(env);
-    let loaded = skald::registry::Grammars::load_lock(&lock, &grammars)?;
+    let loaded = skald::registry::Grammars::load_lock(b, &lock, &grammars)?;
     Ok(hrafn::chunk::ParserSet::build(
         loaded,
         fetched(b, env),
@@ -330,18 +330,18 @@ pub fn load_with(
 
 /// The set of the grammars `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` name (a test run's libraries, built beforehand by
 /// `test/packs/hub-grammars.sh`), with no fetched pack. Panics when they are not set: for tests.
-pub fn test_set() -> hrafn::chunk::ParserSet {
+pub fn test_set(b: &saman::Blocking) -> hrafn::chunk::ParserSet {
     let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
     let grammars =
         PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
     hrafn::chunk::ParserSet::of_grammars(
-        skald::registry::Grammars::load_lock(&lock, &grammars).expect("the tests' grammars"),
+        skald::registry::Grammars::load_lock(b, &lock, &grammars).expect("the tests' grammars"),
     )
 }
 
 /// A holder of a new [`test_set`]: for the tests' stores and projects.
-pub fn test_parsers() -> Arc<hrafn::chunk::Parsers> {
-    Arc::new(hrafn::chunk::Parsers::new(test_set()))
+pub fn test_parsers(b: &saman::Blocking) -> Arc<hrafn::chunk::Parsers> {
+    Arc::new(hrafn::chunk::Parsers::new(test_set(b)))
 }
 
 /// [`load_with`] with the hub's own launcher: the workers under the sandbox where it is usable (it is looked for only
@@ -376,9 +376,9 @@ pub mod fixture {
             let (rep_r, rep_w) = std::io::pipe().map_err(|e| e.to_string())?;
             let (lib, grammar, sha) = (s.lib.clone(), s.grammar.clone(), s.sha256.clone());
             annall::done(
-                saman::spawn_thread("ratatoskr:parse_worker", move |_b| {
+                saman::spawn_thread("ratatoskr:parse_worker", move |b| {
                     let (mut r, mut w) = (req_r, rep_w);
-                    serve(&lib, &grammar, &sha, &mut r, &mut w);
+                    serve(b, &lib, &grammar, &sha, &mut r, &mut w);
                 }),
                 "thread",
             );
@@ -397,8 +397,8 @@ pub mod fixture {
         let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
         let grammars =
             PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
-        let loaded = skald::registry::Grammars::load_lock(&lock, &grammars).unwrap();
-        let entry = skald::registry::from_lock(&eitri::fs::read(lock).unwrap(), &grammars)
+        let loaded = skald::registry::Grammars::load_lock(b, &lock, &grammars).unwrap();
+        let entry = skald::registry::from_lock(&eitri::fs::read(b, lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
             .find(|e| e.name == "c-sharp")

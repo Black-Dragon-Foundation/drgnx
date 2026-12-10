@@ -199,7 +199,7 @@ mod tests {
             )
             .unwrap();
             let path = dir.path().join("transcripts/a1.jsonl");
-            let mode = eitri::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            let mode = eitri::fs::metadata(b, &path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
             let raw = eitri::fs::read_to_string(b, &path).unwrap();
             assert!(!raw.contains("Zk3Qw9"), "{raw}");

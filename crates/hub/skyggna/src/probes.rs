@@ -320,7 +320,7 @@ impl Probes {
         let f = f.clone();
         disk.push(format!("probes {}", f.display()), move |b| {
             if let Some(dir) = f.parent() {
-                eitri::fs::create_dir_all(dir)?;
+                eitri::fs::create_dir_all(b, dir)?;
             }
             eitri::fs::write_atomic(b, &f, &text)
         });

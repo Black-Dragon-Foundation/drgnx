@@ -44,7 +44,7 @@ impl Queue {
             let r = JobRef {
                 job: id.clone(),
                 attempt: 1,
-                nonce: nonce(),
+                nonce: nonce(b),
             };
             let mut spec = blank_spec("health check");
             spec.kind = forseti::Kind::Canary;
@@ -58,6 +58,7 @@ impl Queue {
             // are the store's transitions, as any job's
             let canary_job = id.clone();
             let canary = new_job(
+                b,
                 &Submit {
                     id: id.clone(),
                     session: None,
@@ -582,8 +583,8 @@ impl Queue {
                     // a job with frozen inputs syncs them first; its start follows the last `sync-need`
                     let frozen = (!is_canary(&r.job)).then(|| st.frozen_of(&r.job)).flatten();
                     match frozen {
-                        Some(f) => Self::sync_have(st, runner, &r, &f),
-                        None => self.start(st, runner, &r),
+                        Some(f) => Self::sync_have(b, st, runner, &r, &f),
+                        None => self.start(b, st, runner, &r),
                     }
                 }
                 AEvent::FrameFrom {
@@ -1225,9 +1226,9 @@ impl Queue {
         let file = |ext: &str| returned_file(&dir, p.what, ext);
         if p.offset == 0 {
             // the job's folder holds its log once a line came; a job that printed nothing has none yet
-            eitri::fs::create_dir_all(&dir)?;
+            eitri::fs::create_dir_all(b, &dir)?;
             for ext in ["", ".part", ".left", ".kept"] {
-                annall::done(eitri::fs::remove_file(file(ext)), "std::fs::remove_file");
+                annall::done(eitri::fs::remove_file(b, file(ext)), "std::fs::remove_file");
             }
             if !p.left.is_empty() {
                 let lines: String = p
@@ -1242,7 +1243,7 @@ impl Queue {
             }
         }
         let part = file(".part");
-        let have = eitri::fs::metadata(&part).map_or(0, |m| m.len());
+        let have = eitri::fs::metadata(b, &part).map_or(0, |m| m.len());
         if have != p.offset {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -1256,9 +1257,9 @@ impl Queue {
         if p.offset + (p.bytes.len() as u64) < p.total {
             return Ok(());
         }
-        let whole = eitri::fs::read(&part)?;
+        let whole = eitri::fs::read(b, &part)?;
         if whole.len() as u64 != p.total || sha2::Sha256::digest(&whole)[..] != p.sha256.0[..] {
-            annall::done(eitri::fs::remove_file(&part), "std::fs::remove_file");
+            annall::done(eitri::fs::remove_file(b, &part), "std::fs::remove_file");
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 "its size or sha256 isn't what the runner announced",
@@ -1362,7 +1363,7 @@ impl Queue {
                 let Some((keys, job, attempt, runner)) = notices else {
                     return;
                 };
-                let log = eitri::fs::read(&path).unwrap_or_default();
+                let log = eitri::fs::read(b, &path).unwrap_or_default();
                 let found = redact::notices(&log);
                 // one notice per log: the first line, and how many more
                 if let Some(first) = found.first() {
@@ -1387,10 +1388,10 @@ impl Queue {
     }
 
     /// Starts admitted attempt R on RUNNER ([`Queue::start_frame`]). A keyed job's log is redacted from its first byte.
-    fn start(&self, st: &Core, runner: &str, r: &JobRef) {
+    fn start(&self, b: &saman::Blocking, st: &Core, runner: &str, r: &JobRef) {
         let j = st.job(&r.job);
         if j.as_ref().is_some_and(|j| !j.place.keys.is_empty()) {
-            self.new_redactor(st, r, false);
+            self.new_redactor(b, st, r, false);
         }
         if let Some(rr) = st.runners.get(runner) {
             // a unit-keyed stage: the runner lists the units in its container first and waits for `units-plan`
@@ -1595,11 +1596,11 @@ impl Queue {
 
     /// Tells RUNNER what attempt R's inputs F are, with the part of the overlay its trust may get; it answers with
     /// what it lacks (`sync-need`).
-    fn sync_have(st: &mut Core, runner: &str, r: &JobRef, f: &Frozen) {
+    fn sync_have(b: &saman::Blocking, st: &mut Core, runner: &str, r: &JobRef, f: &Frozen) {
         let Some(rr) = st.runners.get(runner) else {
             return;
         };
-        match sync::overlay_for(f, rr.r.trust) {
+        match sync::overlay_for(b, f, rr.r.trust) {
             Ok(manifest) => {
                 rr.session.send(Frame::SyncHave {
                     r: r.clone(),
@@ -1611,14 +1612,20 @@ impl Queue {
                 });
                 st.syncs.entry((r.job.clone(), r.attempt)).or_default();
             }
-            Err(why) => Self::give_up(st, runner, r, why.message()),
+            Err(why) => Self::give_up(b, st, runner, r, why.message()),
         }
     }
 
     /// Attempt R's sync can't go on: RUNNER cancels the attempt (its reservation goes there), and why is logged.
-    fn give_up(st: &mut Core, runner: &str, r: &JobRef, why: &str) {
+    fn give_up(b: &saman::Blocking, st: &mut Core, runner: &str, r: &JobRef, why: &str) {
         tracing::warn!("runners: {}: the sync to {runner} stops: {why}", r.job);
-        st.syncs.remove(&(r.job.clone(), r.attempt));
+        if let Some(bundle) = st
+            .syncs
+            .remove(&(r.job.clone(), r.attempt))
+            .and_then(|s| s.bundle)
+        {
+            bundle.end(b);
+        }
         if let Some(rr) = st.runners.get(runner) {
             rr.session.send(Frame::Cancel { r: r.clone() });
         }
@@ -1664,11 +1671,12 @@ impl Queue {
         s.rounds += 1;
         // a bundle sent before has been taken in, or failed: its file goes, and a new one is made if still needed. One
         // taken in (the runner no longer lacks the commit) times the link: its bytes over the time to this answer
-        let taken = s
-            .bundle
-            .take()
-            .filter(|_| !commit)
-            .map(|b| (b.size, now.saturating_sub(s.sent_at)));
+        let taken = s.bundle.take().map(|file| {
+            let timed = (file.size, now.saturating_sub(s.sent_at));
+            file.end(b2);
+            timed
+        });
+        let taken = taken.filter(|_| !commit);
         if let Some((bytes, secs)) = taken {
             st.learned
                 .observe_transfer(runner, forseti::learn::Dir::ToRunner, bytes, secs as f64);
@@ -1676,7 +1684,7 @@ impl Queue {
         let s = st.syncs.entry(key.clone()).or_default();
         if s.rounds > SYNC_ROUNDS {
             let why = format!("the runner still lacks the inputs after {SYNC_ROUNDS} rounds");
-            return Self::give_up(st, runner, r, &why);
+            return Self::give_up(b2, st, runner, r, &why);
         }
         let Some(rr) = st.runners.get(runner) else {
             return;
@@ -1732,7 +1740,7 @@ impl Queue {
                         &f.blobs.join("bundles"),
                     )?;
                     let id = format!("{}.{}", r.job, r.attempt);
-                    sync::send_bundle(&send, r, &id, &b, 0)?;
+                    sync::send_bundle(b2, &send, r, &id, &b, 0)?;
                     Ok(Some(b))
                 }
                 SyncPlan::Never(why) => Err(villa::Error::refused(why)),
@@ -1744,12 +1752,12 @@ impl Queue {
                         s.sent_at = now;
                     }
                 }
-                Err(why) => Self::give_up(st, runner, r, why.message()),
+                Err(why) => Self::give_up(b2, st, runner, r, why.message()),
             }
             return;
         }
         // only the blobs of this attempt's own overlay, in chunks
-        let ours: Vec<[u8; 32]> = sync::overlay_for(&f, trust)
+        let ours: Vec<[u8; 32]> = sync::overlay_for(b2, &f, trust)
             .unwrap_or_default()
             .iter()
             .filter_map(|e| match e {
@@ -1768,18 +1776,20 @@ impl Queue {
                 );
                 continue;
             }
-            if let Err(e) = sync::send_blob(&send, r, &f, sha) {
+            if let Err(e) = sync::send_blob(b2, &send, r, &f, sha) {
                 failed = Some(e);
                 break;
             }
         }
         if let Some(why) = failed {
-            return Self::give_up(st, runner, r, why.message());
+            return Self::give_up(b2, st, runner, r, why.message());
         }
         if !blobs.is_empty() {
-            return Self::sync_have(st, runner, r, &f);
+            return Self::sync_have(b2, st, runner, r, &f);
         }
-        st.syncs.remove(&key);
+        if let Some(bundle) = st.syncs.remove(&key).and_then(|s| s.bundle) {
+            bundle.end(b2);
+        }
         // the runner holds these inputs now: a later job of them sends it nothing
         if let Some(rr) = st.runners.get_mut(runner)
             && !rr.synced.contains(&f.input_key)
@@ -1789,7 +1799,7 @@ impl Queue {
                 rr.synced.remove(0);
             }
         }
-        self.start(st, runner, r);
+        self.start(b2, st, runner, r);
     }
 
     /// What the `oom` re-run rule needs for job ID's attempt that ended VERDICT with RESULT on RUNNER (design §5.6): the
@@ -2074,7 +2084,7 @@ impl Queue {
                         st,
                         "a requeued attempt's rows",
                         move |b| {
-                            let mut log = eitri::fs::read(rename(b)).unwrap_or_default();
+                            let mut log = eitri::fs::read(b, rename(b)).unwrap_or_default();
                             log.truncate(
                                 log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
                             );
@@ -2148,7 +2158,7 @@ impl Queue {
                     } else if let Some(c) = copied {
                         c
                     } else if self.keys.missing(&keys).is_empty() {
-                        self.new_redactor(st, &r, true)
+                        self.new_redactor(b2, st, &r, true)
                     } else {
                         // its log and result wait for the keys (a hub restart): the user is asked for them, a card
                         // that is never answered from the event

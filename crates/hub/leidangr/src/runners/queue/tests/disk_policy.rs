@@ -41,70 +41,76 @@ fn report(round: u64, hash: &str) -> DiskReport {
 /// hub's changes; one that keeps the hub's current policy hears nothing
 #[test]
 fn the_policy_is_sent_at_hello_and_on_change() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let (mut heard, _answer) = add_heard(&q, "r1");
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        let generation = Arc::new(AtomicU64::new(1));
-        q.set_disk_policy_on_owner(source(generation.clone()));
-        // the first report of the runner (at hello): it keeps no policy yet
-        frame(&q, "r1", Frame::Disk(Box::new(report(1, ""))), 101);
-        let first = frames_heard(&q, "r1", &mut heard, 1, "disk-policy").await;
-        assert_eq!(first.len(), 1, "{first:?}");
-        assert_eq!(first[0]["hash"], "h1");
-        assert_eq!(first[0]["policy"]["total"], 1000 * GB);
-        assert_eq!(first[0]["policy"]["stop_floor"], GB);
-        // it keeps it now: nothing more is sent
-        frame(&q, "r1", Frame::Disk(Box::new(report(2, "h1"))), 102);
-        let none = frames_heard(&q, "r1", &mut heard, 2, "disk-policy").await;
-        assert!(none.is_empty(), "{none:?}");
-        // the settings changed: the next report names the old hash and hears the new policy
-        generation.store(2, Ordering::SeqCst);
-        frame(&q, "r1", Frame::Disk(Box::new(report(3, "h1"))), 103);
-        let changed = frames_heard(&q, "r1", &mut heard, 3, "disk-policy").await;
-        assert_eq!(changed.len(), 1, "{changed:?}");
-        assert_eq!(changed[0]["hash"], "h2");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let generation = Arc::new(AtomicU64::new(1));
+            q.set_disk_policy_on_owner(source(generation.clone()));
+            // the first report of the runner (at hello): it keeps no policy yet
+            frame(&q, "r1", Frame::Disk(Box::new(report(1, ""))), 101);
+            let first = frames_heard(&q, "r1", &mut heard, 1, "disk-policy").await;
+            assert_eq!(first.len(), 1, "{first:?}");
+            assert_eq!(first[0]["hash"], "h1");
+            assert_eq!(first[0]["policy"]["total"], 1000 * GB);
+            assert_eq!(first[0]["policy"]["stop_floor"], GB);
+            // it keeps it now: nothing more is sent
+            frame(&q, "r1", Frame::Disk(Box::new(report(2, "h1"))), 102);
+            let none = frames_heard(&q, "r1", &mut heard, 2, "disk-policy").await;
+            assert!(none.is_empty(), "{none:?}");
+            // the settings changed: the next report names the old hash and hears the new policy
+            generation.store(2, Ordering::SeqCst);
+            frame(&q, "r1", Frame::Disk(Box::new(report(3, "h1"))), 103);
+            let changed = frames_heard(&q, "r1", &mut heard, 3, "disk-policy").await;
+            assert_eq!(changed.len(), 1, "{changed:?}");
+            assert_eq!(changed[0]["hash"], "h2");
+        })
     })
+    .unwrap();
 }
 
 /// [D] pure (spec §6.2): a `reclaim` is asked of the runner (`reclaim` frame, no `evict` of the hub's), and the plan the
 /// runner answers (`reclaimed`) is what the call gets
 #[test]
 fn reclaim_is_planned_by_the_runner() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let (mut heard, _answer) = add_heard(&q, "r1");
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        frame(&q, "r1", Frame::Disk(Box::new(report(1, ""))), 101);
-        let rx = q.disk_reclaim_on_owner("r1", true).unwrap();
-        let asked = frames_heard(&q, "r1", &mut heard, 1, "reclaim").await;
-        assert_eq!(asked.len(), 1, "{asked:?}");
-        assert_eq!(asked[0]["dry_run"], true);
-        let evicts = frames_heard(&q, "r1", &mut heard, 2, "evict").await;
-        assert!(evicts.is_empty(), "the hub ordered a removal: {evicts:?}");
-        let plan = vec![forseti::disk::plan::Evict {
-            id: "build:old".into(),
-            step: 6,
-            why: forseti::disk::plan::Why::Age,
-            score: None,
-            rule: "disk.kinds.build-dir.max-age".into(),
-        }];
-        frame(
-            &q,
-            "r1",
-            Frame::Reclaimed {
-                order: asked[0]["order"].as_u64().unwrap(),
-                plan: plan.clone(),
-            },
-            102,
-        );
-        let got = crate::clock::timeout(Duration::from_secs(5), rx).await;
-        assert_eq!(got.ok().and_then(Result::ok), Some(plan));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            frame(&q, "r1", Frame::Disk(Box::new(report(1, ""))), 101);
+            let rx = q.disk_reclaim_on_owner("r1", true).unwrap();
+            let asked = frames_heard(&q, "r1", &mut heard, 1, "reclaim").await;
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert_eq!(asked[0]["dry_run"], true);
+            let evicts = frames_heard(&q, "r1", &mut heard, 2, "evict").await;
+            assert!(evicts.is_empty(), "the hub ordered a removal: {evicts:?}");
+            let plan = vec![forseti::disk::plan::Evict {
+                id: "build:old".into(),
+                step: 6,
+                why: forseti::disk::plan::Why::Age,
+                score: None,
+                rule: "disk.kinds.build-dir.max-age".into(),
+            }];
+            frame(
+                &q,
+                "r1",
+                Frame::Reclaimed {
+                    order: asked[0]["order"].as_u64().unwrap(),
+                    plan: plan.clone(),
+                },
+                102,
+            );
+            let got = crate::clock::timeout(Duration::from_secs(5), rx).await;
+            assert_eq!(got.ok().and_then(Result::ok), Some(plan));
+        })
     })
+    .unwrap();
 }
 
 /// [D] pure (spec §5.5): a job that waits for disk space says which step of the pass is freeing it and how much; before

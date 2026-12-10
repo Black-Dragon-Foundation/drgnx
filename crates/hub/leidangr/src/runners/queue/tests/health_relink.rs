@@ -25,138 +25,153 @@ fn hello_listing(q: &Queue, name: &str, attempts: Vec<AttemptInfo>, now: u64) {
 // [D] pure: a health check's canary is the hub's own kind of job, never a user's
 #[test]
 fn the_health_canary_is_of_kind_canary() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add_unproven(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        q.tick(100);
-        let canary = canary_of(&q, "r1").expect("the check's canary is offered");
-        let kind = q.job_on_owner(&canary).map(|j| j.spec.kind);
-        assert_eq!(kind, Some(forseti::Kind::Canary));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add_unproven(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.tick(100);
+            let canary = canary_of(&q, "r1").expect("the check's canary is offered");
+            let kind = q.job_on_owner(&canary).map(|j| j.spec.kind);
+            assert_eq!(kind, Some(forseti::Kind::Canary));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: a user's job of kind canary is refused at submit, with the typed reason, and never enters; the hub's own
 // health check still makes and offers its canary
 #[test]
 fn a_user_job_of_kind_canary_is_refused_and_the_hubs_canary_still_runs() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let mut s = job("u1", Priority::P3, 64);
-        s.spec.kind = forseti::Kind::Canary;
-        let why = match q.submit_owned(s).await {
-            Ok(Err(why)) => why,
-            Ok(Ok(_)) => "entered".to_string(),
-            Err(e) => e.message().to_string(),
-        };
-        assert!(why.contains(CANARY_IS_THE_HUBS), "{why}");
-        assert!(q.job_on_owner("u1").is_none(), "the refused job entered");
-        add_unproven(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        q.tick(100);
-        let canary = canary_of(&q, "r1").expect("the hub's own canary is offered");
-        let kind = q.job_on_owner(&canary).map(|j| j.spec.kind);
-        assert_eq!(kind, Some(forseti::Kind::Canary));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let mut s = job("u1", Priority::P3, 64);
+            s.spec.kind = forseti::Kind::Canary;
+            let why = match q.submit_owned(s).await {
+                Ok(Err(why)) => why,
+                Ok(Ok(_)) => "entered".to_string(),
+                Err(e) => e.message().to_string(),
+            };
+            assert!(why.contains(CANARY_IS_THE_HUBS), "{why}");
+            assert!(q.job_on_owner("u1").is_none(), "the refused job entered");
+            add_unproven(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.tick(100);
+            let canary = canary_of(&q, "r1").expect("the hub's own canary is offered");
+            let kind = q.job_on_owner(&canary).map(|j| j.spec.kind);
+            assert_eq!(kind, Some(forseti::Kind::Canary));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (fault 1): a new link put in place of a live one (`runner upgrade`, a changed profile) ends no `lost`: the
 // check started on the old link is dropped, never judged, and a fresh one starts on the new link
 #[test]
 fn a_new_link_in_place_of_a_live_one_starts_the_health_check_again() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add_unproven(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        q.tick(100);
-        let first = canary_of(&q, "r1").expect("the check's canary is offered");
-        assert!(q.set_session_on_owner(
-            "r1",
-            Session::start("r1", idle(), q.route(), q.link_events())
-        ));
-        hello(&q, "r1", true, 101);
-        q.tick(101);
-        let second = canary_of(&q, "r1");
-        assert!(
-            second.as_ref().is_some_and(|c| *c != first),
-            "a fresh check on the new link: {second:?} after {first}"
-        );
-        q.tick(101 + health::CHECK_WAIT_S - 1);
-        let r1 = q.runner_on_owner("r1").unwrap();
-        assert_eq!(
-            r1.state,
-            runstav::methods::runners::RunnerStatus::Unproven { failed: None },
-            "{r1:?}"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add_unproven(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.tick(100);
+            let first = canary_of(&q, "r1").expect("the check's canary is offered");
+            assert!(q.set_session_on_owner(
+                "r1",
+                Session::start("r1", idle(), q.route(), q.link_events())
+            ));
+            hello(&q, "r1", true, 101);
+            q.tick(101);
+            let second = canary_of(&q, "r1");
+            assert!(
+                second.as_ref().is_some_and(|c| *c != first),
+                "a fresh check on the new link: {second:?} after {first}"
+            );
+            q.tick(101 + health::CHECK_WAIT_S - 1);
+            let r1 = q.runner_on_owner("r1").unwrap();
+            assert_eq!(
+                r1.state,
+                runstav::methods::runners::RunnerStatus::Unproven { failed: None },
+                "{r1:?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (the stale attempts of 2026-12-08): a finished attempt its runner lists at `hello-ok` that the hub never gave
 // it is told `done` on the link, so the runner's folder goes
 #[test]
 fn a_runner_hears_done_for_a_listed_attempt_the_hub_never_gave() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let (mut heard, _answer) = add_heard(&q, "r1");
-        hello(&q, "r1", true, 100);
-        let stale = JobRef {
-            job: "old1".into(),
-            attempt: 2,
-            nonce: sleipnir::proto::Nonce([7; 16]),
-        };
-        hello_listing(
-            &q,
-            "r1",
-            vec![AttemptInfo {
-                r: stale.clone(),
-                state: AttemptState::Finished,
-                log_offset: 0,
-            }],
-            101,
-        );
-        let done = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "done").await;
-        assert!(
-            done.iter()
-                .any(|f| f["r"]["job"] == "old1" && f["r"]["attempt"] == 2),
-            "{done:?}"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            let stale = JobRef {
+                job: "old1".into(),
+                attempt: 2,
+                nonce: sleipnir::proto::Nonce([7; 16]),
+            };
+            hello_listing(
+                &q,
+                "r1",
+                vec![AttemptInfo {
+                    r: stale.clone(),
+                    state: AttemptState::Finished,
+                    log_offset: 0,
+                }],
+                101,
+            );
+            let done = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "done").await;
+            assert!(
+                done.iter()
+                    .any(|f| f["r"]["job"] == "old1" && f["r"]["attempt"] == 2),
+                "{done:?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (fault 1, the runner's side in sleipnir's `an_admitted_attempt_is_alive_at_a_second_hello`): a canary its
 // runner lists running at a second `hello-ok` on the same link stays the check's canary
 #[test]
 fn a_canary_listed_running_survives_a_second_hello() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add_unproven(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        q.tick(100);
-        let canary = canary_of(&q, "r1").expect("the check's canary is offered");
-        let r = current(&q, &canary);
-        admitted(&q, "r1", &r, 256, 100);
-        hello_listing(
-            &q,
-            "r1",
-            vec![AttemptInfo {
-                r,
-                state: AttemptState::Running,
-                log_offset: 0,
-            }],
-            101,
-        );
-        q.tick(101);
-        assert_eq!(canary_of(&q, "r1"), Some(canary.clone()));
-        let open = q.core(move |st| {
-            st.attempts
-                .current(&canary)
-                .is_some_and(|(_, a)| a.state.open())
-        });
-        assert!(open, "the canary's attempt is still open");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add_unproven(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            q.tick(100);
+            let canary = canary_of(&q, "r1").expect("the check's canary is offered");
+            let r = current(&q, &canary);
+            admitted(&q, "r1", &r, 256, 100);
+            hello_listing(
+                &q,
+                "r1",
+                vec![AttemptInfo {
+                    r,
+                    state: AttemptState::Running,
+                    log_offset: 0,
+                }],
+                101,
+            );
+            q.tick(101);
+            assert_eq!(canary_of(&q, "r1"), Some(canary.clone()));
+            let open = q.core(move |st| {
+                st.attempts
+                    .current(&canary)
+                    .is_some_and(|(_, a)| a.state.open())
+            });
+            assert!(open, "the canary's attempt is still open");
+        })
     })
+    .unwrap();
 }

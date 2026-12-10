@@ -75,7 +75,7 @@ impl Trees for FakeTrees {
             Ok(w)
         })
     }
-    fn scratch(&self, id: &str) -> villa::Result<PathBuf> {
+    fn scratch(&self, _b: &saman::Blocking, id: &str) -> villa::Result<PathBuf> {
         let tmp = self.root().join(id).join("tmp");
         if self.base.is_some() {
             eitri::fs::create_dir_all(&tmp).unwrap();

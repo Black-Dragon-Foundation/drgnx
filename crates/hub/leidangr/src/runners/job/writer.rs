@@ -32,10 +32,14 @@ pub(super) enum Waited<T> {
 
 /// What RX gives within BOUND on the hub's clock (stund's: the hub's own, or a test's `stund::Manual`, which this thread
 /// may have inherited).
-pub(super) fn recv_until<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) -> Waited<T> {
+pub(super) fn recv_until<T>(
+    b: &saman::Blocking,
+    rx: &mpsc::Receiver<T>,
+    bound: std::time::Duration,
+) -> Waited<T> {
     let until = crate::clock::now() + bound;
     loop {
-        match saman::recv_timeout(&rx, LOOK) {
+        match saman::recv_timeout(b, &rx, LOOK) {
             Ok(v) => return Waited::Got(v),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Waited::Gone,
             Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::now() >= until => {
@@ -47,8 +51,12 @@ pub(super) fn recv_until<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) 
 }
 
 /// [`recv_until`]'s answer; none when the sender ended or the bound passed.
-pub(super) fn recv_within<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) -> Option<T> {
-    match recv_until(rx, bound) {
+pub(super) fn recv_within<T>(
+    b: &saman::Blocking,
+    rx: &mpsc::Receiver<T>,
+    bound: std::time::Duration,
+) -> Option<T> {
+    match recv_until(b, rx, bound) {
         Waited::Got(v) => Some(v),
         Waited::Gone | Waited::Late => None,
     }
@@ -304,9 +312,9 @@ impl Writer {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
-        let thread = saman::spawn_thread("jobs-writer", move |_b| {
+        let thread = saman::spawn_thread("jobs-writer", move |b| {
             // the connection is closed when `run` returns, and only then is the lease free
-            run(c, rx, s);
+            run(b, c, rx, s);
             drop(lease);
         })?;
         Ok(Writer {
@@ -340,14 +348,14 @@ impl Writer {
 
     /// The writer takes no batch until the returned guard is dropped. This returns when the writer is held: every batch sent
     /// before is committed and acknowledged by then (a test's look at a slow disk; the wait is bounded).
-    pub fn pause(&self) -> Pause {
+    pub fn pause(&self, b: &saman::Blocking) -> Pause {
         let (hold, wait) = mpsc::channel();
         let (reached, here) = mpsc::channel();
         saman::delivered(
             self.tx.send(Wmsg::Pause(wait, reached)),
             "the writer's pause",
         );
-        if recv_within(&here, super::store::CLOSE_BOUND).is_none() {
+        if recv_within(b, &here, super::store::CLOSE_BOUND).is_none() {
             tracing::debug!("runners: the job store's writer did not reach its pause");
         }
         Pause(Some(hold))
@@ -356,7 +364,7 @@ impl Writer {
     /// The writer is told to end after every batch sent before this call, and waited for at most BOUND on the hub's
     /// clock: `Ended` (its thread joined, with the reason it recorded) or `Stuck` (alive past the bound, in the call it
     /// is in). A thread that ended without the close's answer (a failure, a crash) is `Ended`: the join returns at once.
-    pub fn close(&mut self, bound: std::time::Duration) -> WriterState {
+    pub fn close(&mut self, b: &saman::Blocking, bound: std::time::Duration) -> WriterState {
         let Some(thread) = self.thread.take() else {
             return self.state.clone();
         };
@@ -367,7 +375,7 @@ impl Writer {
         }
         let (done, wait) = mpsc::channel();
         let waited = if self.tx.send(Wmsg::Close(done)).is_ok() {
-            recv_until(&wait, bound)
+            recv_until(b, &wait, bound)
         } else {
             Waited::Gone
         };
@@ -378,7 +386,7 @@ impl Writer {
                 WriterState::Stuck { since, call }
             }
             Waited::Got(()) | Waited::Gone => WriterState::Ended {
-                reason: self.joined(thread),
+                reason: self.joined(b, thread),
             },
         };
         self.state.clone()
@@ -386,18 +394,18 @@ impl Writer {
 
     /// A writer told to end ([`Writer::close`]) is waited for with no bound: `Ended`. Only the forced end's wait calls it
     /// (the process ends first when the writer does not).
-    pub fn join(&mut self) -> WriterState {
+    pub fn join(&mut self, b: &saman::Blocking) -> WriterState {
         if let Some(thread) = self.thread.take() {
             self.state = WriterState::Ended {
-                reason: self.joined(thread),
+                reason: self.joined(b, thread),
             };
         }
         self.state.clone()
     }
 
     /// THREAD, which has ended or ends now, joined: why it ended.
-    fn joined(&self, thread: std::thread::JoinHandle<()>) -> WriterEnd {
-        match saman::join(thread) {
+    fn joined(&self, b: &saman::Blocking, thread: std::thread::JoinHandle<()>) -> WriterEnd {
+        match saman::join(b, thread) {
             Ok(()) => saman::lock(&self.shared.end)
                 .clone()
                 .unwrap_or(WriterEnd::Closed),
@@ -430,9 +438,9 @@ impl Drop for Writer {
 }
 
 /// The writer's loop.
-fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
+fn run(b2: &saman::Blocking, c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
     let mut bus: Option<straumr::Bus> = None;
-    let mut next = saman::recv(&rx).ok();
+    let mut next = saman::recv(b2, &rx).ok();
     while let Some(m) = next.take() {
         match m {
             Wmsg::Bus(b) => bus = Some(b),
@@ -445,7 +453,7 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
                 saman::delivered(reached.send(()), "the writer's pause reached");
                 // held until the guard is dropped (the sender ends: `recv` fails, which is the release); a message on it is
                 // a test's crash ([`Pause::crash`]): the writer ends with no commit of what waits
-                if saman::recv(&wait).is_ok() {
+                if saman::recv(b2, &wait).is_ok() {
                     tracing::debug!("runners: the job store's writer ends at a test's crash");
                     shared.ends(WriterEnd::Crashed);
                     return;
@@ -496,7 +504,7 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
         }
         shared.in_call(WriterCall::Idle);
         if next.is_none() {
-            next = saman::recv(&rx).ok();
+            next = saman::recv(b2, &rx).ok();
         }
     }
     // every sender is gone (the store was dropped): what was sent is committed
@@ -611,9 +619,9 @@ impl Sink {
     }
 
     /// [`Writer::close`] (the inline sink has no thread: it is `Ended` at once).
-    pub(super) fn close(&mut self, bound: std::time::Duration) -> WriterState {
+    pub(super) fn close(&mut self, b: &saman::Blocking, bound: std::time::Duration) -> WriterState {
         match self {
-            Sink::Thread(w) => w.close(bound),
+            Sink::Thread(w) => w.close(b, bound),
             #[cfg(any(test, feature = "test-support"))]
             Sink::Inline { .. } => WriterState::Ended {
                 reason: WriterEnd::Closed,
@@ -622,9 +630,9 @@ impl Sink {
     }
 
     /// [`Writer::join`].
-    pub(super) fn join(&mut self) -> WriterState {
+    pub(super) fn join(&mut self, b: &saman::Blocking) -> WriterState {
         match self {
-            Sink::Thread(w) => w.join(),
+            Sink::Thread(w) => w.join(b),
             #[cfg(any(test, feature = "test-support"))]
             Sink::Inline { .. } => WriterState::Ended {
                 reason: WriterEnd::Closed,
@@ -643,9 +651,9 @@ impl Sink {
 
     /// A pause of the thread, or of nothing (inline).
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn pause(&self) -> Pause {
+    pub(super) fn pause(&self, b: &saman::Blocking) -> Pause {
         match self {
-            Sink::Thread(w) => w.pause(),
+            Sink::Thread(w) => w.pause(b),
             Sink::Inline { .. } => Pause::none(),
         }
     }
@@ -685,7 +693,7 @@ mod tests {
             s.enter(job("xa", &[]), None, &c).unwrap();
             s.enter(job("xb", &[]), None, &c).unwrap();
             s.seal();
-            s.flush();
+            s.flush(b2);
             let before = s.version();
             let a = s
                 .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
@@ -696,7 +704,7 @@ mod tests {
             assert_eq!(a.version, b.version, "one turn, one version");
             assert_eq!(a.version, before + 1);
             s.seal();
-            s.flush();
+            s.flush(b2);
             assert_eq!(s.version(), before + 1, "the file holds the same version");
         })
         .unwrap();
@@ -711,8 +719,8 @@ mod tests {
             let c = ctx(100);
             s.enter(job("xa", &[]), None, &c).unwrap();
             s.seal();
-            s.flush();
-            let hold = s.pause_writer();
+            s.flush(b);
+            let hold = s.pause_writer(b);
             let first = s
                 .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
                 .unwrap();
@@ -730,7 +738,7 @@ mod tests {
             );
             assert!(s.acked() < s.seq(), "the writer is held");
             hold.release();
-            s.flush();
+            s.flush(b);
             assert_eq!(s.acked(), s.seq());
         })
         .unwrap();
@@ -745,7 +753,7 @@ mod tests {
             let file = dir.path().join("jobs.db");
             let mut s = Store::open_writer(b, &file).unwrap();
             let c = ctx(100);
-            let hold = s.pause_writer();
+            let hold = s.pause_writer(b);
             s.enter(job("xa", &[]), None, &c).unwrap();
             s.seal();
             s.fail_next_batch();
@@ -755,7 +763,7 @@ mod tests {
             s.seal();
             assert_eq!(s.seq(), 3, "three batches wait");
             hold.release();
-            s.flush();
+            s.flush(b);
             assert_eq!(s.acked(), 0, "none of the group is acknowledged");
             assert!(s.failure().is_some(), "the writer says why it ended");
             drop(s);
@@ -780,11 +788,11 @@ mod tests {
             s.apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
                 .unwrap();
             s.seal();
-            s.flush();
+            s.flush(b);
             let (jobs, version, rev, epoch) = (s.jobs(), s.version(), s.rev("xa"), s.epoch());
             // a drop does not wait for the writer: the file is free again after the close
             assert!(matches!(
-                s.close(super::super::store::CLOSE_BOUND),
+                s.close(b, super::super::store::CLOSE_BOUND),
                 super::WriterState::Ended { .. }
             ));
             drop(s);
@@ -806,7 +814,7 @@ mod tests {
                 dup.version, version,
                 "a duplicate answers with the first version"
             );
-            again.flush();
+            again.flush(b);
         })
         .unwrap();
     }
@@ -828,7 +836,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut s = Store::open_writer(b2, &dir.path().join("jobs.db")).unwrap();
             let c = ctx(100);
-            let hold = s.pause_writer();
+            let hold = s.pause_writer(b2);
             s.enter(job("xa", &[]), None, &c).unwrap();
             s.seal();
             s.enter(job("xb", &[]), None, &c).unwrap();
@@ -848,7 +856,7 @@ mod tests {
             clock.advance(WRITER_AGE_MAX);
             assert!(s.behind().holds_starts(), "past the age bound");
             hold.release();
-            s.flush();
+            s.flush(b2);
             assert_eq!(s.behind(), Behind::default(), "the ack ends it");
         })
         .unwrap();
@@ -862,22 +870,22 @@ mod tests {
             let (clock, _on) = manual();
             let dir = tempfile::tempdir().unwrap();
             let mut s = Store::open_writer(b2, &dir.path().join("jobs.db")).unwrap();
-            let hold = s.pause_writer();
+            let hold = s.pause_writer(b2);
             s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
             s.seal();
             let (stop, stopped) = std::sync::mpsc::channel::<()>();
-            let mover = saman::spawn_thread("clock-mover", move |_b| {
+            let mover = saman::spawn_thread("clock-mover", move |b| {
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                    saman::recv_timeout(&stopped, std::time::Duration::from_millis(5))
+                    saman::recv_timeout(b, &stopped, std::time::Duration::from_millis(5))
                 {
                     clock.advance(std::time::Duration::from_secs(1));
                 }
             })
             .unwrap();
             let began = stund::real::instant();
-            let closed = s.close(super::super::store::CLOSE_BOUND);
+            let closed = s.close(b2, super::super::store::CLOSE_BOUND);
             drop(stop);
-            saman::join(mover).unwrap();
+            saman::join(b2, mover).unwrap();
             assert!(
                 matches!(
                     closed,
@@ -894,7 +902,7 @@ mod tests {
             );
             hold.release();
             assert_eq!(
-                s.join_writer(),
+                s.join_writer(b2),
                 super::WriterState::Ended {
                     reason: super::WriterEnd::Closed
                 }
@@ -911,13 +919,13 @@ mod tests {
             let (_clock, _on) = manual();
             let dir = tempfile::tempdir().unwrap();
             let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
-            let hold = s.pause_writer();
+            let hold = s.pause_writer(b);
             s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
             s.seal();
             hold.crash();
             // the clock stands still: only an answer or the thread's end ends this wait
             assert_eq!(
-                s.close(super::super::store::CLOSE_BOUND),
+                s.close(b, super::super::store::CLOSE_BOUND),
                 super::WriterState::Ended {
                     reason: super::WriterEnd::Crashed
                 }
@@ -939,10 +947,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("jobs.db");
             let mut s = Store::open_writer(b, &file).unwrap();
-            let hold = s.pause_writer();
+            let hold = s.pause_writer(b);
             s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
             s.seal();
-            let state = s.close(std::time::Duration::ZERO);
+            let state = s.close(b, std::time::Duration::ZERO);
             assert!(
                 matches!(
                     state,
@@ -960,7 +968,7 @@ mod tests {
             assert!(s.reopen(b).is_err(), "the store's own reopen is refused");
             hold.release();
             assert_eq!(
-                s.join_writer(),
+                s.join_writer(b),
                 super::WriterState::Ended {
                     reason: super::WriterEnd::Closed
                 }
@@ -983,8 +991,8 @@ mod tests {
             s.apply_as(&cmd("t", "old"), "xa", None, placed_event(), &ctx(100))
                 .unwrap();
             s.seal();
-            s.flush();
-            let hold = s.pause_writer();
+            s.flush(b);
+            let hold = s.pause_writer(b);
             s.apply_as(&cmd("t", "held"), "xb", None, placed_event(), &ctx(100))
                 .unwrap();
             s.seal();
@@ -1000,10 +1008,10 @@ mod tests {
                 "its batch waits: kept"
             );
             hold.release();
-            s.flush();
+            s.flush(b);
             s.prune(1000).unwrap();
             s.seal();
-            s.flush();
+            s.flush(b);
             assert_eq!(
                 s.outcome_batch(&cmd("t", "held")),
                 None,
@@ -1047,8 +1055,7 @@ mod tests {
         ) {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("jobs.db");
-            let at = file.clone();
-            let mut s = crate::blocking(move |b| Store::open_writer(b, &at)).unwrap();
+            let mut s = saman::entry(|b| Store::open_writer(b, &file)).unwrap().unwrap();
             let c = ctx(100);
             let ids = ["xa", "xb", "xc", "xd"];
             for st in &steps {
@@ -1085,18 +1092,21 @@ mod tests {
                 }
             }
             s.seal();
-            s.flush();
-            let (live, epoch) = (s.derived(), s.epoch());
-            // one writing connection: the old one ends before the file opens again
-            let closed = s.close(super::super::CLOSE_BOUND);
+            let (live, epoch, closed) = saman::entry(|b| {
+                s.flush(b);
+                let (live, epoch) = (s.derived(), s.epoch());
+                // one writing connection: the old one ends before the file opens again
+                let closed = s.close(b, super::super::CLOSE_BOUND);
+                (live, epoch, closed)
+            })
+            .unwrap();
             prop_assert!(
                 matches!(closed, super::super::WriterState::Ended { .. }),
                 "the writer ends: {:?}",
                 closed
             );
             drop(s);
-            let at = file.clone();
-            let again = crate::blocking(move |b| Store::open_writer(b, &at)).unwrap();
+            let again = saman::entry(|b| Store::open_writer(b, &file)).unwrap().unwrap();
             prop_assert_eq!(again.derived(), live);
             prop_assert!(again.epoch() > epoch, "the epoch is one more");
         }
