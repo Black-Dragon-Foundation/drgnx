@@ -24,11 +24,11 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-fn write(root: &Path, files: &[(&str, &str)]) {
+fn write(b: &saman::Blocking, root: &Path, files: &[(&str, &str)]) {
     for (p, c) in files {
         let f = root.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        eitri::replace_file(&f, c.as_bytes()).unwrap();
+        eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
 }
 
@@ -412,7 +412,9 @@ fn transition_inserts_row_without_reading() {
         let ids_before = chunk_ids(&f.store, "b.txt", &old).await;
         assert!(!ids_before.is_empty());
         // T's copy can't be read: a transition must not try
-        eitri::rename_file(&f.t.join("b.txt"), &f.t.join("b.moved")).unwrap();
+        eitri::rename_file_async(&f.t.join("b.txt"), &f.t.join("b.moved"))
+            .await
+            .unwrap();
         write(&f.main, &[("b.txt", "beta-main\n")]);
         f.refresh_base().await;
         assert_eq!(
@@ -525,7 +527,7 @@ fn uncertain_blob_writes_the_row() {
         let then =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         for p in ["a.txt", "b.txt"] {
-            let file = eitri::open_lock(&f.t.join(p), 0o600).unwrap();
+            let file = eitri::open_lock_async(&f.t.join(p), 0o600).await.unwrap();
             file.set_modified(then).unwrap();
         }
         git_out(&f.t, &["update-index", "-q", "--refresh"]);
@@ -727,9 +729,9 @@ struct Racing {
 }
 
 impl Racing {
-    fn race(&self) {
+    fn race(&self, b: &saman::Blocking) {
         if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            eitri::replace_file(&self.file, self.text.as_bytes()).unwrap();
+            eitri::replace_file(b, &self.file, self.text.as_bytes()).unwrap();
         }
     }
 }
@@ -767,7 +769,7 @@ impl TreeGit for Racing {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<hrafn::Blob>> {
-        self.race();
+        self.race(b);
         self.inner.blobs(b, root, paths)
     }
     fn filtered(
@@ -776,7 +778,7 @@ impl TreeGit for Racing {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<String>> {
-        self.race();
+        self.race(b);
         self.inner.filtered(b, root, paths)
     }
     fn as_git(&self) -> &dyn hrafn::Git {
@@ -834,11 +836,11 @@ struct Renaming {
 }
 
 impl Renaming {
-    fn rename(&self) {
+    fn rename(&self, b: &saman::Blocking) {
         if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
             // the rename's effect: the target has the bytes, the temporary name is gone
             let bytes = std::fs::read(&self.from).unwrap();
-            eitri::replace_file(&self.to, &bytes).unwrap();
+            eitri::replace_file(b, &self.to, &bytes).unwrap();
             std::fs::remove_file(&self.from).unwrap();
         }
     }
@@ -877,7 +879,7 @@ impl TreeGit for Renaming {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<hrafn::Blob>> {
-        self.rename();
+        self.rename(b);
         self.inner.blobs(b, root, paths)
     }
     fn filtered(
@@ -886,7 +888,7 @@ impl TreeGit for Renaming {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<String>> {
-        self.rename();
+        self.rename(b);
         self.inner.filtered(b, root, paths)
     }
     fn as_git(&self) -> &dyn hrafn::Git {
@@ -993,7 +995,7 @@ struct Mover {
 
 impl Mover {
     fn write_and_refresh(&self, b: &saman::Blocking, files: &[(&str, &str)]) {
-        write(&self.main, files);
+        write(b, &self.main, files);
         let listed = list(b, &self.main, &GitCli, &self.config, &self.allow).unwrap();
         let main = self.main.clone();
         let head = git_out(&self.main, &["rev-parse", "HEAD"]);
@@ -1052,7 +1054,9 @@ async fn stale_row_fixture() -> Fixture {
     write(&f.t, &[("b.txt", "beta-of-the-tree\n")]);
     overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
     assert!(f.rows().await.contains_key("b.txt"));
-    eitri::replace_file(&f.t.join("b.txt"), &base_bytes).unwrap();
+    eitri::replace_file_async(&f.t.join("b.txt"), &base_bytes)
+        .await
+        .unwrap();
     f
 }
 
@@ -1099,7 +1103,7 @@ fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
                 let r = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 // a seed with no bound would never end: the test fails at the first round past it
                 assert!(r <= overlay::BASE_ROUNDS, "round {r} is past the bound");
-                eitri::replace_file(&tree_file, content(r - 1).as_bytes()).unwrap();
+                eitri::replace_file(b, &tree_file, content(r - 1).as_bytes()).unwrap();
                 mover.write_and_refresh(b, &[("b.txt", content(r).as_str())]);
             }),
             once: false,

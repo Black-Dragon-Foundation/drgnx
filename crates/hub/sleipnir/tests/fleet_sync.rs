@@ -127,6 +127,7 @@ mod sync {
                 })
                 .collect();
             eitri::replace_file(
+                b2,
                 std::path::Path::new(&repo.join("noise")),
                 AsRef::<[u8]>::as_ref(&noise),
             )

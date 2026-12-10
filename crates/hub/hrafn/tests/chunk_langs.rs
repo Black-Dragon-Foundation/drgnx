@@ -7,9 +7,9 @@
 use hrafn::chunk::{BUDGET, Chunk, Symbol, chunk_file};
 use hrafn::{Class, Lang, classify};
 
-fn fixture(name: &str) -> String {
+fn fixture(b: &saman::Blocking, name: &str) -> String {
     let p = format!("{}/tests/fixtures/langs/{name}", env!("CARGO_MANIFEST_DIR"));
-    eitri::read_string(std::path::Path::new(&p), 4 << 20).unwrap_or_else(|e| panic!("{p}: {e}"))
+    eitri::read_string(b, std::path::Path::new(&p), 4 << 20).unwrap_or_else(|e| panic!("{p}: {e}"))
 }
 
 /// The chunks put together give back the text.
@@ -24,7 +24,7 @@ fn covers(cs: &[Chunk], text: &str) {
 
 /// NAME's chunks and symbols, its language from its extension.
 fn run(b: &saman::Blocking, name: &str, budget: usize) -> (String, Vec<Chunk>, Vec<Symbol>) {
-    let text = fixture(name);
+    let text = fixture(b, name);
     let (lang, _) = classify(name, text.as_bytes());
     let (cs, syms) = chunk_file(b, crate::set(), name, lang, false, &text, budget);
     covers(&cs, &text);

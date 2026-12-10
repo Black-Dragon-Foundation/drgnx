@@ -22,8 +22,8 @@ fn files() -> Vec<(&'static str, &'static [u8])> {
 }
 
 /// REL's modification time set to that long ago.
-fn backdate(root: &Path, rel: &str, ago: Duration) {
-    let f = eitri::open_existing(&root.join(rel)).unwrap();
+fn backdate(b: &saman::Blocking, root: &Path, rel: &str, ago: Duration) {
+    let f = eitri::open_existing(b, &root.join(rel)).unwrap();
     f.set_modified(stund::wall() - ago).unwrap();
 }
 
@@ -105,8 +105,12 @@ fn a_clean_row_is_not_hashed_and_a_racy_one_is_until_it_is_restamped() {
             .unwrap()
             .modified()
             .unwrap();
-        eitri::write_in_place(&r.root.join("c/needle.md"), b"a noodle in a haystack\n").unwrap();
-        let f = eitri::open_existing(&r.root.join("c/needle.md")).unwrap();
+        eitri::write_in_place_async(&r.root.join("c/needle.md"), b"a noodle in a haystack\n")
+            .await
+            .unwrap();
+        let f = eitri::open_existing_async(&r.root.join("c/needle.md"))
+            .await
+            .unwrap();
         f.set_modified(before).unwrap();
         let changed = r.scan(&q("noodle")).await;
         assert_eq!(changed.newer, ["c/needle.md"], "{changed:?}");

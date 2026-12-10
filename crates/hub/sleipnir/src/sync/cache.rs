@@ -241,6 +241,7 @@ pub fn fetch_seeded(role: Role, has_pins: bool, pinned_none: bool, files: bool) 
 /// Each cache of MOUNTS (`mounts_for`'s for JOB and SUITE_CACHES, in that order after the target dir) in REG's
 /// register, used at NOW, with its declared budget: `cache:<path under the runner folder>`.
 pub fn register(
+    b: &saman::Blocking,
     reg: &mut Register,
     job: &CacheJob,
     suite_caches: &[SuiteCache],
@@ -255,6 +256,7 @@ pub fn register(
             .map_err(|_| villa::Error::refused("a cache outside the runner folder"))?
             .to_path_buf();
         reg.add(
+            b,
             DiskItem {
                 id: format!("cache:{}", rel.display()),
                 kind: ItemKind::Cache,
@@ -582,7 +584,7 @@ mod tests {
             let j = job(root, JobTrust::Public, "a.1", &target);
             let ms = mounts_for(&j, &caches());
             let mut reg = Register::open(b, root).unwrap();
-            register(&mut reg, &j, &caches(), &ms, 7).unwrap();
+            register(b, &mut reg, &j, &caches(), &ms, 7).unwrap();
             let mut registered: Vec<String> = reg.items().into_iter().map(|i| i.id).collect();
             registered.sort();
             let mut kept = item_ids("drgnx", JobTrust::Public, Role::Gate, "a.1", &caches());
@@ -603,7 +605,7 @@ mod tests {
             let j = job(root, JobTrust::Public, "a.1", &target);
             let ms = mounts_for(&j, &caches());
             let mut reg = Register::open(b, root).unwrap();
-            register(&mut reg, &j, &caches(), &ms, 7).unwrap();
+            register(b, &mut reg, &j, &caches(), &ms, 7).unwrap();
             let items = reg.items();
             assert_eq!(items.len(), 2, "{items:?}");
             let (cargo, rel) = reg.get("cache:cache/drgnx/public/gate/cargo-home").unwrap();
@@ -620,7 +622,7 @@ mod tests {
             // a mount outside the runner folder is refused
             let other = Path::new("/elsewhere");
             let far = mounts_for(&job(other, JobTrust::Public, "a.1", &target), &caches());
-            assert!(register(&mut reg, &j, &caches(), &far, 8).is_err());
+            assert!(register(b, &mut reg, &j, &caches(), &far, 8).is_err());
         })
         .unwrap();
     }
@@ -762,7 +764,7 @@ mod tests {
                 eitri::fs::write(b, m.host.join("pkg"), "x").unwrap();
             }
             let mut reg = Register::open(b, &root).unwrap();
-            register(&mut reg, &job, &all, &mounts, 100).unwrap();
+            register(b, &mut reg, &job, &all, &mounts, 100).unwrap();
             let ids = item_ids("drgnx", JobTrust::Private, Role::Gate, "a.1", &all);
             assert!(ids.iter().all(|i| reg.get(i).is_some()), "{ids:?}");
             remove_private(b, &mut reg, &job, &all).unwrap();

@@ -859,7 +859,7 @@ mod tests {
                 let rel = PathBuf::from("artifacts").join(&folder);
                 fs::create_dir_all(root.join(&rel)).unwrap();
                 eitri::replace_file(b, &root.join(&rel).join(file.0), file.1.as_bytes()).unwrap();
-                r.add(item(&id, ItemKind::Artifact), &rel).unwrap();
+                r.add(b, item(&id, ItemKind::Artifact), &rel).unwrap();
             };
             art(
                 format!("artifact:gate:p:{kf}"),
@@ -887,6 +887,7 @@ mod tests {
                 ("tool", "x".into()),
             );
             r.add(
+                b,
                 item(&format!("image:{image_id}"), ItemKind::Image),
                 Path::new(""),
             )
@@ -956,9 +957,13 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let mut r = Register::open(b, t.path()).unwrap();
-            r.add(item("jobs/a.1", ItemKind::JobFolder), Path::new("jobs/a.1"))
-                .unwrap();
-            r.add(item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
+            r.add(
+                b,
+                item("jobs/a.1", ItemKind::JobFolder),
+                Path::new("jobs/a.1"),
+            )
+            .unwrap();
+            r.add(b, item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
                 .unwrap();
             let whole = eitri::read_string(
                 b,
@@ -997,23 +1002,27 @@ mod tests {
             let mut r = Register::open(b, t.path()).unwrap();
             for bad in ["/etc", "../x", "jobs/../../x", ""] {
                 assert!(
-                    r.add(item("x", ItemKind::JobFolder), Path::new(bad))
+                    r.add(b, item("x", ItemKind::JobFolder), Path::new(bad))
                         .is_err(),
                     "{bad}"
                 );
             }
             assert!(
-                r.add(item("i", ItemKind::Image), Path::new("images/x"))
+                r.add(b, item("i", ItemKind::Image), Path::new("images/x"))
                     .is_err()
             );
-            r.add(item("image:abc", ItemKind::Image), Path::new(""))
+            r.add(b, item("image:abc", ItemKind::Image), Path::new(""))
                 .unwrap();
-            r.add(item("jobs/b.1", ItemKind::JobFolder), Path::new("jobs/b.1"))
-                .unwrap();
-            r.touch("jobs/b.1", 500).unwrap();
+            r.add(
+                b,
+                item("jobs/b.1", ItemKind::JobFolder),
+                Path::new("jobs/b.1"),
+            )
+            .unwrap();
+            r.touch(b, "jobs/b.1", 500).unwrap();
             assert_eq!(r.get("jobs/b.1").unwrap().0.last_used, 500);
-            assert!(r.touch("nope", 1).is_err());
-            r.remove("jobs/b.1").unwrap();
+            assert!(r.touch(b, "nope", 1).is_err());
+            r.remove(b, "jobs/b.1").unwrap();
             assert!(r.get("jobs/b.1").is_none());
         })
         .unwrap();
@@ -1039,18 +1048,20 @@ mod tests {
             std::os::unix::fs::symlink(t.path(), root.join("jobs/link")).unwrap();
             let mut r = Register::open(b, root).unwrap();
             r.add(
+                b,
                 item("jobs/known.1", ItemKind::JobFolder),
                 Path::new("jobs/known.1"),
             )
             .unwrap();
-            r.add(item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
+            r.add(b, item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
                 .unwrap();
             r.add(
+                b,
                 item("jobs/went.1", ItemKind::JobFolder),
                 Path::new("jobs/went.1"),
             )
             .unwrap();
-            let unknown = r.reconcile();
+            let unknown = r.reconcile(b);
             assert_eq!(
                 unknown,
                 [
@@ -1068,7 +1079,7 @@ mod tests {
             );
             assert!(root.join("jobs/stray.1").exists(), "kept");
             // a second pass reports it again and adds nothing new
-            assert_eq!(r.reconcile().len(), 3);
+            assert_eq!(r.reconcile(b).len(), 3);
             assert_eq!(r.items().len(), 5);
         })
         .unwrap();
@@ -1103,7 +1114,7 @@ mod tests {
             );
             let e = &r.entries()[0];
             assert_eq!((e.uses, e.decayed_at, e.cost_s), (1.0, 100, None));
-            r.touch("jobs/a.1", 200).unwrap();
+            r.touch(b, "jobs/a.1", 200).unwrap();
             let text = eitri::read_string(b, &t.path().join(FILE), eitri::SMALL_FILE).unwrap();
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(v["version"], VERSION);
@@ -1173,11 +1184,11 @@ mod tests {
             );
             {
                 let mut r = Register::open(b, t.path()).unwrap();
-                r.set_policy(&policy).unwrap();
-                r.observe(ItemKind::Cache, 100, 50).unwrap();
-                r.record_borrow("pool/p/private/author/tc/out", Borrow::Cold, 30.0)
+                r.set_policy(b, &policy).unwrap();
+                r.observe(b, ItemKind::Cache, 100, 50).unwrap();
+                r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Cold, 30.0)
                     .unwrap();
-                r.record_borrow("pool/p/private/author/tc/out", Borrow::Warm, 5.0)
+                r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Warm, 5.0)
                     .unwrap();
             }
             let again = Register::open(b, t.path()).unwrap();
@@ -1208,16 +1219,20 @@ mod tests {
             }
             eitri::replace_file(b, &root.join("telemetry/2026-12-01.bin"), b"x").unwrap();
             let mut r = Register::open(b, root).unwrap();
-            crate::sync::mirror::register(&mut r, "repo1", 500).unwrap();
+            crate::sync::mirror::register(b, &mut r, "repo1", 500).unwrap();
             let bundle = |name: &str, at: u64| crate::serve::cleanup::Bundle {
                 name: name.into(),
                 in_use: false,
                 mtime: std::time::UNIX_EPOCH + Duration::from_secs(at),
             };
-            crate::serve::cleanup::register_bundles(&mut r, &[bundle("v1", 10), bundle("v2", 20)])
-                .unwrap();
+            crate::serve::cleanup::register_bundles(
+                b,
+                &mut r,
+                &[bundle("v1", 10), bundle("v2", 20)],
+            )
+            .unwrap();
             let days = crate::serve::telemetry_store::Store::at(&root.join("telemetry"))
-                .register_days(&mut r)
+                .register_days(b, &mut r)
                 .unwrap();
             assert_eq!(days, 1);
             let kind = |id: &str| r.get(id).map(|(i, rel)| (i.kind, rel));
@@ -1237,7 +1252,7 @@ mod tests {
                     PathBuf::from("telemetry/2026-12-01.bin")
                 ))
             );
-            let unknown = r.reconcile();
+            let unknown = r.reconcile(b);
             assert!(unknown.contains(&PathBuf::from("git/stray")), "{unknown:?}");
             assert!(
                 unknown.contains(&PathBuf::from("pool/q/private/author/tc/out/o9")),
@@ -1289,8 +1304,12 @@ mod tests {
                     AsRef::<[u8]>::as_ref(&vec![1u8; kib << 10]),
                 )
                 .unwrap();
-                r.add(item(&format!("slot:s{i}"), ItemKind::Slot), Path::new(&rel))
-                    .unwrap();
+                r.add(
+                    b,
+                    item(&format!("slot:s{i}"), ItemKind::Slot),
+                    Path::new(&rel),
+                )
+                .unwrap();
             }
             assert_eq!(r.p95(ItemKind::Slot), 0, "nothing is sized yet");
             assert_eq!(r.measure(b, Duration::from_secs(3600)), 4);
@@ -1303,7 +1322,7 @@ mod tests {
             );
             assert_eq!(r.p95(ItemKind::BuildDir), 0, "no build dir is sized");
             // a fifth, never sized, is no zero in the figures
-            r.add(item("slot:new", ItemKind::Slot), Path::new("slots/new"))
+            r.add(b, item("slot:new", ItemKind::Slot), Path::new("slots/new"))
                 .unwrap();
             assert_eq!(r.p95(ItemKind::Slot), biggest);
         })
@@ -1327,7 +1346,7 @@ mod tests {
                     AsRef::<[u8]>::as_ref(&vec![7u8; 64 << 10]),
                 )
                 .unwrap();
-                r.add(item(&rel, ItemKind::JobFolder), Path::new(&rel))
+                r.add(b, item(&rel, ItemKind::JobFolder), Path::new(&rel))
                     .unwrap();
             }
             std::os::unix::fs::symlink("/usr", root.join("jobs/a.1/out")).unwrap();
@@ -1366,6 +1385,7 @@ mod tests {
                         .unwrap();
                 }
                 r.add(
+                    b,
                     item(&format!("build:s{d}"), ItemKind::BuildDir),
                     Path::new(&rel),
                 )

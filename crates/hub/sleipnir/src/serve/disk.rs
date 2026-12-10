@@ -531,7 +531,7 @@ impl Ctx {
             budget_bytes: None,
             trust: key.trust,
         };
-        let added = Register::open(b, &self.cfg.root).and_then(|mut r| r.add(item, rel));
+        let added = Register::open(b, &self.cfg.root).and_then(|mut r| r.add(b, item, rel));
         super::note("the disk register", added);
     }
 
@@ -540,7 +540,7 @@ impl Ctx {
         let key = SlotFamily::of(spec);
         let p = slot::paths(&self.cfg.root, &key, n);
         let added = Register::open(b, &self.cfg.root)
-            .and_then(|mut r| slot::register(&mut r, &p, &key, n, epoch_s()));
+            .and_then(|mut r| slot::register(b, &mut r, &p, &key, n, epoch_s()));
         super::note("the disk register", added);
     }
 
@@ -573,7 +573,7 @@ impl Ctx {
         {
             item.bytes = own;
             item.last_used = epoch_s();
-            super::note("the disk register", reg.add(item, &rel_kept));
+            super::note("the disk register", reg.add(b, item, &rel_kept));
         }
         gib(own + build)
     }
@@ -627,7 +627,7 @@ impl Ctx {
         let df = self.platform.df(b, root).ok();
         let mut gone = vec![];
         if let Ok(mut reg) = Register::open(b, root) {
-            for rel in reg.reconcile() {
+            for rel in reg.reconcile(b) {
                 annall::eline!(
                     "sleipnir serve: the disk register doesn't know {}: reported, kept",
                     rel.display()
@@ -729,19 +729,19 @@ impl Ctx {
         let df = self.platform.df(b2, root).ok()?;
         let policy = self.disk_policy_for(b2, df.total);
         // what slots left under `slots-target/` from before is registered idle and goes at the next pass
-        if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
+        if let Err(e) = outputs::register_legacy_targets(b2, &mut reg, epoch_s()) {
             annall::eline!("sleipnir serve: the legacy build dirs: {e}");
         }
         // the runner bundles and the telemetry day files are items too (spec §12)
         let bundles = super::cleanup::bundles(root);
         super::note(
             "the disk register",
-            super::cleanup::register_bundles(&mut reg, &bundles),
+            super::cleanup::register_bundles(b2, &mut reg, &bundles),
         );
         super::note(
             "the disk register",
             super::telemetry_store::Store::at(&root.join("telemetry"))
-                .register_days(&mut reg)
+                .register_days(b2, &mut reg)
                 .map(|_| ()),
         );
         // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
@@ -1188,7 +1188,7 @@ fn run_pass(
         pins: &added,
         evicting,
     };
-    sg::carry_out_told(&mut reg, plan, &mut told, m)
+    sg::carry_out_told(b, &mut reg, plan, &mut told, m)
 }
 
 #[cfg(test)]
@@ -1239,6 +1239,7 @@ mod tests {
             }
             std::fs::create_dir_all(t.path().join("jobs/x1")).unwrap();
             reg.add(
+                b,
                 item("jobs/x1".into(), ItemKind::JobFolder),
                 Path::new("jobs/x1"),
             )
@@ -1302,6 +1303,7 @@ mod tests {
             .unwrap();
             part.commit(b, &mut reg, 0).unwrap();
             reg.add(
+                b,
                 sg::image_item(&image_id, "localhost/p-image", "p", 0),
                 Path::new(""),
             )
@@ -1314,6 +1316,7 @@ mod tests {
             );
             std::fs::create_dir_all(t.path().join("cache/c")).unwrap();
             reg.add(
+                b,
                 DiskItem {
                     bytes: 50 * sg::GB,
                     ..item("cache:c".into(), ItemKind::Cache)
@@ -1450,6 +1453,7 @@ mod tests {
             let mut reg = Register::open(b, t.path()).unwrap();
             std::fs::create_dir_all(t.path().join("jobs/old.1")).unwrap();
             reg.add(
+                b,
                 DiskItem {
                     bytes: GB,
                     last_used: 1,
@@ -1476,7 +1480,7 @@ mod tests {
                 stop_floor: 33 * GB,
                 ..builtin(500 * GB)
             };
-            reg.set_policy(&hubs).unwrap();
+            reg.set_policy(b, &hubs).unwrap();
             assert_eq!(
                 reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated),
                 hubs
@@ -1501,7 +1505,7 @@ mod tests {
             }
             let mut reg = Register::open(b, t.path()).unwrap();
             let n = super::super::telemetry_store::Store::at(&dir)
-                .register_days(&mut reg)
+                .register_days(b, &mut reg)
                 .unwrap();
             assert_eq!(n, 2);
             let (old, rel) = reg.get("telemetry:2026-11-01.bin").expect("registered");

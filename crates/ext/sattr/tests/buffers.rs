@@ -136,7 +136,7 @@ fn luau_edit_lands_as_an_event_by_the_extension_writer() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
+        let path = file(b, &sb, "a.txt", "hello");
         let owner = Owner::default();
         let api = editor_over(&owner);
         let writer = WriterId([7; 16]);
@@ -175,7 +175,7 @@ fn luau_edit_lands_as_an_event_by_the_extension_writer() {
 fn an_extension_with_no_writer_from_the_registry_cannot_edit() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let path = file(&sb, "a.txt", "hello");
+        let path = file(b, &sb, "a.txt", "hello");
         let owner = Owner::default();
         let api = editor_over(&owner);
         let doc = owner.add_doc(Document::open_file(b, &path, false).expect("open"));
@@ -223,8 +223,8 @@ fn an_editor_with_no_documents_answers_unavailable() {
 fn a_read_only_document_and_a_bad_range_are_refused_not_raised() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let path = file(&sb, "a.txt", "hello");
-        let other = file(&sb, "b.txt", "abc");
+        let path = file(b, &sb, "a.txt", "hello");
+        let other = file(b, &sb, "b.txt", "abc");
         let owner = Owner::default();
         let api = editor_over(&owner);
         saman::lock(&api).assign_extension_writer("shout", WriterId([7; 16]));
@@ -257,7 +257,7 @@ fn a_read_only_document_and_a_bad_range_are_refused_not_raised() {
 fn an_insert_of_more_than_the_read_limit_is_refused() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let path = file(&sb, "a.txt", "hello");
+        let path = file(b, &sb, "a.txt", "hello");
         let owner = Owner::default();
         let api = editor_over(&owner);
         saman::lock(&api).assign_extension_writer("shout", WriterId([7; 16]));
@@ -282,7 +282,7 @@ fn an_insert_of_more_than_the_read_limit_is_refused() {
 fn a_view_answers_with_the_users_cursors_and_rows() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
-    let path = file(&sb, "a.txt", "one\ntwo\nthree\n");
+    let path = file(b, &sb, "a.txt", "one\ntwo\nthree\n");
     let owner = Owner::default();
     let api = editor_over(&owner);
     let d = Document::open_file(b, &path, false).expect("open");

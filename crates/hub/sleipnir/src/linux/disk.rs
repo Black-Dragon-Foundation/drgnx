@@ -313,7 +313,7 @@ mod tests {
                 stop_floor: 33 * GB,
                 ..builtin(500 * GB)
             };
-            reg.set_policy(&hubs).unwrap();
+            reg.set_policy(b, &hubs).unwrap();
             assert_eq!(stop_floor(b, t.path(), 500 * GB), 33 * GB);
         })
         .unwrap();

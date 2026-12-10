@@ -479,7 +479,7 @@ pub fn head_of(b2: &saman::Blocking, worktree: &Path) -> Option<String> {
         rustix::fs::Mode::empty(),
     )
     .ok()?;
-    let dot = open_beneath(wt.as_fd(), Path::new(".git"), Kind::Any).ok()?;
+    let dot = open_beneath(b2, wt.as_fd(), Path::new(".git"), Kind::Any).ok()?;
     // the folder HEAD is in, and the one the refs are in (the same unless a linked worktree)
     let (gitdir, common) = if dot.is_dir {
         (dot.fd, None)
@@ -618,7 +618,11 @@ pub struct Restored {
 }
 
 /// REL's missing folders made beneath DIR, one component at a time through `eitri` (a link in any is refused).
-fn make_parents(dir: std::os::fd::BorrowedFd<'_>, rel: &Path) -> Result<(), eitri::FsError> {
+fn make_parents(
+    b: &saman::Blocking,
+    dir: std::os::fd::BorrowedFd<'_>,
+    rel: &Path,
+) -> Result<(), eitri::FsError> {
     use eitri::{FsError, Kind, open_beneath};
     use std::os::fd::AsFd;
     let Some(parent) = rel.parent() else {
@@ -627,7 +631,7 @@ fn make_parents(dir: std::os::fd::BorrowedFd<'_>, rel: &Path) -> Result<(), eitr
     let mut at = PathBuf::new();
     for c in parent.components() {
         let next = at.join(c);
-        match open_beneath(dir, &next, Kind::Dir) {
+        match open_beneath(b, dir, &next, Kind::Dir) {
             Ok(_) => {}
             Err(FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 let here = if at.as_os_str().is_empty() {
@@ -635,7 +639,7 @@ fn make_parents(dir: std::os::fd::BorrowedFd<'_>, rel: &Path) -> Result<(), eitr
                 } else {
                     at.as_path()
                 };
-                let base = open_beneath(dir, here, Kind::Dir)?;
+                let base = open_beneath(b, dir, here, Kind::Dir)?;
                 rustix::fs::mkdirat(
                     base.fd.as_fd(),
                     c.as_os_str(),
@@ -778,11 +782,11 @@ pub fn restore_into(
             0 => eitri::remove_beneath(b2, dir, &c.path),
             0o100644 | 0o100755 => bytes().and_then(|b| {
                 make_parents(dir, &c.path)?;
-                eitri::write_regular(dir, &c.path, &b, c.to_mode & 0o777)
+                eitri::write_regular(b, dir, &c.path, &b, c.to_mode & 0o777)
             }),
             0o120000 => bytes().and_then(|b| {
                 make_parents(dir, &c.path)?;
-                eitri::symlink_beneath(dir, &c.path, &b)
+                eitri::symlink_beneath(b, dir, &c.path, &b)
             }),
             0o160000 => {
                 r.skipped.push((c.path, "gitlink".into()));

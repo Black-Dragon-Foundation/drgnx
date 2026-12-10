@@ -1432,7 +1432,7 @@ fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64)
     };
     Register::open(b, &root)
         .unwrap()
-        .add(item, Path::new(rel))
+        .add(b, item, Path::new(rel))
         .unwrap();
 }
 
@@ -1615,6 +1615,7 @@ fn image_artifact(b: &saman::Blocking, d: &Path) -> (String, String) {
     .unwrap();
     part.commit(b, &mut reg, 0).unwrap();
     reg.add(
+        b,
         DiskItem {
             bytes: 10 * GB,
             ..crate::sync::guard::image_item(&image_id, "localhost/p-image", "p", 0)
@@ -1741,7 +1742,7 @@ fn the_disk_report_carries_classes_and_changed_items() {
         let root = d.path().join("root");
         Register::open(b, &root)
             .unwrap()
-            .remove("artifacts/x")
+            .remove(b, "artifacts/x")
             .unwrap();
         put(b, d.path(), "artifacts/z", ItemKind::Artifact, 0);
         assert!(s.disk_report() == Next::Go);
@@ -1950,7 +1951,7 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
         let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
         let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
         one.max_folders = 1;
-        reg.set_policy(&one).unwrap();
+        reg.set_policy(b, &one).unwrap();
         drop(reg);
         let mut spec = super::tests_spec();
         spec.derived.outputs = vec![forseti::OutputDecl {

@@ -40,8 +40,9 @@ fn exists(p: &Path) -> Option<()> {
     p.exists().then_some(())
 }
 
-fn boot_id() -> String {
+fn boot_id(b: &saman::Blocking) -> String {
     eitri::read_string(
+        b,
         std::path::Path::new("/proc/sys/kernel/random/boot_id"),
         eitri::SMALL_FILE,
     )
@@ -63,56 +64,63 @@ fn now_s() -> u64 {
 #[test]
 #[ignore = "runner-host"]
 fn child_admits() {
-    let Ok(dir) = std::env::var("SLEIPNIR_ADMIT_DIR") else {
-        return;
-    };
-    let dir = PathBuf::from(dir);
-    let name = std::env::var("SLEIPNIR_ADMIT_NAME").unwrap();
-    let (budget, need): (u64, u64) = (3000, 2000);
-    let rs = Reservations::at(&dir.join("run"));
-    let me = std::process::id();
-    let start = reserve::start_time(me).unwrap();
-    let mark = |what: &str| {
-        eitri::replace_file(
-            std::path::Path::new(&dir.join(format!("{name}.{what}"))),
-            b"",
-        )
-        .unwrap()
-    };
-    rs.with_admit_lock(|| {
-        mark("inside");
-        skuld::wait_until("the test's go", 60, || {
-            exists(&dir.join(format!("{name}.go")))
+    saman::entry(|b| {
+        let Ok(dir) = std::env::var("SLEIPNIR_ADMIT_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let name = std::env::var("SLEIPNIR_ADMIT_NAME").unwrap();
+        let (budget, need): (u64, u64) = (3000, 2000);
+        let rs = Reservations::at(&dir.join("run"));
+        let me = std::process::id();
+        let start = reserve::start_time(b, me).unwrap();
+        let mark = |what: &str| {
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&dir.join(format!("{name}.{what}"))),
+                b"",
+            )
+            .unwrap()
+        };
+        rs.with_admit_lock(b, || {
+            mark("inside");
+            skuld::wait_until("the test's go", 60, || {
+                exists(&dir.join(format!("{name}.go")))
+            });
+            let others = rs.read_others(&name);
+            let used = forseti::count_others(
+                &others,
+                &boot_id(b),
+                &|pid, t| reserve::alive(b, pid, t),
+                &name,
+                now_s(),
+            );
+            if used + need <= budget {
+                rs.put(
+                    b,
+                    &Reservation {
+                        scheduler: name.clone(),
+                        pid: me,
+                        boot_id: boot_id(b),
+                        start_time: start,
+                        job: "j1".into(),
+                        reserve_mib: need,
+                        current_mib: 0,
+                        expires: now_s() + 3600,
+                    },
+                )
+                .unwrap();
+                mark("admitted");
+            } else {
+                mark("refused");
+            }
+        })
+        .unwrap();
+        skuld::wait_until("the test's exit", 120, || {
+            exists(&dir.join(format!("{name}.exit")))
         });
-        let others = rs.read_others(&name);
-        let used = forseti::count_others(
-            &others,
-            &boot_id(),
-            &|pid, t| reserve::alive(pid, t),
-            &name,
-            now_s(),
-        );
-        if used + need <= budget {
-            rs.put(&Reservation {
-                scheduler: name.clone(),
-                pid: me,
-                boot_id: boot_id(),
-                start_time: start,
-                job: "j1".into(),
-                reserve_mib: need,
-                current_mib: 0,
-                expires: now_s() + 3600,
-            })
-            .unwrap();
-            mark("admitted");
-        } else {
-            mark("refused");
-        }
     })
     .unwrap();
-    skuld::wait_until("the test's exit", 120, || {
-        exists(&dir.join(format!("{name}.exit")))
-    });
 }
 
 /// [C] Two schedulers admit against one budget that fits one job: the second can't even look while the first holds
@@ -121,61 +129,64 @@ fn child_admits() {
 #[test]
 #[ignore = "runner-host"]
 fn two_admissions_in_one_second_cannot_both_fit() {
-    let d = tempfile::tempdir().unwrap();
-    let dir = d.path().to_str().unwrap().to_string();
-    let f = |n: &str| d.path().join(n);
-    let mut a = child(
-        "child_admits",
-        &[
-            ("SLEIPNIR_ADMIT_DIR", &dir),
-            ("SLEIPNIR_ADMIT_NAME", "sched-a"),
-        ],
-    );
-    skuld::wait_until("a inside the lock", 60, || exists(&f("sched-a.inside")));
-    let mut b = child(
-        "child_admits",
-        &[
-            ("SLEIPNIR_ADMIT_DIR", &dir),
-            ("SLEIPNIR_ADMIT_NAME", "sched-b"),
-        ],
-    );
-    skuld::window(
-        Duration::from_millis(500),
-        "b gets inside while a holds the lock",
-    );
-    assert!(
-        !f("sched-b.inside").exists(),
-        "b was inside the lock while a held it"
-    );
-    eitri::replace_file(std::path::Path::new(&f("sched-a.go")), b"").unwrap();
-    skuld::wait_until("a decided", 60, || {
-        exists(&f("sched-a.admitted")).or(exists(&f("sched-a.refused")))
-    });
-    skuld::wait_until("b inside the lock", 60, || exists(&f("sched-b.inside")));
-    eitri::replace_file(std::path::Path::new(&f("sched-b.go")), b"").unwrap();
-    skuld::wait_until("b decided", 60, || {
-        exists(&f("sched-b.admitted")).or(exists(&f("sched-b.refused")))
-    });
-    let admitted: Vec<&str> = ["sched-a", "sched-b"]
-        .into_iter()
-        .filter(|n| f(&format!("{n}.admitted")).exists())
-        .collect();
-    assert_eq!(
-        admitted,
-        ["sched-a"],
-        "one admission fits the budget, and it is the first"
-    );
-    assert!(f("sched-b.refused").exists());
-    let held: u64 = Reservations::at(&f("run"))
-        .read_others("nobody")
-        .iter()
-        .map(|r| r.reserve_mib)
-        .sum();
-    assert!(held <= 3000, "{held} MiB admitted against 3000");
-    for n in ["sched-a", "sched-b"] {
-        eitri::replace_file(std::path::Path::new(&f(&format!("{n}.exit"))), b"").unwrap();
-    }
-    assert!(a.wait().unwrap().success() && b.wait().unwrap().success());
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_str().unwrap().to_string();
+        let f = |n: &str| d.path().join(n);
+        let mut a = child(
+            "child_admits",
+            &[
+                ("SLEIPNIR_ADMIT_DIR", &dir),
+                ("SLEIPNIR_ADMIT_NAME", "sched-a"),
+            ],
+        );
+        skuld::wait_until("a inside the lock", 60, || exists(&f("sched-a.inside")));
+        let mut b = child(
+            "child_admits",
+            &[
+                ("SLEIPNIR_ADMIT_DIR", &dir),
+                ("SLEIPNIR_ADMIT_NAME", "sched-b"),
+            ],
+        );
+        skuld::window(
+            Duration::from_millis(500),
+            "b gets inside while a holds the lock",
+        );
+        assert!(
+            !f("sched-b.inside").exists(),
+            "b was inside the lock while a held it"
+        );
+        eitri::replace_file(b2, std::path::Path::new(&f("sched-a.go")), b"").unwrap();
+        skuld::wait_until("a decided", 60, || {
+            exists(&f("sched-a.admitted")).or(exists(&f("sched-a.refused")))
+        });
+        skuld::wait_until("b inside the lock", 60, || exists(&f("sched-b.inside")));
+        eitri::replace_file(b2, std::path::Path::new(&f("sched-b.go")), b"").unwrap();
+        skuld::wait_until("b decided", 60, || {
+            exists(&f("sched-b.admitted")).or(exists(&f("sched-b.refused")))
+        });
+        let admitted: Vec<&str> = ["sched-a", "sched-b"]
+            .into_iter()
+            .filter(|n| f(&format!("{n}.admitted")).exists())
+            .collect();
+        assert_eq!(
+            admitted,
+            ["sched-a"],
+            "one admission fits the budget, and it is the first"
+        );
+        assert!(f("sched-b.refused").exists());
+        let held: u64 = Reservations::at(&f("run"))
+            .read_others("nobody")
+            .iter()
+            .map(|r| r.reserve_mib)
+            .sum();
+        assert!(held <= 3000, "{held} MiB admitted against 3000");
+        for n in ["sched-a", "sched-b"] {
+            eitri::replace_file(b2, std::path::Path::new(&f(&format!("{n}.exit"))), b"").unwrap();
+        }
+        assert!(a.wait().unwrap().success() && b.wait().unwrap().success());
+    })
+    .unwrap();
 }
 
 /// [C] A reservation counts while its process lives and stops counting once it is gone; a reused pid (another start
@@ -183,47 +194,50 @@ fn two_admissions_in_one_second_cannot_both_fit() {
 #[test]
 #[ignore = "runner-host"]
 fn a_dead_pids_reservation_is_ignored() {
-    let d = tempfile::tempdir().unwrap();
-    let rs = Reservations::at(d.path());
-    // a real process that parks on its stdin
-    let mut p = support::start(
-        &support::spec("cat", &[] as &[&str], &[]),
-        true,
-        draugr::Redirect::Inherit,
-        draugr::Redirect::Inherit,
-    );
-    let pid = p.id();
-    let start = reserve::start_time(pid).unwrap();
-    let r = |start_time: u64, job: &str| Reservation {
-        scheduler: "jobq".into(),
-        pid,
-        boot_id: boot_id(),
-        start_time,
-        job: job.into(),
-        reserve_mib: 1024,
-        current_mib: 2048,
-        expires: now_s() + 3600,
-    };
-    rs.put(&r(start, "live")).unwrap();
-    rs.put(&r(start + 1, "reused")).unwrap();
-    let count = || {
-        forseti::count_others(
-            &rs.read_others("me"),
-            &boot_id(),
-            &|p, t| reserve::alive(p, t),
-            "me",
-            now_s(),
-        )
-    };
-    assert_eq!(
-        count(),
-        2048,
-        "the live one at max(reserve, current); the reused pid not at all"
-    );
-    drop(p.stdin.take());
-    assert!(p.wait().unwrap().success());
-    assert!(!reserve::alive(pid, start));
-    assert_eq!(count(), 0);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let rs = Reservations::at(d.path());
+        // a real process that parks on its stdin
+        let mut p = support::start(
+            &support::spec("cat", &[] as &[&str], &[]),
+            true,
+            draugr::Redirect::Inherit,
+            draugr::Redirect::Inherit,
+        );
+        let pid = p.id();
+        let start = reserve::start_time(b, pid).unwrap();
+        let r = |start_time: u64, job: &str| Reservation {
+            scheduler: "jobq".into(),
+            pid,
+            boot_id: boot_id(b),
+            start_time,
+            job: job.into(),
+            reserve_mib: 1024,
+            current_mib: 2048,
+            expires: now_s() + 3600,
+        };
+        rs.put(b, &r(start, "live")).unwrap();
+        rs.put(b, &r(start + 1, "reused")).unwrap();
+        let count = || {
+            forseti::count_others(
+                &rs.read_others("me"),
+                &boot_id(b),
+                &|p, t| reserve::alive(b, p, t),
+                "me",
+                now_s(),
+            )
+        };
+        assert_eq!(
+            count(),
+            2048,
+            "the live one at max(reserve, current); the reused pid not at all"
+        );
+        drop(p.stdin.take());
+        assert!(p.wait().unwrap().success());
+        assert!(!reserve::alive(b, pid, start));
+        assert_eq!(count(), 0);
+    })
+    .unwrap();
 }
 
 // ---- the executor: the slice tree, units, job-exec ----
@@ -382,8 +396,9 @@ fn podman_run_layer(
     a
 }
 
-fn probe() -> Probe {
+fn probe(b: &saman::Blocking) -> Probe {
     Probe::system(
+        b,
         "runner",
         "sltest",
         ROOT,
@@ -434,24 +449,25 @@ fn running_pid(b: &saman::Blocking, name: &str) -> u32 {
     })
 }
 
-fn proc_file(pid: u32, f: &str) -> String {
+fn proc_file(b: &saman::Blocking, pid: u32, f: &str) -> String {
     eitri::read_string(
+        b,
         std::path::Path::new(&format!("/proc/{pid}/{f}")),
         eitri::SMALL_FILE,
     )
     .unwrap_or_default()
 }
 
-fn cgroup_of(pid: u32) -> String {
-    proc_file(pid, "cgroup")
+fn cgroup_of(b: &saman::Blocking, pid: u32) -> String {
+    proc_file(b, pid, "cgroup")
         .lines()
         .find_map(|l| l.strip_prefix("0::"))
         .unwrap_or("")
         .to_string()
 }
 
-fn status_field(pid: u32, key: &str) -> String {
-    proc_file(pid, "status")
+fn status_field(b: &saman::Blocking, pid: u32, key: &str) -> String {
+    proc_file(b, pid, "status")
         .lines()
         .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
         .unwrap_or("")
@@ -552,7 +568,7 @@ fn mtime(p: &Path) -> std::time::SystemTime {
 }
 
 fn start_job(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir) {
-    s.write(&j.dir).unwrap();
+    s.write(b, &j.dir).unwrap();
     unit::start(
         b,
         &unit_req(
@@ -583,10 +599,11 @@ fn slice_tree_takes_the_container() {
     saman::entry(|b| {
         let j = job_dir();
         slices::ensure_tree(b, ROOT, forseti::Profile::Workstation).unwrap();
-        let p = probe();
+        let p = probe(b);
         let root_dir = p.slice_dir(&format!("{ROOT}.slice"));
         assert_eq!(
             eitri::read_string(
+                b,
                 std::path::Path::new(&root_dir.join("cpu.weight")),
                 eitri::SMALL_FILE
             )
@@ -608,7 +625,7 @@ fn slice_tree_takes_the_container() {
         .unwrap();
         let pid = running_pid(b, "sltest-run-s1");
         // 1. under the job slice
-        let cg = cgroup_of(pid);
+        let cg = cgroup_of(b, pid);
         assert!(
             cg.contains("/sltest.slice/sltest-work.slice/sltest-work-s1.slice/"),
             "{cg}"
@@ -616,6 +633,7 @@ fn slice_tree_takes_the_container() {
         // 3. the root's cap
         assert_eq!(
             eitri::read_string(
+                b,
                 std::path::Path::new(&root_dir.join("memory.max")),
                 eitri::SMALL_FILE
             )
@@ -624,7 +642,7 @@ fn slice_tree_takes_the_container() {
             "1073741824"
         );
         // 4. OOM scores: the container 1000; the podman client and conmon in the unit, at 900
-        assert_eq!(proc_file(pid, "oom_score_adj").trim(), "1000");
+        assert_eq!(proc_file(b, pid, "oom_score_adj").trim(), "1000");
         let conmon: u32 = run(
             b,
             "podman",
@@ -635,15 +653,15 @@ fn slice_tree_takes_the_container() {
         let client = main_pid(b, "sltest-s1-1.service");
         for (who, q) in [("conmon", conmon), ("the podman client", client)] {
             assert!(
-                cgroup_of(q).ends_with("/sltest-work-s1.slice/sltest-s1-1.service"),
+                cgroup_of(b, q).ends_with("/sltest-work-s1.slice/sltest-s1-1.service"),
                 "{who}: {}",
-                cgroup_of(q)
+                cgroup_of(b, q)
             );
-            assert_eq!(proc_file(q, "oom_score_adj").trim(), "900", "{who}");
+            assert_eq!(proc_file(b, q, "oom_score_adj").trim(), "900", "{who}");
         }
         // 2. the cpuset, as the probe found systemd, and the direct write (the fallback) on its own
         // (a CPU the runner itself may use: a confined machine's online list is wider than its cpuset)
-        let cpu = p.cpus_usable().unwrap()[0].to_string();
+        let cpu = p.cpus_usable(b).unwrap()[0].to_string();
         let by_systemd = p.cpuset_by_systemd(b).unwrap();
         slices::set_cpus(
             b,
@@ -654,18 +672,18 @@ fn slice_tree_takes_the_container() {
         )
         .unwrap();
         assert_eq!(
-            status_field(pid, "Cpus_allowed_list"),
+            status_field(b, pid, "Cpus_allowed_list"),
             cpu,
             "systemd writes cpusets: {by_systemd}"
         );
         slices::set_cpus(b, &p.manager, &format!("{ROOT}-work.slice"), "", by_systemd).unwrap();
-        slices::direct_cpus(&p.manager, &format!("{ROOT}-work.slice"), &cpu).unwrap();
+        slices::direct_cpus(b, &p.manager, &format!("{ROOT}-work.slice"), &cpu).unwrap();
         assert_eq!(
-            status_field(pid, "Cpus_allowed_list"),
+            status_field(b, pid, "Cpus_allowed_list"),
             cpu,
             "the direct write"
         );
-        slices::direct_cpus(&p.manager, &format!("{ROOT}-work.slice"), "").unwrap();
+        slices::direct_cpus(b, &p.manager, &format!("{ROOT}-work.slice"), "").unwrap();
         slices::set_cpus(b, &p.manager, &format!("{ROOT}-work.slice"), "", true).unwrap();
         slices::stop(b, &slices::job_slice(ROOT, "s1").unwrap()).unwrap();
         stopped_with_its_slice(b, "sltest-run-s1");
@@ -687,8 +705,8 @@ fn the_island_moves_running_work_and_back() {
     saman::entry(|b| {
         let j = job_dir();
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
-        let p = probe();
-        let cpus = p.cpus_usable().unwrap();
+        let p = probe(b);
+        let cpus = p.cpus_usable(b).unwrap();
         assert!(cpus.len() >= 2, "two usable CPUs: {cpus:?}");
         let (island, rest) = (slices::cpu_list(&cpus[..1]), slices::cpu_list(&cpus[1..]));
         let all = slices::cpu_list(&cpus);
@@ -705,7 +723,7 @@ fn the_island_moves_running_work_and_back() {
         )
         .unwrap();
         let pid = main_pid(b, "sltest-i1-1.service");
-        assert_eq!(status_field(pid, "Cpus_allowed_list"), all);
+        assert_eq!(status_field(b, pid, "Cpus_allowed_list"), all);
         let part = slices::island_on(
             b,
             &p.manager,
@@ -717,13 +735,14 @@ fn the_island_moves_running_work_and_back() {
         .unwrap();
         assert!(part.is_some(), "the timing slice's partition");
         assert_eq!(
-            status_field(pid, "Cpus_allowed_list"),
+            status_field(b, pid, "Cpus_allowed_list"),
             rest,
             "work moved off the island"
         );
         let timing = p.slice_dir(&slices::timing_slice(ROOT, &island).unwrap());
         assert_eq!(
             eitri::read_string(
+                b,
                 std::path::Path::new(&timing.join("cpuset.cpus.effective")),
                 eitri::SMALL_FILE
             )
@@ -732,7 +751,7 @@ fn the_island_moves_running_work_and_back() {
             island
         );
         slices::island_on(b, &p.manager, ROOT, None, by_systemd, &said).unwrap();
-        assert_eq!(status_field(pid, "Cpus_allowed_list"), all, "and back");
+        assert_eq!(status_field(b, pid, "Cpus_allowed_list"), all, "and back");
         slices::stop(b, &slices::job_slice(ROOT, "i1").unwrap()).unwrap();
     })
     .unwrap();
@@ -747,7 +766,7 @@ fn throttle_stays_below_oomd() {
     saman::entry(|b| {
         let j = job_dir();
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
-        let p = probe();
+        let p = probe(b);
         let root = format!("{ROOT}.slice");
         let js = slices::job_slice(ROOT, "s3").unwrap();
         let (mut high, mut max) = (2048u64, 2048u64);
@@ -774,13 +793,13 @@ fn throttle_stays_below_oomd() {
         .unwrap();
         running_pid(b, "sltest-run-s3");
         let before = skuld::wait_until("the job holds 768 MiB", 120, || {
-            p.cgroup(&js).ok().filter(|s| s.current >= 768 << 20)
+            p.cgroup(b, &js).ok().filter(|s| s.current >= 768 << 20)
         });
         assert_eq!(before.oom_kill, 0);
         // the cap toward 128 MiB, one tick at a time, until the kernel steps in
         let target = 128;
         let mut steps = 0;
-        while p.cgroup(&js).map(|s| s.oom_kill).unwrap_or(0) == 0 && steps < 8 {
+        while p.cgroup(b, &js).map(|s| s.oom_kill).unwrap_or(0) == 0 && steps < 8 {
             let w = forseti::safety::cap_step(high, max, target, 1024);
             assert!(w.max <= max && w.high == target, "{w:?}");
             slices::set(b, &root, &[("MemoryHigh", format!("{}M", w.high))]).unwrap();
@@ -792,10 +811,10 @@ fn throttle_stays_below_oomd() {
             }
         }
         let after = skuld::wait_until("the kernel's OOM in the job slice", 60, || {
-            p.cgroup(&js).ok().filter(|s| s.oom_kill > 0)
+            p.cgroup(b, &js).ok().filter(|s| s.oom_kill > 0)
         });
         let full = p
-            .cgroup(&root.replace(".slice", "-work.slice"))
+            .cgroup(b, &root.replace(".slice", "-work.slice"))
             .ok()
             .and_then(|s| s.memory_pressure.full)
             .map(|f| f.avg10)
@@ -854,12 +873,12 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
         let pid = running_pid(b, "sltest-run-j1");
         let exec_pid = main_pid(b, "sltest-j1-1.service");
         assert!(
-            cgroup_of(exec_pid).ends_with("/sltest-work-j1.slice/sltest-j1-1.service"),
+            cgroup_of(b, exec_pid).ends_with("/sltest-work-j1.slice/sltest-j1-1.service"),
             "{}",
-            cgroup_of(exec_pid)
+            cgroup_of(b, exec_pid)
         );
-        assert_eq!(proc_file(exec_pid, "comm").trim(), "sleipnir");
-        assert_eq!(proc_file(exec_pid, "oom_score_adj").trim(), "900");
+        assert_eq!(proc_file(b, exec_pid, "comm").trim(), "sleipnir");
+        assert_eq!(proc_file(b, exec_pid, "oom_score_adj").trim(), "900");
         let conmon: u32 = run(
             b,
             "podman",
@@ -868,21 +887,21 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
         .parse()
         .unwrap();
         assert!(
-            cgroup_of(conmon).ends_with("/sltest-j1-1.service"),
+            cgroup_of(b, conmon).ends_with("/sltest-j1-1.service"),
             "conmon: {}",
-            cgroup_of(conmon)
+            cgroup_of(b, conmon)
         );
         assert!(
-            cgroup_of(pid).contains("/sltest-work-j1.slice/libpod-"),
+            cgroup_of(b, pid).contains("/sltest-work-j1.slice/libpod-"),
             "{}",
-            cgroup_of(pid)
+            cgroup_of(b, pid)
         );
-        assert_eq!(proc_file(pid, "oom_score_adj").trim(), "1000");
-        eitri::replace_file(std::path::Path::new(&j.source.join("go")), b"").unwrap();
+        assert_eq!(proc_file(b, pid, "oom_score_adj").trim(), "1000");
+        eitri::replace_file(b, std::path::Path::new(&j.source.join("go")), b"").unwrap();
         let r = result_of(&j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         assert!(
-            eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE)
                 .unwrap()
                 .contains("the job ran")
         );
@@ -977,7 +996,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     let j = job_dir();
     slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
     std::fs::create_dir_all(j.source.join("packages/app")).unwrap();
-    eitri::replace_file(
+    eitri::replace_file(b,
         std::path::Path::new(&j.source.join("packages/app/package.json")),
         "{}\n".as_bytes(),
     )
@@ -1087,13 +1106,13 @@ fn fleet_a_thrashing_job_ends_as_infra_thrash() {
     });
     assert_eq!(r.verdict, forseti::Verdict::Infra("thrash".into()), "{r:?}");
     assert_eq!(r.infra.as_deref(), Some("infra: thrash"));
-    let report = eitri::read_string(
+    let report = eitri::read_string(b,
         std::path::Path::new(&j.dir.join("stuck.txt")),
         eitri::SMALL_FILE,
     )
     .unwrap();
     assert!(report.contains("== memory.events"), "{report}");
-    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
+    let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     assert!(
         log.lines()
             .last()
@@ -1164,6 +1183,7 @@ fn pid_1_reaps_an_orphan() {
         let r = result_of(&j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         let zombies = eitri::read_string(
+            b,
             std::path::Path::new(&j.target.join("zombies")),
             eitri::SMALL_FILE,
         )
@@ -1188,7 +1208,7 @@ fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
         start_job(b, "sltest-h1-1", &s, &j);
         let r = result_of(&j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
-        let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
+        let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
         assert!(log.contains("from-the-stage"), "{log}");
         assert!(log.contains(&j.source.display().to_string()), "{log}");
         assert!(j.source.join("marker").exists());
@@ -1252,13 +1272,13 @@ fn a_container_job_lands_in_its_slice() {
             draugr::Redirect::Inherit,
         );
         let pid = running_pid(b, "drgnx-job-h1");
-        let cg = cgroup_of(pid);
+        let cg = cgroup_of(b, pid);
         assert!(cg.contains(&format!("/{slice}/libpod-")), "{cg}");
         let client = scope.id();
         assert!(
-            cgroup_of(client).ends_with(&format!("/{slice}/drgnx-job-h1.scope")),
+            cgroup_of(b, client).ends_with(&format!("/{slice}/drgnx-job-h1.scope")),
             "{}",
-            cgroup_of(client)
+            cgroup_of(b, client)
         );
         slices::stop(b, slice).unwrap();
         // the scope ends with its slice; its status is not what this row checks
@@ -1289,6 +1309,7 @@ fn stopped_as_stuck(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir, ru
         Some(format!("infra: stuck ({rule})").as_str())
     );
     let report = eitri::read_string(
+        b,
         std::path::Path::new(&j.dir.join("stuck.txt")),
         eitri::SMALL_FILE,
     )
@@ -1305,7 +1326,7 @@ fn stopped_as_stuck(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir, ru
     ] {
         assert!(report.contains(section), "{section}: {report}");
     }
-    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
+    let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     assert!(
         log.lines().last().is_some_and(|l| l
             .starts_with(&format!("=== stopped as stuck ({rule}, "))
@@ -1376,7 +1397,7 @@ fn progress_slow_but_printing_is_not_stopped() {
     let r = result_of(&j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     assert!(!j.dir.join("stuck.txt").exists());
-    let log = eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
+    let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     let deadline: u64 = log
         .lines()
         .find_map(|l| l.strip_prefix("deadline="))
@@ -1400,7 +1421,7 @@ fn a_keyed_job_refuses_without_swap_max_0() {
         let ran = j.dir.join("ran");
         let mut s = spec("k1", &j, vec!["touch".into(), ran.display().to_string()]);
         s.keyed = true;
-        s.write(&j.dir).unwrap();
+        s.write(b, &j.dir).unwrap();
         let dir = j.dir.display().to_string();
         let bin = sleipnir_bin();
         run(
@@ -1449,7 +1470,7 @@ fn child_starts_a_job() {
             ),
         )
         .unwrap();
-        eitri::replace_file(std::path::Path::new(&dir.join("started")), b"").unwrap();
+        eitri::replace_file(b, std::path::Path::new(&dir.join("started")), b"").unwrap();
         skuld::wait_until("the test kills the starter", 600, || None::<()>);
     })
     .unwrap();
@@ -1469,7 +1490,7 @@ fn a_job_survives_its_starter() {
             go.display()
         );
         let s = spec("v1", &j, vec!["sh".into(), "-c".into(), wait]);
-        s.write(&j.dir).unwrap();
+        s.write(b, &j.dir).unwrap();
         let mut starter = child(
             "child_starts_a_job",
             &[("SLEIPNIR_STARTER_DIR", j.dir.to_str().unwrap())],
@@ -1481,11 +1502,11 @@ fn a_job_survives_its_starter() {
             unit::active(b, "sltest-v1-1.service"),
             "the job died with its starter"
         );
-        eitri::replace_file(std::path::Path::new(&go), b"").unwrap();
+        eitri::replace_file(b, std::path::Path::new(&go), b"").unwrap();
         let r = result_of(&j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         assert!(
-            eitri::read_string(std::path::Path::new(&s.log), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE)
                 .unwrap()
                 .contains("finished")
         );
@@ -1510,7 +1531,7 @@ fn check_limits_passes_inside_a_fake_runner() {
         .filter_map(|k| Some((k.into(), std::env::var_os(k)?)))
         .collect();
         podman::check_limits(b, Path::new("podman"), &env, Duration::from_secs(60)).unwrap();
-        let facts = sleipnir::linux::probe::contract(b, &probe(), Path::new("podman")).unwrap();
+        let facts = sleipnir::linux::probe::contract(b, &probe(b), Path::new("podman")).unwrap();
         assert!(
             facts.linger
                 && facts
@@ -1594,6 +1615,7 @@ fn oci_and_docker_format_images_keep_their_id_through_save_and_load() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         eitri::replace_file(
+            b,
             &d.path().join("Containerfile"),
             format!("FROM {BASE}\nRUN echo placed > /placed\n").as_bytes(),
         )
@@ -1718,7 +1740,7 @@ fn grow_reaches_the_container() {
         let name = "sltest-run-g1";
         running_pid(b, name);
         skuld::wait_until("the container's fill", 120, || {
-            eitri::read_string(std::path::Path::new(&log), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&log), eitri::SMALL_FILE)
                 .ok()
                 .filter(|l| l.contains("filled"))
                 .map(|_| ())
@@ -1729,7 +1751,7 @@ fn grow_reaches_the_container() {
             container: name.into(),
             machine: "runner".into(),
             cap_mib: 64,
-            current_mib: resize::current_mib(&cg).unwrap(),
+            current_mib: resize::current_mib(b, &cg).unwrap(),
             max_mib: 128,
         };
         assert!(job.current_mib >= 56, "{job:?}");
@@ -1743,7 +1765,7 @@ fn grow_reaches_the_container() {
         let scope = resize::scope_of(&cg).expect("the container's scope");
         let bytes = |mib: u64| (mib * 1024 * 1024).to_string();
         let read = |f: &str| {
-            eitri::read_string(std::path::Path::new(&cg.join(f)), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&cg.join(f)), eitri::SMALL_FILE)
                 .unwrap()
                 .trim()
                 .to_string()
@@ -1770,7 +1792,7 @@ fn grow_reaches_the_container() {
         assert_eq!(read("memory.swap.max"), "0");
         let grown = resize::Sized {
             cap_mib: 128,
-            current_mib: resize::current_mib(&cg).unwrap(),
+            current_mib: resize::current_mib(b, &cg).unwrap(),
             ..job.clone()
         };
         assert!(resize::shrink(&grown, 32).is_err());

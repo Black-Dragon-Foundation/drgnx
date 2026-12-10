@@ -695,6 +695,7 @@ mod serve {
             assert!(!a.hello().0, "linger reported on the second hello");
             let share = std::env::var("DRGNX_FLEET_SHARE").unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&PathBuf::from(share).join("enable-linger")),
                 b"",
             )

@@ -566,7 +566,9 @@ mod listed {
                 ("src/secret_key.rs", "fn hidden_fn() {}\n"),
                 ("src/skip.rs", "fn skipped_fn() {}\n"),
             ] {
-                eitri::replace_file(&dir.path().join(p), c.as_bytes()).unwrap();
+                eitri::replace_file_async(&dir.path().join(p), c.as_bytes())
+                    .await
+                    .unwrap();
             }
             git(dir.path(), &["add", "-A"]);
             git(dir.path(), &["commit", "-q", "-m", "one"]);

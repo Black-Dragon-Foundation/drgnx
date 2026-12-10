@@ -51,8 +51,8 @@ mod git {
         assert!(out.status.success(), "{args:?}: {}", out.stderr_text());
     }
 
-    fn script(at: &Path, body: &str) {
-        hlaup::write(at, body).unwrap();
+    fn script(b: &saman::Blocking, at: &Path, body: &str) {
+        hlaup::write(b, at, body).unwrap();
     }
 
     // [D] pure (real git behind a recording fake; no clock, no other process waited on)
@@ -71,8 +71,10 @@ mod git {
             let repo = t.join("repo");
             fs::create_dir(&repo).unwrap();
             real_git(b2, &repo, &git, &["init", "-q"]);
-            eitri::replace_file(std::path::Path::new(&repo.join("a")), "a\n".as_bytes()).unwrap();
+            eitri::replace_file(b2, std::path::Path::new(&repo.join("a")), "a\n".as_bytes())
+                .unwrap();
             eitri::replace_file(
+                b2,
                 std::path::Path::new(&repo.join(".gitignore")),
                 "cache/\n".as_bytes(),
             )
@@ -80,12 +82,14 @@ mod git {
             real_git(b2, &repo, &git, &["add", "-A"]);
             real_git(b2, &repo, &git, &["commit", "-qm", "one"]);
             eitri::replace_file(
+                b2,
                 std::path::Path::new(&repo.join("a")),
                 "a in the overlay\n".as_bytes(),
             )
             .unwrap();
             fs::create_dir(repo.join("cache")).unwrap();
             eitri::replace_file(
+                b2,
                 std::path::Path::new(&repo.join("cache/x")),
                 "x\n".as_bytes(),
             )
@@ -93,6 +97,7 @@ mod git {
             let global = t.join("home/.gitconfig");
             fs::create_dir_all(global.parent().unwrap()).unwrap();
             eitri::replace_file(
+                b2,
                 std::path::Path::new(&global),
                 "[core]\n\texcludesFile = /dev/null\n".as_bytes(),
             )
@@ -103,6 +108,7 @@ mod git {
             let log = t.join("git.log");
             // the hardened git runs with a closed environment, so the wrapper carries its two paths itself
             script(
+                b2,
                 &bin.join("git"),
                 &format!(
                     "#!/bin/sh\n{{ echo CALL; for a in \"$@\"; do printf 'ARG %s\\n' \"$a\"; done; \
@@ -115,6 +121,7 @@ mod git {
             let marker = t.join("marker");
             let monitor = t.join("monitor.sh");
             script(
+                b2,
                 &monitor,
                 &format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
             );
@@ -172,7 +179,8 @@ mod git {
             assert_eq!(fs::read(p.slot.join("a")).unwrap(), b"a in the overlay\n");
             assert_eq!(fs::read(p.slot.join("cache/x")).unwrap(), b"x\n");
 
-            let text = eitri::read_string(std::path::Path::new(&log), eitri::SMALL_FILE).unwrap();
+            let text =
+                eitri::read_string(b2, std::path::Path::new(&log), eitri::SMALL_FILE).unwrap();
             let calls: Vec<&str> = text.split("CALL\n").filter(|c| !c.is_empty()).collect();
             assert!(
                 calls.len() >= 10,

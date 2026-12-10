@@ -9,8 +9,9 @@ use hrafn::{Lang, classify};
 use std::fmt::Write;
 use std::path::PathBuf;
 
-fn fixture(name: &str) -> String {
+fn fixture(b: &saman::Blocking, name: &str) -> String {
     eitri::read_string(
+        b,
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/langs")
             .join(name),
@@ -74,7 +75,7 @@ fn a_dot_h_is_cpp_when_its_text_is_and_c_otherwise() {
 #[test]
 fn cpp_symbols_classes_templates_namespaces_methods_and_macros() {
     saman::entry(|b| {
-        let text = fixture("cache.cpp");
+        let text = fixture(b, "cache.cpp");
         let (_, symbols) = chunk_file(
             b,
             crate::set(),
@@ -159,7 +160,7 @@ fn cpp_references_are_calls_constructions_and_bases() {
 #[test]
 fn cpp_chunks_and_their_vector_keys_stay_as_designed() {
     saman::entry(|b2| {
-        let text = fixture("cache.cpp");
+        let text = fixture(b2, "cache.cpp");
         let (chunks, symbols) = chunk_file(
             b2,
             crate::set(),
@@ -194,10 +195,10 @@ fn cpp_chunks_and_their_vector_keys_stay_as_designed() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/golden/chunks-cpp.golden");
         if !path.exists() {
-            eitri::replace_file(&path, out.as_bytes()).unwrap();
+            eitri::replace_file(b2, &path, out.as_bytes()).unwrap();
             panic!("chunks-cpp.golden was missing and is written now: read it, then commit it");
         }
-        assert_eq!(eitri::read_string(&path, 4 << 20).unwrap(), out);
+        assert_eq!(eitri::read_string(b2, &path, 4 << 20).unwrap(), out);
     })
     .unwrap();
 }

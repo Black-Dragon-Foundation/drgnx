@@ -259,6 +259,7 @@ impl PartDir {
             .to_path_buf();
         let id = item_id(self.variant, &self.project, &self.key);
         reg.add(
+            b,
             DiskItem {
                 id: id.clone(),
                 kind: ItemKind::Artifact,
@@ -274,10 +275,10 @@ impl PartDir {
             &rel,
         )?;
         if let Some(c) = self.cost_s {
-            reg.transition(&id, Change::Cost(c), now)?;
+            reg.transition(b, &id, Change::Cost(c), now)?;
         }
         // its content digest, once: the inventory and the `committed` frame read it from the register
-        reg.transition(&id, Change::Digest(content_digest(&self.done)?), now)?;
+        reg.transition(b, &id, Change::Digest(content_digest(&self.done)?), now)?;
         Ok(self.done.clone())
     }
 }

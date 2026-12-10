@@ -805,6 +805,7 @@ pub fn hold_for_job(b2: &saman::Blocking, dir: &Path) -> villa::Result<Option<He
 /// Instance N of slot family KEY (its directories P, under REG's runner folder) in the disk register, used at NOW: on
 /// lease and on every use, so the guard ages it from its last job (`slot:<id>-<n>`).
 pub fn register(
+    b: &saman::Blocking,
     reg: &mut Register,
     p: &SlotPaths,
     key: &SlotFamily,
@@ -819,6 +820,7 @@ pub fn register(
         .map_err(|_| villa::Error::refused("a slot outside the runner folder"))?
         .to_path_buf();
     reg.add(
+        b,
         DiskItem {
             id: format!("slot:{id}"),
             kind: ItemKind::Slot,
@@ -1354,8 +1356,8 @@ mod tests {
             let k = key("w");
             let p = paths(&root, &k, 1);
             let mut reg = Register::open(b, &root).unwrap();
-            register(&mut reg, &p, &k, 1, 100).unwrap();
-            register(&mut reg, &p, &k, 1, 500).unwrap();
+            register(b, &mut reg, &p, &k, 1, 100).unwrap();
+            register(b, &mut reg, &p, &k, 1, 500).unwrap();
             let id = k.instance_id(1);
             let (slot, rel) = reg.get(&format!("slot:{id}")).unwrap();
             assert_eq!(
@@ -1373,7 +1375,7 @@ mod tests {
             assert_eq!(reg.items().len(), 1);
             // a slot whose paths are not under the register's folder is refused
             let elsewhere = paths(&t.path().join("other"), &k, 1);
-            assert!(register(&mut reg, &elsewhere, &k, 1, 600).is_err());
+            assert!(register(b, &mut reg, &elsewhere, &k, 1, 600).is_err());
         })
         .unwrap();
     }

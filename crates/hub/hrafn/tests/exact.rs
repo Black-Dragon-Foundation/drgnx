@@ -19,10 +19,10 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn write(root: &Path, rel: &str, bytes: &[u8]) {
+fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(&p, bytes).unwrap();
+    eitri::replace_file(b, &p, bytes).unwrap();
 }
 
 const ALLOW_ALL: fn(&str) -> bool = |_| true;

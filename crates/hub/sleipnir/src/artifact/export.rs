@@ -98,6 +98,7 @@ impl Write for Counted<'_> {
 /// Makes the staging file of image artifact KEY of PROJECT and VARIANT: SAVE writes the archive at the path it is
 /// given, and the file is added to REG as its own item at NOW.
 pub fn stage_image(
+    b: &saman::Blocking,
     reg: &mut Register,
     project: &str,
     variant: Variant,
@@ -105,12 +106,13 @@ pub fn stage_image(
     save: &dyn Fn(&Path) -> villa::Result<()>,
     now: u64,
 ) -> villa::Result<Staged> {
-    stage(reg, project, variant, "image", key, save, now)
+    stage(b, reg, project, variant, "image", key, save, now)
 }
 
 /// Makes the staging file of artifact KEY of PROJECT, VARIANT and KIND: WRITE writes the stream (a folder's tar, an
 /// image's archive) at the path it is given, which no file holds then; the file is added to REG as its own item at NOW.
 pub fn stage(
+    b: &saman::Blocking,
     reg: &mut Register,
     project: &str,
     variant: Variant,
@@ -138,6 +140,7 @@ pub fn stage(
     let total = std::fs::metadata(&path).map_err(|e| io(&path, e))?.len();
     let id = staging_id(variant, project, key);
     reg.transition(
+        b,
         &id,
         Change::Add {
             item: DiskItem {
@@ -170,8 +173,8 @@ pub fn tar_into(b: &saman::Blocking, dir: &Path, at: &Path) -> villa::Result<()>
 }
 
 /// The staging file STAGED goes with its item, once its copy ended (a resume makes it again).
-pub fn unstage(reg: &mut Register, staged: &Staged) {
-    if let Err(e) = reg.remove(&staged.id) {
+pub fn unstage(b: &saman::Blocking, reg: &mut Register, staged: &Staged) {
+    if let Err(e) = reg.remove(b, &staged.id) {
         tracing::warn!(id = %staged.id, error = %e, "the export's staging item stays");
     }
     if let Err(e) = std::fs::remove_file(&staged.path)
@@ -188,19 +191,25 @@ fn holder(copy: &str) -> String {
 
 /// Copy COPY reads item ID (an artifact, or its staging file) from NOW: the item is held (`active`), so the guard never
 /// plans it and refuses an order for it, until [`release`]. An item another copy holds stays held.
-pub fn hold(reg: &mut Register, id: &str, copy: &str, now: u64) -> villa::Result<()> {
+pub fn hold(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    copy: &str,
+    now: u64,
+) -> villa::Result<()> {
     if let Some(ItemState::Held { .. }) = reg.state(id) {
         return Ok(());
     }
-    reg.transition(id, Change::State(Event::Hold(holder(copy))), now)
+    reg.transition(b, id, Change::State(Event::Hold(holder(copy))), now)
         .map(|_| ())
 }
 
 /// The copy that read item ID ended at NOW: the item is at rest again.
-pub fn release(reg: &mut Register, id: &str, now: u64) -> villa::Result<()> {
+pub fn release(b: &saman::Blocking, reg: &mut Register, id: &str, now: u64) -> villa::Result<()> {
     match reg.state(id) {
         Some(ItemState::Held { by }) if by.starts_with("copy ") => reg
-            .transition(id, Change::State(Event::Release), now)
+            .transition(b, id, Change::State(Event::Release), now)
             .map(|_| ()),
         _ => Ok(()),
     }
@@ -221,6 +230,7 @@ mod tests {
             let k = ArtifactKey("e".repeat(64));
             let art = item_id(Variant::Gate, "p", &k);
             reg.add(
+                b,
                 DiskItem {
                     id: art.clone(),
                     kind: ItemKind::Artifact,
@@ -240,7 +250,7 @@ mod tests {
                 eitri::replace_file(b, at, vec![7u8; 1000].as_slice())
                     .map_err(|e| villa::Error::io(format!("{e}")))
             };
-            let s = stage_image(&mut reg, "p", Variant::Gate, &k, &save, 9).unwrap();
+            let s = stage_image(b, &mut reg, "p", Variant::Gate, &k, &save, 9).unwrap();
             assert_eq!(s.id, staging_id(Variant::Gate, "p", &k));
             assert_ne!(s.id, art);
             assert_eq!(s.total, 1000);
@@ -248,7 +258,7 @@ mod tests {
             let (item, rel) = reg.get(&s.id).expect("the archive is an item");
             assert_eq!(t.path().join(rel), s.path);
             assert_eq!((item.kind, item.owner.as_str()), (ItemKind::Artifact, "p"));
-            reg.remove(&s.id).unwrap();
+            reg.remove(b, &s.id).unwrap();
             assert!(reg.get(&s.id).is_none());
             assert!(
                 reg.get(&art).is_some(),

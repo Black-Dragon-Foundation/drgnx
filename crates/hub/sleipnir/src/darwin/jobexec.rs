@@ -302,7 +302,7 @@ fn watch(
             disk::check(b, p, r, dir, None);
         }
         if tick.is_multiple_of(every) {
-            let s = memwatch::scan(me, sid, born, marker);
+            let s = memwatch::scan(b, me, sid, born, marker);
             seen.peak = seen.peak.max(s.bytes);
             if s.bytes > cap {
                 memwatch::kill_all(&s.pids);
@@ -350,7 +350,7 @@ fn watch(
         // a member lives)
         unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
     }
-    memwatch::kill_all(&memwatch::scan(me, sid, born, marker).pids);
+    memwatch::kill_all(&memwatch::scan(b, me, sid, born, marker).pids);
     if let Some(a) = awake {
         a.end();
     }

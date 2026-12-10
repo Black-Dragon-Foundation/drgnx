@@ -388,9 +388,9 @@ fn make(conn: &mut Connection) -> Result<(), Stop> {
 
 /// A file at PATH made whole as the opening of a missing file makes it (no writer started): for tests that put a
 /// `work.db` in place before the hub or a store opens it.
-pub fn make_file(path: &Path) -> villa::Result<()> {
+pub fn make_file(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
     // a name already taken is fine: the file is made whole below either way
-    eitri::create_new(path, 0o600).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::create_new(b, path, 0o600).map_err(|e| villa::Error::io(e.to_string()))?;
     let mut conn = urdr::open_scratch(path).map_err(|e| villa::Error::io(e.to_string()))?;
     make(&mut conn).map_err(|s| match s {
         Stop::Busy(t) => villa::Error::unavailable(t),

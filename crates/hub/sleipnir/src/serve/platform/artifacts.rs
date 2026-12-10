@@ -380,7 +380,7 @@ pub(super) fn prepare(
     }
     if !caches.is_empty() {
         let mut reg = Register::open(b2, root)?;
-        cache::register(&mut reg, &job, &specs, &mounts, epoch_s())?;
+        cache::register(b2, &mut reg, &job, &specs, &mounts, epoch_s())?;
     }
     for c in &spec.derived.caches {
         ctx.caches.insert(c.name.clone(), c.inside.clone());
@@ -679,6 +679,7 @@ fn image_job(
     std::fs::create_dir_all(host)
         .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
     cache::register(
+        b2,
         &mut Register::open(b2, root)?,
         &job,
         &specs,

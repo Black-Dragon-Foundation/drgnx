@@ -240,7 +240,11 @@ impl Store {
 
     /// Every day file of the folder in REG's register, kind `telemetry` (`telemetry:<name>`), last used at its day's
     /// end: the disk engine removes it once past `max-age`. Returns how many it added.
-    pub fn register_days(&self, reg: &mut crate::sync::register::Register) -> villa::Result<usize> {
+    pub fn register_days(
+        &self,
+        b: &saman::Blocking,
+        reg: &mut crate::sync::register::Register,
+    ) -> villa::Result<usize> {
         let Ok(rel_dir) = self.dir.strip_prefix(reg.root()).map(Path::to_path_buf) else {
             return Err(villa::Error::refused(
                 "the telemetry folder is outside the runner folder",
@@ -272,7 +276,7 @@ impl Store {
                 budget_bytes: None,
                 trust: forseti::JobTrust::Private,
             };
-            reg.add(item, &rel_dir.join(name))?;
+            reg.add(b, item, &rel_dir.join(name))?;
         }
         Ok(names.len())
     }

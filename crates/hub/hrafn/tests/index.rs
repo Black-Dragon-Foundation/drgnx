@@ -798,11 +798,11 @@ mod fresh {
     }
 
     /// Under the temp dir's real path: a root with a link in its path is refused (macOS's /var is one).
-    fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
+    fn repo(b: &saman::Blocking, files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         git(dir.path(), &["init", "-q"]);
         for (p, c) in files {
-            eitri::replace_file(&dir.path().join(p), c.as_bytes()).unwrap();
+            eitri::replace_file(b, &dir.path().join(p), c.as_bytes()).unwrap();
         }
         git(dir.path(), &["add", "-A"]);
         git(dir.path(), &["commit", "-q", "-m", "one"]);
@@ -832,10 +832,11 @@ mod fresh {
             let first = listed(d.path(), &Config::default()).await;
             index(&s, d.path(), &first).await;
 
-            eitri::replace_file(
+            eitri::replace_file_async(
                 &d.path().join("a.el"),
                 format!("{A}(defun a-three () 3)\n").as_bytes(),
             )
+            .await
             .unwrap();
             let edited = listed(d.path(), &Config::default()).await;
             assert_ne!(
@@ -879,7 +880,7 @@ mod fresh {
             for (p, c) in &refs {
                 let f = dir.path().join(p);
                 std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-                eitri::replace_file(&f, c.as_bytes()).unwrap();
+                eitri::replace_file_async(&f, c.as_bytes()).await.unwrap();
             }
             git(dir.path(), &["add", "-A"]);
             git(dir.path(), &["commit", "-q", "-m", "one"]);
@@ -951,7 +952,9 @@ mod fresh {
             let s = store().await;
             index(&s, d.path(), &listed(d.path(), &config).await).await;
 
-            eitri::replace_file(&d.path().join("notes.txt"), b"two\n").unwrap();
+            eitri::replace_file_async(&d.path().join("notes.txt"), b"two\n")
+                .await
+                .unwrap();
             git(d.path(), &["commit", "-q", "-am", "notes only"]);
             let now = listed(d.path(), &config).await;
             assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
@@ -973,7 +976,9 @@ mod fresh {
                     .is_empty()
             );
 
-            eitri::replace_file(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n").unwrap();
+            eitri::replace_file_async(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n")
+                .await
+                .unwrap();
             std::fs::remove_file(d.path().join("a.el")).unwrap();
             let now = listed(d.path(), &Config::default()).await;
             let changes = diff(&s, &now, 1000).await.unwrap();

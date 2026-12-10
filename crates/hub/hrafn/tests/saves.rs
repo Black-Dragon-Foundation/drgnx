@@ -17,10 +17,10 @@ use hrafn::{CodeStore, Config, GitCli, View};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub(crate) fn put(root: &Path, rel: &str, bytes: &[u8]) {
+pub(crate) fn put(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(&p, bytes).unwrap();
+    eitri::replace_file(b, &p, bytes).unwrap();
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) {

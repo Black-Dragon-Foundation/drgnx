@@ -234,7 +234,9 @@ fn unknown_format_is_refused() {
         let err = read_pack(&out).err().expect("refused").to_string();
         assert!(err.contains("format"), "{err}");
         let junk = fx.dir.path().join("junk");
-        eitri::replace_file(&junk, b"not a database at all, just text").unwrap();
+        eitri::replace_file_async(&junk, b"not a database at all, just text")
+            .await
+            .unwrap();
         assert!(read_pack(&junk).is_err());
         assert!(read_pack(&fx.dir.path().join("missing.pack")).is_err());
     })

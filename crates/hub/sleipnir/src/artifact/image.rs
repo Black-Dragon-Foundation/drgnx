@@ -284,6 +284,7 @@ pub fn commit(
     let id = part.item_id();
     let done = part.commit(b, reg, now)?;
     reg.transition(
+        b,
         &id,
         crate::sync::register::Change::Image(rec.id.clone()),
         now,

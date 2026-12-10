@@ -72,7 +72,7 @@ fn stage(
         .ok_or_else(|| villa::Error::not_found(format!("the artifact {item} is gone")))?;
     let mut reg = Register::open(b, root)?;
     let now = epoch_s();
-    export::hold(&mut reg, item, copy, now)?;
+    export::hold(b, &mut reg, item, copy, now)?;
     let made = if kind == "image" {
         let rec: crate::artifact::image::Recorded = eitri::read_string(
             b,
@@ -82,6 +82,7 @@ fn stage(
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
         .and_then(|t| serde_json::from_str(&t).map_err(|e| villa::Error::invalid(e.to_string())))?;
         export::stage(
+            b,
             &mut reg,
             project,
             variant,
@@ -92,6 +93,7 @@ fn stage(
         )
     } else {
         export::stage(
+            b,
             &mut reg,
             project,
             variant,
@@ -103,11 +105,11 @@ fn stage(
     };
     match made {
         Ok(s) => {
-            export::hold(&mut reg, &s.id, copy, now)?;
+            export::hold(b, &mut reg, &s.id, copy, now)?;
             Ok(s)
         }
         Err(e) => {
-            export::release(&mut reg, item, now)?;
+            export::release(b, &mut reg, item, now)?;
             Err(e)
         }
     }
@@ -349,8 +351,11 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| match Register::open(b, &root) {
                 Ok(mut reg) => {
-                    super::note("the export", export::release(&mut reg, &x.item, epoch_s()));
-                    export::unstage(&mut reg, &x.staged);
+                    super::note(
+                        "the export",
+                        export::release(b, &mut reg, &x.item, epoch_s()),
+                    );
+                    export::unstage(b, &mut reg, &x.staged);
                 }
                 Err(e) => annall::eline!("sleipnir serve: the export's end: {e}"),
             },

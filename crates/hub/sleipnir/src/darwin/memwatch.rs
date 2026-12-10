@@ -391,7 +391,7 @@ mod tests {
             };
             let mut stay = start(false, false);
             let (mut marked, mut other) = (start(true, true), start(false, true));
-            let s = scan(me, sid, start_of(b, me), &marker);
+            let s = scan(b, me, sid, start_of(b, me), &marker);
             for c in [&mut stay, &mut marked, &mut other] {
                 // the group is killed at once and reaped
                 pool.block_on(c.wait_deadline(Duration::ZERO)).unwrap();

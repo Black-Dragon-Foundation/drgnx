@@ -418,6 +418,7 @@ impl Pool {
                 .strip_prefix(&self.root)
                 .map_err(|_| villa::Error::refused("a pool folder outside the runner folder"))?;
             reg.add(
+                b2,
                 DiskItem {
                     id: id.clone(),
                     kind: ItemKind::Output,
@@ -488,11 +489,11 @@ impl Pool {
         meta.manifest = Some(tree.iter().cloned().collect());
         write_meta(b, &l.dir, &meta)?;
         let mut reg = Register::open(b, &self.root)?;
-        reg.touch(&l.id, now)?;
+        reg.touch(b, &l.id, now)?;
         if let Some(cost) = cost_s
             && let Ok(rel) = part.strip_prefix(&self.root)
         {
-            reg.record_borrow(&rel.display().to_string(), l.borrow, cost)?;
+            reg.record_borrow(b, &rel.display().to_string(), l.borrow, cost)?;
         }
         if blocks_bytes(b, &l.dir.join("data")) > self.cap {
             self.trim_released(b, &part, &l, &meta.trim, now)?;
@@ -700,7 +701,11 @@ pub fn write_hold(b: &saman::Blocking, dir: &Path, leases: &[Lease]) -> villa::R
 /// Registers every `slots-target/<id>` the register does not know as an idle build dir (last used at the epoch: the
 /// guard may take it at once); returns their ids. Build output is a stage's declared outputs now: these are what
 /// slots left from before.
-pub fn register_legacy_targets(reg: &mut Register, now: u64) -> villa::Result<Vec<String>> {
+pub fn register_legacy_targets(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    now: u64,
+) -> villa::Result<Vec<String>> {
     let mut ids = vec![];
     for dir in subdirs(&reg.root().join("slots-target")) {
         let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
@@ -711,6 +716,7 @@ pub fn register_legacy_targets(reg: &mut Register, now: u64) -> villa::Result<Ve
             continue;
         }
         reg.add(
+            b,
             DiskItem {
                 id: id.clone(),
                 kind: ItemKind::BuildDir,
@@ -1316,7 +1322,7 @@ mod tests {
             write(b, root.path(), "slots-target/abc-0/f", "built");
             let mut reg = Register::open(b, root.path()).unwrap();
             let now = epoch_s();
-            let ids = register_legacy_targets(&mut reg, now).unwrap();
+            let ids = register_legacy_targets(b, &mut reg, now).unwrap();
             assert_eq!(ids, ["build:abc-0"]);
             let (item, rel) = reg.get("build:abc-0").expect("registered");
             assert_eq!(item.kind, ItemKind::BuildDir);
@@ -1328,7 +1334,11 @@ mod tests {
                 "idle: evictable at once"
             );
             // a second call adds nothing
-            assert!(register_legacy_targets(&mut reg, now).unwrap().is_empty());
+            assert!(
+                register_legacy_targets(b, &mut reg, now)
+                    .unwrap()
+                    .is_empty()
+            );
         })
         .unwrap();
     }
