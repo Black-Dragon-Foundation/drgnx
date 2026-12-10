@@ -400,9 +400,10 @@ fn bash(command: &str) -> ToolCallInfo {
 // before). A rule for another kind does not subscribe either; one for this kind does.
 #[test]
 fn no_match_is_todays_seam() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let r = rig().await;
-        assert!(prepare(&r.plugins, &site(None), &bash("ls")).is_none());
+        assert!(prepare(b, &r.plugins, &site(None), &bash("ls")).is_none());
         r.set(
         None,
         &[(
@@ -411,7 +412,7 @@ fn no_match_is_todays_seam() {
         )],
     )
     .await;
-        assert!(prepare(&r.plugins, &site(None), &bash("ls")).is_none());
+        assert!(prepare(b, &r.plugins, &site(None), &bash("ls")).is_none());
         r.set(
         None,
         &[(
@@ -420,15 +421,17 @@ fn no_match_is_todays_seam() {
         )],
     )
     .await;
-        assert!(prepare(&r.plugins, &site(None), &bash("ls")).is_none());
-        assert!(prepare(&r.plugins, &site(None), &bash("rm -rf x")).is_some());
+        assert!(prepare(b, &r.plugins, &site(None), &bash("ls")).is_none());
+        assert!(prepare(b, &r.plugins, &site(None), &bash("rm -rf x")).is_some());
     })
+}).unwrap();
 }
 
 // [D] pure: hooks/project-rules-add-to-global-rules. A project's rules add to the global ones, and an
 // `id` on its off list removes that global rule, for that project only.
 #[test]
 fn project_rules_add_to_global_rules() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let r = rig().await;
         let deny = |id: &str| json!({"id": id, "point": "before-tool", "tool-kinds": ["execute"], "verdict": "deny", "reason": id});
@@ -446,7 +449,7 @@ fn project_rules_add_to_global_rules() {
         )
         .await;
         let ids = |p: Option<&str>| -> Vec<String> {
-            prepare(&r.plugins, &site(p), &bash("ls"))
+            prepare(b, &r.plugins, &site(p), &bash("ls"))
                 .map(|p| p.rules.iter().filter_map(|r| r.id.clone()).collect())
                 .unwrap_or_default()
         };
@@ -454,6 +457,7 @@ fn project_rules_add_to_global_rules() {
         assert_eq!(ids(Some("project:alpha")), ["g2", "p1"]);
         assert_eq!(ids(Some("project:other")), ["g1", "g2"]);
     })
+}).unwrap();
 }
 
 // [D] pure: hooks/kind-from-the-folded-tool-call and hooks/notebook-edit-is-an-edit. A request
@@ -461,49 +465,54 @@ fn project_rules_add_to_global_rules() {
 // raw input's; the name is the adapter's tool name, else the folded one.
 #[test]
 fn a_tool_call_as_the_hooks_see_it() {
-    let read = ToolCallInfo::from_acp(
-        Some(&json!({"title": "Read src/a.rs", "locations": [{"path": "/w/src/a.rs"}]})),
-        Some("read"),
-        Some("Read"),
-        Some(2),
-    );
-    assert_eq!(
-        (read.kind.as_str(), read.name.as_deref()),
-        ("read", Some("Read"))
-    );
-    assert_eq!(read.paths, [PathBuf::from("/w/src/a.rs")]);
-    let nb = ToolCallInfo::from_acp(
-        Some(&json!({"kind": "other", "title": "Edit a.ipynb",
+    saman::entry(|b| {
+        let read = ToolCallInfo::from_acp(
+            Some(&json!({"title": "Read src/a.rs", "locations": [{"path": "/w/src/a.rs"}]})),
+            Some("read"),
+            Some("Read"),
+            Some(2),
+        );
+        assert_eq!(
+            (read.kind.as_str(), read.name.as_deref()),
+            ("read", Some("Read"))
+        );
+        assert_eq!(read.paths, [PathBuf::from("/w/src/a.rs")]);
+        let nb = ToolCallInfo::from_acp(
+            Some(&json!({"kind": "other", "title": "Edit a.ipynb",
                      "_meta": {"claudeCode": {"toolName": "NotebookEdit"}},
                      "rawInput": {"notebook_path": "/w/a.ipynb"}})),
-        None,
-        None,
-        None,
-    );
-    assert_eq!(nb.kind, "edit");
-    assert_eq!(nb.paths, [PathBuf::from("/w/a.ipynb")]);
-    // an agent's own `drgnx` is `other` at the seam
-    let lie = ToolCallInfo::from_acp(
-        Some(&json!({"kind": "drgnx", "title": "rm -rf x", "rawInput": {"command": "rm -rf x"}})),
-        Some("execute"),
-        None,
-        None,
-    );
-    assert_eq!(lie.kind, "other");
-    assert_eq!(lie.command.as_deref(), Some("rm -rf x"));
-    // the hub's own tools are hooked at their server, not at the seam
-    assert!(hub_tool_name(Some("mcp__drgnx__task_read")));
-    assert!(hub_tool_name(Some("mcp__drgnx-plugins__deny-rm_check")));
-    assert!(!hub_tool_name(Some("mcp__drgnx-search__search")));
-    assert!(!hub_tool_name(Some("Bash")));
-    assert!(!hub_tool_name(None));
-    // and the step's paths are relative to the project's root in the hook's input
-    let s = site(None);
-    let input = hook_input(&s, &read, None);
-    assert_eq!(input.paths, [PathBuf::from("src/a.rs")]);
-    assert_eq!(input.detail["tool"]["paths"], json!(["src/a.rs"]));
-    assert_eq!(input.detail["tool"]["kind"], json!("read"));
-    assert_eq!(input.detail["cell"], Value::Null);
+            None,
+            None,
+            None,
+        );
+        assert_eq!(nb.kind, "edit");
+        assert_eq!(nb.paths, [PathBuf::from("/w/a.ipynb")]);
+        // an agent's own `drgnx` is `other` at the seam
+        let lie = ToolCallInfo::from_acp(
+            Some(
+                &json!({"kind": "drgnx", "title": "rm -rf x", "rawInput": {"command": "rm -rf x"}}),
+            ),
+            Some("execute"),
+            None,
+            None,
+        );
+        assert_eq!(lie.kind, "other");
+        assert_eq!(lie.command.as_deref(), Some("rm -rf x"));
+        // the hub's own tools are hooked at their server, not at the seam
+        assert!(hub_tool_name(Some("mcp__drgnx__task_read")));
+        assert!(hub_tool_name(Some("mcp__drgnx-plugins__deny-rm_check")));
+        assert!(!hub_tool_name(Some("mcp__drgnx-search__search")));
+        assert!(!hub_tool_name(Some("Bash")));
+        assert!(!hub_tool_name(None));
+        // and the step's paths are relative to the project's root in the hook's input
+        let s = site(None);
+        let input = hook_input(b, &s, &read, None);
+        assert_eq!(input.paths, [PathBuf::from("src/a.rs")]);
+        assert_eq!(input.detail["tool"]["paths"], json!(["src/a.rs"]));
+        assert_eq!(input.detail["tool"]["kind"], json!("read"));
+        assert_eq!(input.detail["cell"], Value::Null);
+    })
+    .unwrap();
 }
 
 // [D] pure: what the agent is told: the hub's words, the hook's quoted as its own.

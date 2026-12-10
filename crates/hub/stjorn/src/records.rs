@@ -180,7 +180,7 @@ impl Rules<'_> {
             return Some(SkipWhy::TooBig);
         }
         p.strip_prefix(self.root)
-            .is_ok_and(|rel| self.git.ignored(rel, false))
+            .is_ok_and(|rel| self.git.ignored(b, rel, false))
             .then_some(SkipWhy::GitIgnored)
     }
 }
@@ -375,7 +375,7 @@ fn walk_scan(
             let in_claude = dir.file_name().is_some_and(|n| n == ".claude");
             let ignored = rules.ignored(&p, true)
                 || p.strip_prefix(root)
-                    .is_ok_and(|rel| rules.git.ignored(rel, true));
+                    .is_ok_and(|rel| rules.git.ignored(b, rel, true));
             if depth > 0
                 && !ignored
                 && !SKIP.contains(&name.as_str())

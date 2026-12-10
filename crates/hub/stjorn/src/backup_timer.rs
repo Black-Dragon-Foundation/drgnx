@@ -128,9 +128,9 @@ fn newest_copy(b: &saman::Blocking, dir: &Path) -> Option<u64> {
 /// When this hub's timer was first looked at (its start).
 static STARTED: std::sync::OnceLock<stund::real::Instant> = std::sync::OnceLock::new();
 
-pub fn seed(dir: &Path) {
+pub fn seed(b: &saman::Blocking, dir: &Path) {
     STARTED.get_or_init(crate::clock::real_now);
-    if let Some(at) = newest_copy(dir)
+    if let Some(at) = newest_copy(b, dir)
         && ATTEMPT
             .compare_exchange(0, pack(at, true), Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
@@ -303,7 +303,7 @@ mod tests {
                 copies(b, dir.path()).unwrap(),
                 [(new, 3_000), (tie, 3_000), (old, 1_000)]
             );
-            assert_eq!(newest_copy(dir.path()), Some(3_000));
+            assert_eq!(newest_copy(b, dir.path()), Some(3_000));
         })
         .unwrap();
     }
@@ -313,9 +313,9 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             eitri::fs::write(b, dir.path().join("notes.txt"), b"x").unwrap();
-            assert_eq!(newest_copy(dir.path()), None);
+            assert_eq!(newest_copy(b, dir.path()), None);
             eitri::fs::write(b, dir.path().join("work-20261023.db"), b"x").unwrap();
-            assert!(newest_copy(dir.path()).is_some());
+            assert!(newest_copy(b, dir.path()).is_some());
         })
         .unwrap();
     }

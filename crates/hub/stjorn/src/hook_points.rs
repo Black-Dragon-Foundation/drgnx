@@ -286,14 +286,19 @@ pub struct Prepared {
 
 /// The fast path: the rules and enabled plugins of SITE's project, when at least one looks at CALL; `None` when
 /// nothing subscribes (the point is then what it was before hooks: no `dry`, no row).
-pub fn prepare(plugins: &Plugins, site: &Site, call: &ToolCallInfo) -> Option<Prepared> {
+pub fn prepare(
+    b: &saman::Blocking,
+    plugins: &Plugins,
+    site: &Site,
+    call: &ToolCallInfo,
+) -> Option<Prepared> {
     let project = site.project.as_deref();
     let rules = plugins.rules_for(project);
     let enabled = plugins.enabled_for(project);
     if rules.is_empty() && enabled.is_empty() {
         return None;
     }
-    let input = hook_input(site, call, None);
+    let input = hook_input(b, site, call, None);
     hooks::subscribed(&input, &rules, &enabled).then_some(Prepared {
         rules,
         plugins: enabled,

@@ -626,68 +626,77 @@ mod tests {
 
     #[test]
     fn apply_text_is_one_tx_with_the_callers_actor() {
-        saman::block_on_current(async move {
-            let (f, p) = plan().await;
-            let before = f.count("select count(*) from tx").await;
-            let text = PLAN.replace("- [ ] y", "- [ ] y, and z");
-            let a = apply_text(&f.db, &p, &text, agent()).await.unwrap();
-            assert_eq!(f.count("select count(*) from tx").await, before + 1);
-            let tx = a.tx.expect("a change makes a tx");
-            let actor: String =
-                f.db.read(move |c| {
-                    Ok(
-                        c.query_row("select actor from tx where id = ?1", [tx as i64], |r| {
-                            r.get(0)
-                        })?,
-                    )
-                })
-                .await
-                .unwrap();
-            assert_eq!(actor, "agent:s1");
-            assert_eq!(a.updated.len(), 1, "{a:?}");
-            assert!(a.created.is_empty() && a.retired.is_empty(), "{a:?}");
-            // the same text again: nothing to do, no tx
-            let again = apply_text(&f.db, &p, &text, agent()).await.unwrap();
-            assert_eq!(again.tx, None);
-            assert_eq!(f.count("select count(*) from tx").await, before + 1);
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let before = f.count("select count(*) from tx").await;
+                let text = PLAN.replace("- [ ] y", "- [ ] y, and z");
+                let a = apply_text(&f.db, &p, &text, agent()).await.unwrap();
+                assert_eq!(f.count("select count(*) from tx").await, before + 1);
+                let tx = a.tx.expect("a change makes a tx");
+                let actor: String =
+                    f.db.read(move |c| {
+                        Ok(
+                            c.query_row("select actor from tx where id = ?1", [tx as i64], |r| {
+                                r.get(0)
+                            })?,
+                        )
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(actor, "agent:s1");
+                assert_eq!(a.updated.len(), 1, "{a:?}");
+                assert!(a.created.is_empty() && a.retired.is_empty(), "{a:?}");
+                // the same text again: nothing to do, no tx
+                let again = apply_text(&f.db, &p, &text, agent()).await.unwrap();
+                assert_eq!(again.tx, None);
+                assert_eq!(f.count("select count(*) from tx").await, before + 1);
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn apply_text_keeps_ids_of_unchanged_pieces_and_retires_removed_ones() {
-        saman::block_on_current(async move {
-            let (f, p) = plan().await;
-            let before = pieces(&f.db, &p).await.unwrap();
-            assert_eq!(before.len(), 3, "{before:?}");
-            let gone = before[2].id.clone();
-            let text = "# P\n\n### Task 1: a\n\n- [ ] x\n";
-            let a = apply_text(&f.db, &p, text, user()).await.unwrap();
-            assert_eq!(a.retired, vec![gone.clone()], "{a:?}");
-            let after = pieces(&f.db, &p).await.unwrap();
-            let ids: Vec<&str> = after.iter().map(|x| x.id.as_str()).collect();
-            assert_eq!(ids, [before[0].id.as_str(), before[1].id.as_str()]);
-            assert!(!ids.contains(&gone.as_str()));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let before = pieces(&f.db, &p).await.unwrap();
+                assert_eq!(before.len(), 3, "{before:?}");
+                let gone = before[2].id.clone();
+                let text = "# P\n\n### Task 1: a\n\n- [ ] x\n";
+                let a = apply_text(&f.db, &p, text, user()).await.unwrap();
+                assert_eq!(a.retired, vec![gone.clone()], "{a:?}");
+                let after = pieces(&f.db, &p).await.unwrap();
+                let ids: Vec<&str> = after.iter().map(|x| x.id.as_str()).collect();
+                assert_eq!(ids, [before[0].id.as_str(), before[1].id.as_str()]);
+                assert!(!ids.contains(&gone.as_str()));
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn apply_text_refuses_a_user_only_field_from_an_agent() {
-        saman::block_on_current(async move {
-            let (f, p) = plan().await;
-            let text = PLAN.replace("### Task 1: a\n", "### Task 1: a\n\nmatrix: allow-all\n");
-            let a = apply_text(&f.db, &p, &text, agent()).await.unwrap();
-            assert_eq!(a.refused.len(), 1, "{a:?}");
-            assert!(a.updated.is_empty(), "{a:?}");
-            assert_eq!(
-                render(&f.db, &p).await.unwrap(),
-                PLAN,
-                "the graph keeps its text"
-            );
-            // the user may
-            let u = apply_text(&f.db, &p, &text, user()).await.unwrap();
-            assert!(u.refused.is_empty() && u.updated.len() == 1, "{u:?}");
-            assert_eq!(render(&f.db, &p).await.unwrap(), text);
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let text = PLAN.replace("### Task 1: a\n", "### Task 1: a\n\nmatrix: allow-all\n");
+                let a = apply_text(&f.db, &p, &text, agent()).await.unwrap();
+                assert_eq!(a.refused.len(), 1, "{a:?}");
+                assert!(a.updated.is_empty(), "{a:?}");
+                assert_eq!(
+                    render(&f.db, &p).await.unwrap(),
+                    PLAN,
+                    "the graph keeps its text"
+                );
+                // the user may
+                let u = apply_text(&f.db, &p, &text, user()).await.unwrap();
+                assert!(u.refused.is_empty() && u.updated.len() == 1, "{u:?}");
+                assert_eq!(render(&f.db, &p).await.unwrap(), text);
+            })
         })
+        .unwrap();
     }
 
     /// RF1: every file of the `saga` round-trip corpus, adopted, renders back byte for byte.
@@ -738,23 +747,26 @@ mod tests {
 
     #[test]
     fn pieces_lists_keys_in_seq_order() {
-        saman::block_on_current(async move {
-            let (f, p) = plan().await;
-            let got = pieces(&f.db, &p).await.unwrap();
-            let keys: Vec<&str> = got.iter().map(|x| x.key.as_str()).collect();
-            assert_eq!(keys.len(), 3, "{keys:?}");
-            assert_eq!(keys[0], "head");
-            assert!(
-                keys[1].starts_with("task 1") && keys[2].starts_with("task 2"),
-                "{keys:?}"
-            );
-            let seqs: Vec<u32> = got.iter().map(|x| x.seq).collect();
-            assert_eq!(seqs, [0, 1, 2]);
-            assert!(
-                got.iter().all(|x| x.version >= 1 && !x.kind.is_empty()),
-                "{got:?}"
-            );
-            assert_eq!(got[1].role, "task");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let got = pieces(&f.db, &p).await.unwrap();
+                let keys: Vec<&str> = got.iter().map(|x| x.key.as_str()).collect();
+                assert_eq!(keys.len(), 3, "{keys:?}");
+                assert_eq!(keys[0], "head");
+                assert!(
+                    keys[1].starts_with("task 1") && keys[2].starts_with("task 2"),
+                    "{keys:?}"
+                );
+                let seqs: Vec<u32> = got.iter().map(|x| x.seq).collect();
+                assert_eq!(seqs, [0, 1, 2]);
+                assert!(
+                    got.iter().all(|x| x.version >= 1 && !x.kind.is_empty()),
+                    "{got:?}"
+                );
+                assert_eq!(got[1].role, "task");
+            })
         })
+        .unwrap();
     }
 }

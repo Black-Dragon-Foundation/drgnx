@@ -3,8 +3,8 @@ use super::*;
 use urdr::graph::link;
 
 /// ROOT's git rules, as the importer reads them.
-fn git_rules(root: &Path) -> GitIgnore {
-    GitIgnore::load(root).unwrap()
+fn git_rules(b: &saman::Blocking, root: &Path) -> GitIgnore {
+    GitIgnore::load(b, root).unwrap()
 }
 
 const TX: &str = "select count(*) from tx";
@@ -537,7 +537,7 @@ fn discover_finds_what_the_lisp_walk_found() {
             &root,
             None,
             &Ignore::load(b, &root).unwrap(),
-            &git_rules(&root),
+            &git_rules(b, &root),
         )
         .0
         .into_iter()
@@ -1574,7 +1574,7 @@ fn a_root_named_plans_classifies_by_its_own_paths() {
             &root,
             None,
             &Ignore::load(b, &root).unwrap(),
-            &git_rules(&root),
+            &git_rules(b, &root),
         )
         .0
         .into_iter()
@@ -1868,7 +1868,7 @@ fn found_rels(b: &saman::Blocking, f: &Fix) -> Vec<String> {
         &f.root,
         None,
         &Ignore::load(b, &f.root).unwrap(),
-        &git_rules(&f.root),
+        &git_rules(b, &f.root),
     )
     .0
     .into_iter()
