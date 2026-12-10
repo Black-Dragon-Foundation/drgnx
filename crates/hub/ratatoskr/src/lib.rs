@@ -122,6 +122,7 @@ pub mod git_actions;
 pub use kvedja::graph_cli;
 pub use stjorn::graph;
 pub mod hello;
+pub mod hub_disk;
 pub use stjorn::hook_points;
 pub mod idle;
 pub use annall::daily as log;

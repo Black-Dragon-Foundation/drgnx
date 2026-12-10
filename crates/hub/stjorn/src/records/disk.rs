@@ -2,8 +2,8 @@
 //! report what they own through [`DiskSource`], and remove it only through their own `remove`.
 //!
 //! - [`RecordsSource`] (`records`): each `<hub>/records-backup/<date>[-n]/` (a records backup) and each nightly
-//!   `<data>/backup/work-YYYYMMDD.db` (a store backup).  Evictable after 3 days like any other kind.  Kept: the
-//!   newest two nightly copies, every nightly copy while an excise runs, and a records backup made in the last day.
+//!   `<data>/backup/work-YYYYMMDD.db` (a store backup).  It only reports: the backups are rotated by urdr's one policy
+//!   (`urdr::graph::backup`), never removed by the disk engine.
 //! - [`RecordingsSource`] (`recordings`): each directory with a `manifest.json` under the `recordings.root` setting.
 //!   Evictable after 30 days unused.  Kept: the recording being written now, an `incomplete` one younger than a day, one
 //!   with files git does not have committed (a read of the index and HEAD in process, no git process), and one the
@@ -16,7 +16,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::Metadata;
-use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -85,9 +84,10 @@ fn child(root: &Path, name: &str) -> villa::Result<PathBuf> {
     }
 }
 
-/// Removes the entry NAME of ROOT with everything in it, and answers the bytes freed.  ROOT is pinned; nothing is
-/// followed through a link (a link inside goes as a link); an entry that is itself a link is refused.
-fn remove_under(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u64> {
+/// Removes the entry NAME of ROOT with everything in it, and answers the bytes freed: the engine's one removal
+/// ([`eitri::remove_tree`]). ROOT is opened as it is (the folder may sit behind links the user made); nothing under it
+/// is followed through a link (a link inside goes as a link); an entry that is itself a link is refused.
+fn remove_under(root: &Path, name: &str) -> villa::Result<u64> {
     let path = child(root, name)?;
     let md = match std::fs::symlink_metadata(&path) {
         Ok(md) => md,
@@ -101,31 +101,10 @@ fn remove_under(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u
         )));
     }
     let bytes = tree_bytes(&path);
-    // the folder may sit behind links the user made; what is under it may not
     let real = root.canonicalize()?;
-    let pin = eitri::open_path(b, &real, eitri::Kind::Dir)?;
-    remove_rel(b, pin.fd.as_fd(), &real.join(name), Path::new(name))?;
+    eitri::remove_tree(&real, Path::new(name))
+        .map_err(|e| villa::Error::refused(format!("{}: not removed: {e}", path.display())))?;
     Ok(bytes)
-}
-
-fn remove_rel(
-    b: &saman::Blocking,
-    root: BorrowedFd<'_>,
-    abs: &Path,
-    rel: &Path,
-) -> villa::Result<()> {
-    if std::fs::symlink_metadata(abs)?.is_dir() {
-        for e in std::fs::read_dir(abs)? {
-            let e = e?;
-            remove_rel(b, root, &abs.join(e.file_name()), &rel.join(e.file_name()))?;
-        }
-        // a link-free open of the folder, then the emptied folder goes
-        eitri::open_beneath(root, rel, eitri::Kind::Dir)?;
-        std::fs::remove_dir(abs)?;
-    } else {
-        eitri::remove_beneath(b, root, rel)?;
-    }
-    Ok(())
 }
 
 // ------------------------------------------------------------------------------------------------- records
@@ -145,14 +124,6 @@ impl RecordsSource {
 
     fn records_dir(&self) -> PathBuf {
         self.hub.join(RECORDS_BACKUP)
-    }
-
-    /// Whether NAME is one of the nightly copies the timer lists (`work-YYYYMMDD.db`).
-    fn is_nightly(&self, name: &str) -> bool {
-        crate::backup_timer::copies(&self.backup).is_ok_and(|c| {
-            c.iter()
-                .any(|(p, _)| p.file_name() == Some(OsStr::new(name)))
-        })
     }
 }
 
@@ -203,43 +174,19 @@ impl DiskSource for RecordsSource {
         Ok(out)
     }
 
-    fn live(&self, _b: &saman::Blocking, id: &str) -> bool {
-        match id.split_once('/') {
-            Some((STORE_BACKUP, name)) => {
-                // an excise holds every copy; otherwise the newest two nightlies are always kept
-                crate::backup_timer::is_excising()
-                    || crate::backup_timer::copies(&self.backup).map_or(true, |c| {
-                        c.iter()
-                            .take(2)
-                            .any(|(p, _)| p.file_name() == Some(OsStr::new(name)))
-                    })
-            }
-            Some((RECORDS_BACKUP, name)) => {
-                // a backup made in the last day (and one that cannot be read: kept)
-                child(&self.records_dir(), name)
-                    .and_then(|p| std::fs::symlink_metadata(p).map_err(Into::into))
-                    .map_or(true, |md| now_secs().saturating_sub(mtime(&md)) < DAY)
-            }
-            _ => true,
-        }
+    fn live(&self, _b: &saman::Blocking, _id: &str) -> bool {
+        // the backups are urdr's: its one rotation (`urdr::graph::backup`) keeps and removes them
+        true
     }
 
-    fn remove(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64> {
-        let (root, name) = match id.split_once('/') {
-            Some((RECORDS_BACKUP, name)) => (self.records_dir(), name),
-            Some((STORE_BACKUP, name)) if self.is_nightly(name) => (self.backup.clone(), name),
-            _ => {
-                return Err(villa::Error::refused(format!(
-                    "{id}: not a backup the records source keeps"
-                )));
-            }
-        };
-        if self.live(b, id) {
-            return Err(villa::Error::refused(format!(
-                "{id}: the records source keeps it"
-            )));
-        }
-        remove_under(b, &root, name)
+    fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
+        Err(villa::Error::refused(format!(
+            "{id}: a backup goes only by urdr's rotation, never by the disk engine"
+        )))
+    }
+
+    fn reports_only(&self) -> bool {
+        true
     }
 }
 
@@ -459,7 +406,7 @@ impl DiskSource for RecordingsSource {
                 "{id}: the recordings source keeps it"
             )));
         }
-        let freed = remove_under(b, &root, name)?;
+        let freed = remove_under(&root, name)?;
         if let Some(db) = self.runs.clone() {
             let key = name.to_owned();
             crate::clock::spawn("records:recording-gone", async move {

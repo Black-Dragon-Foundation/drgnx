@@ -229,7 +229,7 @@ fn no_keyring_leaves_recording_off_and_says_why() {
 }
 
 #[test]
-fn with_the_key_gone_runs_cannot_be_read_and_prune_still_works() {
+fn with_the_key_gone_runs_cannot_be_read_and_removal_still_works() {
     saman::block_on_paused(async move {
         let d = tempfile::tempdir().unwrap();
         let (_, dbg, run) = record_one(d.path(), memory(|_| {})).await;
@@ -262,9 +262,10 @@ fn with_the_key_gone_runs_cannot_be_read_and_prune_still_works() {
         let e = got.unwrap_err();
         assert!(e.message().contains("cannot be read"), "{e}");
         assert!(info.is_none());
-        // retention goes on: 15 days after its end the run goes
-        let now = crate::clock::wall_secs() + 15.0 * 86400.0;
-        assert_eq!(rec2.prune(now).await, [run]);
+        // the disk engine's removal goes on: it needs no key
+        let r = run.clone();
+        let freed = on_rec(&rec2, move |b, rec| rec.remove_run(b, &r)).await;
+        assert!(freed.unwrap() > 0);
         assert!(files(&d.path().join("runs")).is_empty());
     })
 }

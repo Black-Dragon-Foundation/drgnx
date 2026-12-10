@@ -314,45 +314,6 @@ async fn put_run(dir: &Path, m: &RunMeta, bytes: usize) {
         .unwrap();
 }
 
-#[test]
-fn runs_are_kept_14_days_unless_pinned_or_their_task_is_open() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let runs = d.path().join("runs");
-        let now = 2_000_000_000.0;
-        let store = Arc::new(Store::default());
-        let mut opts = Opts::new(runs.clone(), d.path().join("cp"));
-        opts.store = store.clone();
-        opts.task_open = Arc::new(|t| Box::pin(async move { t == "task:open" }));
-        opts.project_cap = 1000;
-        let mut pinned = meta("r-pinned", "/p", Some(20.0), now);
-        pinned.pinned = true;
-        let mut open = meta("r-open", "/p", Some(20.0), now);
-        open.task = Some("task:open".into());
-        let mut closed = meta("r-closed", "/p", Some(20.0), now);
-        closed.task = Some("task:done".into());
-        for (m, b) in [
-            (meta("r-old", "/p", Some(15.0), now), 10),
-            (meta("r-new", "/p", Some(1.0), now), 10),
-            (meta("r-live", "/p", None, now), 10),
-            (pinned, 10),
-            (open, 10),
-            (closed, 10),
-        ] {
-            put_run(&runs, &m, b).await;
-        }
-        let rec = record::Records::new(opts, Arc::new(Events::default()));
-        let mut gone = rec.prune(now).await;
-        gone.sort();
-        assert_eq!(gone, ["r-closed", "r-old"]);
-        assert!(!runs.join("r-old.drun").exists() && !runs.join("r-old.json").exists());
-        assert!(runs.join("r-new.drun").exists() && runs.join("r-pinned.drun").exists());
-        let mut told = saman::lock(&store.1).clone();
-        told.sort();
-        assert_eq!(told, ["r-closed", "r-old"]);
-    })
-}
-
 /// [D] a temp runs folder (runner disk spec §12): the runs the disk engine never plans are the ones with no recorded end,
 /// the pinned ones and the ones whose task is open; a run of a closed task and a plain old one are the engine's to plan.
 #[test]
@@ -382,28 +343,6 @@ fn a_debug_run_of_an_open_task_is_kept() {
         let rec = record::Records::new(opts, Arc::new(Events::default()));
         let kept: Vec<String> = rec.kept_ids().await.into_iter().collect();
         assert_eq!(kept, ["r-live", "r-open", "r-pinned"]);
-    })
-}
-
-#[test]
-fn a_project_past_its_cap_loses_its_oldest_runs() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let runs = d.path().join("runs");
-        let now = 2_000_000_000.0;
-        let mut opts = Opts::new(runs.clone(), d.path().join("cp"));
-        opts.project_cap = 250;
-        for (i, id) in ["r1", "r2", "r3", "r4"].iter().enumerate() {
-            let mut m = meta(id, "/p", Some(1.0), now);
-            m.started = now - 86400.0 + i as f64;
-            put_run(&runs, &m, 100).await;
-        }
-        // another project's runs count for it alone
-        put_run(&runs, &meta("q1", "/q", Some(1.0), now), 200).await;
-        let rec = record::Records::new(opts, Arc::new(Events::default()));
-        let mut gone = rec.prune(now).await;
-        gone.sort();
-        assert_eq!(gone, ["r1", "r2"]);
     })
 }
 

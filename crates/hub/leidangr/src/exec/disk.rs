@@ -32,17 +32,73 @@ impl DiskSource for ExecSource {
     }
 
     fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
-        std::hint::black_box((&self.root, ItemKind::JobFolder, JobTrust::Private));
-        Ok(Vec::new())
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            let path = e.path();
+            let (Ok(md), Some(id)) = (
+                std::fs::symlink_metadata(&path),
+                e.file_name().to_str().map(str::to_owned),
+            ) else {
+                continue;
+            };
+            if !md.is_dir() {
+                continue;
+            }
+            let newest = newest_file(&path, &md);
+            // a finished job's folder was last used when the job ended; one with no recorded end, at its newest file
+            let last_used = ended(&path).unwrap_or(newest);
+            out.push(DiskItem {
+                bytes: eitri::tree_blocks(&path, &|| false).map_or(0, |s| s.bytes),
+                id,
+                kind: ItemKind::JobFolder,
+                owner: "exec".into(),
+                machine: String::new(),
+                last_used,
+                created: newest,
+                name: None,
+                budget_bytes: None,
+                trust: JobTrust::Private,
+            });
+        }
+        Ok(out)
     }
 
     fn live(&self, _b: &saman::Blocking, _id: &str) -> bool {
+        // whether a job still runs is the job store's: its live ids reach the pass as active pins
         false
     }
 
     fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
-        Err(villa::Error::refused(format!("{id}: not removed")))
+        let bytes = eitri::tree_blocks(&self.root.join(id), &|| false).map_or(0, |s| s.bytes);
+        eitri::remove_tree(&self.root, std::path::Path::new(id))
+            .map_err(|e| villa::Error::refused(format!("{id}: not removed: {e}")))?;
+        Ok(bytes)
     }
+}
+
+/// When the job of the folder at DIR ended, epoch seconds, as its summary records; none when it has none.
+fn ended(dir: &std::path::Path) -> Option<u64> {
+    let text = eitri::read_string(&dir.join(super::RECORDED), eitri::SMALL_FILE).ok()?;
+    let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let secs = doc.get("ended")?.as_f64()?;
+    (secs > 0.0).then_some(secs as u64)
+}
+
+/// The time of the newest file in the folder at DIR (MD its own metadata): its last use when no end was recorded.
+fn newest_file(dir: &std::path::Path, md: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mut newest = md.mtime().max(0) as u64;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if let Ok(m) = std::fs::symlink_metadata(e.path()) {
+            newest = newest.max(m.mtime().max(0) as u64);
+        }
+    }
+    newest
 }
 
 #[cfg(test)]

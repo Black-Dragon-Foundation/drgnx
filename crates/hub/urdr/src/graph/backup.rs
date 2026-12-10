@@ -262,49 +262,142 @@ fn parse_name(name: &str) -> Option<(u32, bool)> {
     Some((n, (stund::days_from_civil(y, m, d) + 4).rem_euclid(7) == 0))
 }
 
-/// Keep POLICY's `work-YYYYMMDD.db` copies in DIR (made 0700), never touching other names; the files removed.
-/// Kept: the newest `daily` copies, and the newest `weekly` Sundays among the rest too.
-pub fn rotate(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
-    private_dir(dir)?;
-    let mut copies: Vec<(u32, bool, PathBuf)> = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if let Some((n, sunday)) = name.to_str().and_then(parse_name) {
-            copies.push((n, sunday, entry.path()));
-        }
+/// `YYYY-MM-DD` or `YYYY-MM-DD-N` (a second backup of a day) → (the date and N as a number, is a Sunday).
+fn parse_dated(name: &str) -> Option<(u64, bool)> {
+    let (date, seq) = match name.split('-').collect::<Vec<_>>().as_slice() {
+        [y, m, d] => (format!("{y}{m}{d}"), 0),
+        [y, m, d, n] => (
+            format!("{y}{m}{d}"),
+            n.parse::<u64>().ok().filter(|n| *n < 100)?,
+        ),
+        _ => return None,
+    };
+    let whole = name.split('-').take(3).map(str::len).collect::<Vec<_>>();
+    if whole != [4, 2, 2] {
+        return None;
     }
-    copies.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let (n, sunday) = parse_name(&format!("work-{date}.db"))?;
+    Some((u64::from(n) * 100 + seq, sunday))
+}
+
+/// The paths in ITEMS (newest first: their key, whether a Sunday) that POLICY does not keep: the newest `daily`, and the
+/// newest `weekly` Sundays among the rest too.
+fn unkept(mut items: Vec<(u64, bool, PathBuf)>, policy: Policy) -> Vec<PathBuf> {
+    items.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut sundays = 0;
-    let mut removed = Vec::new();
-    for (i, (_, sunday, path)) in copies.iter().enumerate() {
+    let mut out = Vec::new();
+    for (i, (_, sunday, path)) in items.into_iter().enumerate() {
         let mut keep = i < policy.daily as usize;
-        if *sunday {
+        if sunday {
             if sundays < policy.weekly {
                 keep = true;
             }
             sundays += 1;
         }
         if !keep {
-            std::fs::remove_file(path)?;
-            removed.push(path.clone());
+            out.push(path);
         }
     }
+    out
+}
+
+/// Keep POLICY's `work-YYYYMMDD.db` copies in DIR (made 0700), never touching other names; the files removed.
+/// Kept: the newest `daily` copies, and the newest `weekly` Sundays among the rest too.
+pub fn rotate(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
+    private_dir(dir)?;
+    let mut copies: Vec<(u64, bool, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some((n, sunday)) = name.to_str().and_then(parse_name) {
+            copies.push((u64::from(n), sunday, entry.path()));
+        }
+    }
+    let removed = unkept(copies, policy);
+    for path in &removed {
+        std::fs::remove_file(path)?;
+    }
     Ok(removed)
+}
+
+/// The entries of DIR; none for a folder that is not there.
+fn entries_of(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    match std::fs::read_dir(dir) {
+        Ok(rd) => rd.collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes the folder NAME of DIR whole (the engine's one removal, no link followed).
+fn remove_folder(dir: &Path, path: &Path) -> std::io::Result<()> {
+    let name = path.file_name().unwrap_or_default();
+    eitri::remove_tree(dir, Path::new(name))
 }
 
 /// Keep POLICY's records backups in DIR (`<date>` and `<date>-<n>` folders, as `YYYY-MM-DD`): the same rule as
 /// [`rotate`]. Other names stay untouched. The folders removed.
 pub fn rotate_dated(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
-    std::hint::black_box((dir, policy));
-    Ok(Vec::new())
+    let mut backups: Vec<(u64, bool, PathBuf)> = Vec::new();
+    for entry in entries_of(dir)? {
+        let name = entry.file_name();
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if let (true, Some((key, sunday))) = (is_dir, name.to_str().and_then(parse_dated)) {
+            backups.push((key, sunday, entry.path()));
+        }
+    }
+    let removed = unkept(backups, policy);
+    for path in &removed {
+        remove_folder(dir, path)?;
+    }
+    Ok(removed)
+}
+
+/// The bytes the files under PATH say they have (their length, no link followed).
+fn apparent_bytes(path: &Path) -> u64 {
+    let Ok(md) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !md.is_dir() {
+        return md.len();
+    }
+    entries_of(path)
+        .unwrap_or_default()
+        .iter()
+        .map(|e| apparent_bytes(&e.path()))
+        .sum()
 }
 
 /// Keep POLICY's update backup sets in DIR (`pre-<commit>` folders): the newest `sets` (by their time), then the oldest
 /// of those goes while they use more than `max_bytes` (the newest never goes). The folders removed.
 pub fn rotate_sets(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
-    std::hint::black_box((dir, policy));
-    Ok(Vec::new())
+    use std::os::unix::fs::MetadataExt;
+    // (time, path, bytes), newest first
+    let mut sets: Vec<(i64, PathBuf, u64)> = Vec::new();
+    for entry in entries_of(dir)? {
+        let is_set = entry.file_type().is_ok_and(|t| t.is_dir())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("pre-"));
+        if is_set && let Ok(md) = entry.metadata() {
+            let path = entry.path();
+            let bytes = apparent_bytes(&path);
+            sets.push((md.mtime(), path, bytes));
+        }
+    }
+    sets.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut removed: Vec<PathBuf> = Vec::new();
+    while sets.len() > policy.sets.max(1) as usize {
+        removed.extend(sets.pop().map(|s| s.1));
+    }
+    while sets.len() > 1 && sets.iter().map(|s| s.2).sum::<u64>() > policy.max_bytes {
+        removed.extend(sets.pop().map(|s| s.1));
+    }
+    for path in &removed {
+        remove_folder(dir, path)?;
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]

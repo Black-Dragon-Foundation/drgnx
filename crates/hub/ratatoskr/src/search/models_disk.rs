@@ -28,20 +28,68 @@ impl DiskSource for ModelsSource {
     }
 
     fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
-        std::hint::black_box((&self.root, ItemKind::Model, JobTrust::Private));
-        Ok(Vec::new())
+        use std::os::unix::fs::MetadataExt;
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            let path = e.path();
+            let (Ok(md), Some(dir)) = (
+                std::fs::symlink_metadata(&path),
+                e.file_name().to_str().map(str::to_owned),
+            ) else {
+                continue;
+            };
+            if !md.is_dir() {
+                continue;
+            }
+            let Some(model) = hrafn_embed::cache::model_of(&dir) else {
+                continue;
+            };
+            let used = md.mtime().max(0) as u64;
+            out.push(DiskItem {
+                bytes: eitri::tree_blocks(&path, &|| false).map_or(0, |s| s.bytes),
+                id: format!("model/{dir}"),
+                kind: ItemKind::Model,
+                owner: model.to_string(),
+                machine: String::new(),
+                last_used: used,
+                created: used,
+                name: Some(model.to_string()),
+                budget_bytes: None,
+                trust: JobTrust::Private,
+            });
+        }
+        Ok(out)
     }
 
     fn live(&self, _b: &saman::Blocking, _id: &str) -> bool {
         false
     }
 
+    /// The folders of the revisions the pin table names: the models Hrafn serves from now.
     fn active(&self, _b: &saman::Blocking) -> BTreeSet<String> {
-        BTreeSet::new()
+        std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .filter(|n| hrafn_embed::cache::is_pinned(n))
+            .map(|n| format!("model/{n}"))
+            .collect()
     }
 
     fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
-        Err(villa::Error::refused(format!("{id}: not removed")))
+        let Some(dir) = id.strip_prefix("model/").filter(|d| !d.is_empty()) else {
+            return Err(villa::Error::refused(format!("{id}: not a model folder")));
+        };
+        let bytes = eitri::tree_blocks(&self.root.join(dir), &|| false).map_or(0, |s| s.bytes);
+        eitri::remove_tree(&self.root, std::path::Path::new(dir))
+            .map_err(|e| villa::Error::refused(format!("{id}: not removed: {e}")))?;
+        Ok(bytes)
     }
 }
 
