@@ -272,7 +272,12 @@ impl Host for Fake {
         // the build being installed: its commit names the backups
         let dir = bin.parent().and_then(Path::parent).unwrap();
         *self.staged.borrow_mut() = Manifest::read(b, dir)?.commit;
-        plan::plan_with(&self.env, &self.schemas.borrow(), &plan::free_bytes, extra)
+        plan::plan_with(
+            &self.env,
+            &self.schemas.borrow(),
+            &|at| plan::free_bytes(b, at),
+            extra,
+        )
     }
 
     fn apply(
@@ -1817,7 +1822,7 @@ fn plan_writes_nothing() {
         let env = env_in(d.path());
         old_file(b, &env);
         let before = (tree(&d.path().join("data")), tree(&d.path().join("state")));
-        let plan = plan::plan_with(&env, &[&AT_2], &plan::free_bytes, 0).unwrap();
+        let plan = plan::plan_with(&env, &[&AT_2], &|at| plan::free_bytes(b, at), 0).unwrap();
         assert_eq!(plan.rows.len(), 1);
         let after = (tree(&d.path().join("data")), tree(&d.path().join("state")));
         assert_eq!(before, after, "not a file made, changed or deleted");
@@ -1856,7 +1861,7 @@ fn plan_shows_each_action() {
         made_at(b, &env, &LOSES_OLD);
         made_at(b, &env, &E_NEW);
         let all = [&MADE, &KEPT, &MIGRATES, &LOSES, &E_OLD];
-        let plan = plan::plan_with(&env, &all, &plan::free_bytes, 0).unwrap();
+        let plan = plan::plan_with(&env, &all, &|at| plan::free_bytes(b, at), 0).unwrap();
         let act = |file: &str| plan.rows.iter().find(|r| r.file == file).unwrap().act;
         assert_eq!(act("m.db"), Act::Make);
         assert_eq!(act("k.db"), Act::Keep);

@@ -525,7 +525,7 @@ fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
     saman::entry(|b| {
         use crate::support::{FAILED_AFTER, Hub, Root};
         let root = Root::new(b);
-        let mut hub = Hub::start_with(&root, 1, &["--test-owned-child"]);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-owned-child"]);
         let socket = root.socket();
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub.wait_ready(b, &socket)))
             .is_err()

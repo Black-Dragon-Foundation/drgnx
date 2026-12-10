@@ -19,7 +19,7 @@ const ANSWER_WITHIN: Duration = Duration::from_millis(100);
 
 fn started(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf) {
     let socket = root.socket();
-    let mut hub = Hub::start(root, 1);
+    let mut hub = Hub::start(b, root, 1);
     hub.wait_ready(b, &socket);
     // these rows block the hub's workers on purpose (`__test_block_workers`): its stall line is what they expect
     hub.stall_expected();
@@ -57,7 +57,7 @@ fn status_answers_while_every_worker_is_blocked() {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
         block_workers(&socket, 4000);
-        let (status, took) = stale_status(&ctl);
+        let (status, took) = stale_status(b, &ctl);
         assert!(took < ANSWER_WITHIN, "status took {took:?}");
         assert_eq!(status["stalled"], json!(true), "{status}");
         assert_eq!(status["ready"], json!(true));
@@ -90,7 +90,7 @@ fn forced_restart_drains_stores_and_reaps_groups() {
         let root = Root::new(b);
         let socket = root.socket();
         // the orderly stop takes a minute (`--test-slow-stop-ms`): it cannot end in the 10 s a stop gets
-        let mut hub = Hub::start_with(&root, 1, &["--test-slow-stop-ms", "60000"]);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-slow-stop-ms", "60000"]);
         hub.wait_ready(b, &socket);
         let ctl = ctl_of(&socket);
         let mut c = Client::open(&socket);
@@ -121,7 +121,7 @@ fn forced_restart_drains_stores_and_reaps_groups() {
             gone(b, group).then_some(())
         });
         // the stores' files are whole: the hub that ends starts again on them
-        let mut again = Hub::start(&root, 2);
+        let mut again = Hub::start(b, &root, 2);
         again.wait_ready(b, &root.socket());
         again.end(b);
         hub.end(b);
@@ -160,7 +160,7 @@ fn control_socket_accepts_at_the_fd_limit() {
 fn a_control_thread_panic_ends_the_process_with_70() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let mut hub = Hub::start_with(&root, 1, &["--test-control-panic"]);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-control-panic"]);
         assert_eq!(hub.wait_exit().code(), Some(70));
         hub.end(b);
     })
@@ -258,13 +258,13 @@ fn hub_status_answers_while_every_worker_is_blocked() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
-        let mut bridge = Bridge::start(&root);
+        let mut bridge = Bridge::start(b, &root);
         let tools = bridge.handshake();
         for n in ["hub_status", "hub_stacks"] {
             assert!(tools.iter().any(|t| t == n), "{n} is not in {tools:?}");
         }
         block_workers(&socket, 6000);
-        stale_status(&ctl);
+        stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "hub_status", "arguments": {}}}));
         let answer = bridge
@@ -284,10 +284,10 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
-        let mut bridge = Bridge::start(&root);
+        let mut bridge = Bridge::start(b, &root);
         bridge.handshake();
         block_workers(&socket, 8000);
-        stale_status(&ctl);
+        stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "hub_stacks", "arguments": {}}}));
         let answer = bridge
@@ -327,7 +327,7 @@ fn a_task_dump_that_holds_the_runtime_is_the_hubs_own_work_and_no_stall() {
     saman::entry(|b| {
         let root = Root::new(b);
         let socket = root.socket();
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let ctl = ctl_of(&socket);
         let mut c = Client::open(&socket);
@@ -363,7 +363,7 @@ fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
         block_workers(&socket, 6000);
-        stale_status(&ctl);
+        stale_status(b, &ctl);
         let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
         let text = dump_text(b, asked["path"].as_str().expect("a path"));
         if cfg!(target_os = "linux") {

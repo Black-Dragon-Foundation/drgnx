@@ -461,7 +461,7 @@ mod macos {
                 let home = dir.path().join("home");
                 std::fs::create_dir_all(&home).unwrap();
                 let tm = dir.path().join("tmutil.log");
-                mac_tools(&bin, "0", &tm);
+                mac_tools(b, &bin, "0", &tm);
                 let bundle = dir.path().join("bundles/aarch64-apple-darwin");
                 std::fs::create_dir_all(&bundle).unwrap();
                 let fake = b"#!/bin/sh\nexit 3\n";
@@ -529,7 +529,7 @@ mod macos {
             let bin = dir.path().join("bin");
             let home = dir.path().join("home");
             std::fs::create_dir_all(&home).unwrap();
-            mac_tools(&bin, "0", &dir.path().join("tm.log"));
+            mac_tools(b, &bin, "0", &dir.path().join("tm.log"));
             let bundle = dir.path().join("bundles/aarch64-apple-darwin");
             std::fs::create_dir_all(&bundle).unwrap();
             let log = dir.path().join("sleipnir.log");
@@ -588,7 +588,7 @@ mod macos {
                     let bin = dir.path().join("bin");
                     let home = dir.path().join("home");
                     std::fs::create_dir_all(&home).unwrap();
-                    mac_tools(&bin, translated, &dir.path().join("tm.log"));
+                    mac_tools(b, &bin, translated, &dir.path().join("tm.log"));
                     eitri::fs::write_async(
                         bin.join("uname"),
                         "#!/bin/sh\ncase \"$1\" in -m) echo x86_64 ;; -s) echo Darwin ;; esac\n",

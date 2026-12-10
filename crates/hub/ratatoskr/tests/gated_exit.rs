@@ -20,6 +20,7 @@ fn a_hub_that_ends_writes_what_it_held_first() {
         let live = root.dir.path().join("live");
         hlaup::copy(b, BIN.as_ref(), &live).unwrap();
         let mut hub = Hub::start_from(
+            b,
             &live,
             &root,
             1,

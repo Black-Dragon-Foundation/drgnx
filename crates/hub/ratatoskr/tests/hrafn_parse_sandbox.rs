@@ -120,7 +120,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
         let mut w = Worker::new(
             spec("csharp", "c-sharp", "c-sharp"),
             csharp_init(b),
-            Arc::new(launcher(&fx)),
+            Arc::new(launcher(b, &fx)),
         );
         let got = w.chunk(b, "Cache.cs", false, &text, BUDGET);
         let (chunks, symbols, refs) = got.unwrap_or_else(|e| panic!("{e}"));
@@ -275,7 +275,7 @@ fn a_grammar_that_tries_to_write_read_secrets_or_connect_gets_nowhere() {
     saman::entry(|b2| {
         let fx = Fx::new();
         let b = bait(b2, &fx);
-        let mut l = launcher(&fx);
+        let mut l = launcher(b2, &fx);
         l.extra_env = b.env.clone();
         let wspec = spec("probe", "probe", "fixture:probe");
         let lib = wspec.lib.clone();

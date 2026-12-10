@@ -79,19 +79,21 @@ impl Fx {
     }
 
     /// A plain write of the opt-in file (not a command's), its size different each time.
-    fn allow(&self, paths: &[&Path]) {
+    fn allow(&self, b: &saman::Blocking, paths: &[&Path]) {
         let paths: Vec<String> = paths
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         put_file(
+            b,
             self.config.join(ALLOW_FILE),
             json!({"version": 1, "paths": paths}).to_string(),
         );
     }
 
-    fn deny_entries(&self, entries: Value) {
+    fn deny_entries(&self, b: &saman::Blocking, entries: Value) {
         put_file(
+            b,
             self.config.join(DENY_FILE),
             json!({"version": 1, "entries": entries}).to_string(),
         );
@@ -163,29 +165,29 @@ impl Fx {
     }
 
     /// A dated backup and an export that hold the canary, as copies made before the revoke would.
-    fn plant_copies(&self) -> (PathBuf, PathBuf) {
+    fn plant_copies(&self, b: &saman::Blocking) -> (PathBuf, PathBuf) {
         let backup = self.dir.path().join("backup/work-pre7-19990101.db");
         let export = self.dir.path().join("export/entities.jsonl");
         for f in [&backup, &export] {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            put_file(f, format!("an old copy: {CANARY}"));
+            put_file(b, f, format!("an old copy: {CANARY}"));
         }
         (backup, export)
     }
 }
 
-async fn fx() -> Fx {
+async fn fx(b: &saman::Blocking) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let config = dir.path().join("config");
     std::fs::create_dir_all(home.join("org")).unwrap();
     std::fs::create_dir_all(&config).unwrap();
-    put_file(home.join("org/reading.org"), format!("* {CANARY}\n"));
-    put_file(home.join("org/notes.org"), "* private\n");
+    put_file(b, home.join("org/reading.org"), format!("* {CANARY}\n"));
+    put_file(b, home.join("org/notes.org"), "* private\n");
     let plans = dir.path().join("work/docs/plans");
     std::fs::create_dir_all(&plans).unwrap();
     let plan = std::fs::canonicalize(&plans).unwrap().join("p.md");
-    put_file(&plan, "# P\n");
+    put_file(b, &plan, "# P\n");
     let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
     let writer = db.graph_writer().unwrap().clone();
     writer.tick().await;
@@ -200,8 +202,8 @@ async fn fx() -> Fx {
 }
 
 /// The reading list opted in and applied, and the scan's put of it.
-async fn opted_in(f: &Fx) {
-    f.allow(&[&f.reading()]);
+async fn opted_in(b: &saman::Blocking, f: &Fx) {
+    f.allow(b, &[&f.reading()]);
     let r = apply(&f.writer, f.list()).await.unwrap();
     assert_eq!(r.added, [f.reading()]);
     assert_eq!(r.excised, 0);
@@ -214,72 +216,75 @@ async fn opted_in(f: &Fx) {
 
 #[test]
 fn revoke_excises_what_came_in() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        let (backup, export) = f.plant_copies();
-        f.allow(&[]);
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        assert_eq!(r.removed, [f.reading()]);
-        assert_eq!(r.excised, 1);
-        assert_eq!(
-            r.notice.as_deref(),
-            Some("personal-file opt-ins changed: +0 / −1; 1 excised")
-        );
-        // the copies outside the store are listed, not touched
-        assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
-        assert_eq!(r.exports_holding, std::slice::from_ref(&export));
-        assert!(backup.exists() && export.exists());
-        // the user's confirmed request deletes the backup; never the export, nor a file that is no copy
-        let stray = f.dir.path().join("stray.db");
-        put_file(&stray, "x");
-        assert_eq!(
-            delete_copies(
-                f.writer.path(),
-                &[backup.clone(), export.clone(), stray.clone()]
-            ),
-            std::slice::from_ref(&backup)
-        );
-        assert!(!backup.exists());
-        assert!(export.exists() && stray.exists());
-        // the spec retired and excised, its link from the todo retired, its file forgotten; the todo stays
-        let spec = format!("spec:{}", f.reading().display());
-        let retired: bool = f
-            .ro()
-            .query_row(
-                "select retired_tx is not null from entity where id = ?1",
-                [&spec],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(retired);
-        assert_eq!(
-            f.count(&format!(
-                "select count(*) from link where tx_to = {SENTINEL} and kind = 'relates'"
-            )),
-            0
-        );
-        assert_eq!(
-            f.count("select count(*) from parsed_file where path like '%reading.org'"),
-            0
-        );
-        assert_eq!(
-            f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
-            1
-        );
-        assert_eq!(
-            f.count(
-                "select count(*) from excise_log where reason = 'personal-file opt-in revoked'"
-            ),
-            1
-        );
-        f.no_canary();
-        // applied again: nothing left to do, nothing written
-        let tx_before = f.count("select max(id) from tx");
-        let again = apply(&f.writer, f.list()).await.unwrap();
-        assert_eq!(again.notice, None);
-        assert_eq!(f.count("select max(id) from tx"), tx_before);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let (backup, export) = f.plant_copies(b);
+            f.allow(b, &[]);
+            let r = apply(&f.writer, f.list()).await.unwrap();
+            assert_eq!(r.removed, [f.reading()]);
+            assert_eq!(r.excised, 1);
+            assert_eq!(
+                r.notice.as_deref(),
+                Some("personal-file opt-ins changed: +0 / −1; 1 excised")
+            );
+            // the copies outside the store are listed, not touched
+            assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
+            assert_eq!(r.exports_holding, std::slice::from_ref(&export));
+            assert!(backup.exists() && export.exists());
+            // the user's confirmed request deletes the backup; never the export, nor a file that is no copy
+            let stray = f.dir.path().join("stray.db");
+            put_file(b, &stray, "x");
+            assert_eq!(
+                delete_copies(
+                    f.writer.path(),
+                    &[backup.clone(), export.clone(), stray.clone()]
+                ),
+                std::slice::from_ref(&backup)
+            );
+            assert!(!backup.exists());
+            assert!(export.exists() && stray.exists());
+            // the spec retired and excised, its link from the todo retired, its file forgotten; the todo stays
+            let spec = format!("spec:{}", f.reading().display());
+            let retired: bool = f
+                .ro()
+                .query_row(
+                    "select retired_tx is not null from entity where id = ?1",
+                    [&spec],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(retired);
+            assert_eq!(
+                f.count(&format!(
+                    "select count(*) from link where tx_to = {SENTINEL} and kind = 'relates'"
+                )),
+                0
+            );
+            assert_eq!(
+                f.count("select count(*) from parsed_file where path like '%reading.org'"),
+                0
+            );
+            assert_eq!(
+                f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
+                1
+            );
+            assert_eq!(
+                f.count(
+                    "select count(*) from excise_log where reason = 'personal-file opt-in revoked'"
+                ),
+                1
+            );
+            f.no_canary();
+            // applied again: nothing left to do, nothing written
+            let tx_before = f.count("select max(id) from tx");
+            let again = apply(&f.writer, f.list()).await.unwrap();
+            assert_eq!(again.notice, None);
+            assert_eq!(f.count("select max(id) from tx"), tx_before);
+        })
     })
+    .unwrap();
 }
 
 // the search of the kept copies for the excised bytes reads every backup and export: it runs on a blocking class, so the
@@ -287,255 +292,279 @@ fn revoke_excises_what_came_in() {
 // search is held shows that the search is not on that thread. The wait is a bound on a failure only.
 #[test]
 fn the_search_of_the_copies_does_not_hold_the_runtime() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        f.plant_copies();
-        f.allow(&[]);
-        let ticks = Arc::new(AtomicUsize::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let advanced = Arc::new(AtomicBool::new(false));
-        let ticker = saman::spawn("test-privacy-ticker", {
-            let (ticks, stop) = (ticks.clone(), stop.clone());
-            async move {
-                while !stop.load(Ordering::Acquire) {
-                    ticks.fetch_add(1, Ordering::AcqRel);
-                    tokio::task::yield_now().await;
-                }
-            }
-        });
-        hooks::hold_the_copies_search(f.writer.path(), {
-            let (ticks, advanced) = (ticks.clone(), advanced.clone());
-            move || {
-                let at = ticks.load(Ordering::Acquire);
-                let began = stund::real::instant();
-                while began.elapsed() < std::time::Duration::from_secs(10) {
-                    if ticks.load(Ordering::Acquire) >= at + 3 {
-                        advanced.store(true, Ordering::Release);
-                        return;
+    saman::entry(|b| {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            f.plant_copies(b);
+            f.allow(b, &[]);
+            let ticks = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let advanced = Arc::new(AtomicBool::new(false));
+            let ticker = saman::spawn("test-privacy-ticker", {
+                let (ticks, stop) = (ticks.clone(), stop.clone());
+                async move {
+                    while !stop.load(Ordering::Acquire) {
+                        ticks.fetch_add(1, Ordering::AcqRel);
+                        tokio::task::yield_now().await;
                     }
-                    std::thread::park_timeout(std::time::Duration::from_millis(2));
                 }
-            }
-        });
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        stop.store(true, Ordering::Release);
-        ticker.await.unwrap();
-        assert_eq!(
-            r.backups_holding.len(),
-            1,
-            "the search still finds the copy"
-        );
-        assert!(
-            advanced.load(Ordering::Acquire),
-            "the runtime's tasks stood still while the copies were searched"
-        );
+            });
+            hooks::hold_the_copies_search(f.writer.path(), {
+                let (ticks, advanced) = (ticks.clone(), advanced.clone());
+                move || {
+                    let at = ticks.load(Ordering::Acquire);
+                    let began = stund::real::instant();
+                    while began.elapsed() < std::time::Duration::from_secs(10) {
+                        if ticks.load(Ordering::Acquire) >= at + 3 {
+                            advanced.store(true, Ordering::Release);
+                            return;
+                        }
+                        std::thread::park_timeout(std::time::Duration::from_millis(2));
+                    }
+                }
+            });
+            let r = apply(&f.writer, f.list()).await.unwrap();
+            stop.store(true, Ordering::Release);
+            ticker.await.unwrap();
+            assert_eq!(
+                r.backups_holding.len(),
+                1,
+                "the search still finds the copy"
+            );
+            assert!(
+                advanced.load(Ordering::Acquire),
+                "the runtime's tasks stood still while the copies were searched"
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn an_added_hard_tier_entry_is_ignored() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        f.allow(&[&f.notes()]);
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        assert!(r.added.is_empty(), "{:?}", r.added);
-        assert!(
-            r.ignored.iter().any(|w| w.contains("hard tier")),
-            "{:?}",
-            r.ignored
-        );
-        assert_eq!(
-            r.notice.as_deref(),
-            Some("personal-file opt-ins changed: +0 / −0; 1 ignored")
-        );
-        assert!(f.applied().opt_ins.is_empty());
-        assert!(matches!(
-            f.list().check(&f.notes()),
-            Verdict::Denied {
-                tier: deny::Tier::Hard,
-                ..
-            }
-        ));
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            f.allow(b, &[&f.notes()]);
+            let r = apply(&f.writer, f.list()).await.unwrap();
+            assert!(r.added.is_empty(), "{:?}", r.added);
+            assert!(
+                r.ignored.iter().any(|w| w.contains("hard tier")),
+                "{:?}",
+                r.ignored
+            );
+            assert_eq!(
+                r.notice.as_deref(),
+                Some("personal-file opt-ins changed: +0 / −0; 1 ignored")
+            );
+            assert!(f.applied().opt_ins.is_empty());
+            assert!(matches!(
+                f.list().check(&f.notes()),
+                Verdict::Denied {
+                    tier: deny::Tier::Hard,
+                    ..
+                }
+            ));
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_change_by_anything_raises_a_notice() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
-        let mut watch = Watch::default();
-        // the first tick: nothing to apply, nothing said
-        assert_eq!(
-            tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
-            None
-        );
-        assert!(watch.started);
-        // a plain write of the file, as any process of the user's may make
-        f.allow(&[&f.reading()]);
-        let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-            .await
-            .expect("a notice");
-        assert_eq!(
-            r.notice.as_deref(),
-            Some("personal-file opt-ins changed: +1 / −0")
-        );
-        assert_eq!(
-            deny.read().unwrap().check(&f.reading()),
-            Verdict::OptedIn,
-            "the new list is in force"
-        );
-        // unchanged file: no tick work
-        assert_eq!(
-            tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
-            None
-        );
-        f.put_spec().await;
-        f.allow(&[]);
-        let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-            .await
-            .expect("a notice");
-        assert_eq!(r.removed, [f.reading()]);
-        assert_eq!(r.excised, 1);
-        // each notice is an event row (counts only, never a path)
-        let rows: Vec<(String, String)> = {
-            let c = f.ro();
-            let mut s = c
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
+            let mut watch = Watch::default();
+            // the first tick: nothing to apply, nothing said
+            assert_eq!(
+                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                None
+            );
+            assert!(watch.started);
+            // a plain write of the file, as any process of the user's may make
+            f.allow(b, &[&f.reading()]);
+            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
+                .await
+                .expect("a notice");
+            assert_eq!(
+                r.notice.as_deref(),
+                Some("personal-file opt-ins changed: +1 / −0")
+            );
+            assert_eq!(
+                deny.read().unwrap().check(&f.reading()),
+                Verdict::OptedIn,
+                "the new list is in force"
+            );
+            // unchanged file: no tick work
+            assert_eq!(
+                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                None
+            );
+            f.put_spec().await;
+            f.allow(b, &[]);
+            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
+                .await
+                .expect("a notice");
+            assert_eq!(r.removed, [f.reading()]);
+            assert_eq!(r.excised, 1);
+            // each notice is an event row (counts only, never a path)
+            let rows: Vec<(String, String)> = {
+                let c = f.ro();
+                let mut s = c
             .prepare(
                 "select summary, coalesce(data, '') from event where kind = 'status' order by id",
             )
             .unwrap();
-            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect()
-        };
-        assert_eq!(
-            rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
-            [
-                "personal-file opt-ins changed: +1 / −0",
-                "personal-file opt-ins changed: +0 / −1; 1 excised"
-            ]
-        );
-        assert!(rows.iter().all(|r| !r.1.contains("reading")));
-        f.no_canary();
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            };
+            assert_eq!(
+                rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+                [
+                    "personal-file opt-ins changed: +1 / −0",
+                    "personal-file opt-ins changed: +0 / −1; 1 excised"
+                ]
+            );
+            assert!(rows.iter().all(|r| !r.1.contains("reading")));
+            f.no_canary();
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_change_while_the_hub_was_down_is_applied_at_start() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        // the hub is down: the file changes, nobody sees it
-        f.allow(&[]);
-        let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
-        let mut watch = Watch::default();
-        let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-            .await
-            .expect("applied at start");
-        assert_eq!(r.removed, [f.reading()]);
-        assert_eq!(r.excised, 1);
-        f.no_canary();
-        assert!(f.applied().opt_ins.is_empty());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            // the hub is down: the file changes, nobody sees it
+            f.allow(b, &[]);
+            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
+            let mut watch = Watch::default();
+            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
+                .await
+                .expect("applied at start");
+            assert_eq!(r.removed, [f.reading()]);
+            assert_eq!(r.excised, 1);
+            f.no_canary();
+            assert!(f.applied().opt_ins.is_empty());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn delete_copies_refuses_names_that_leave_the_data_folder() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        let (backup, _) = f.plant_copies();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let outside = elsewhere.path().join("work-pre7-2.db");
-        put_file(&outside, "keep me");
-        // a link among the backups to a file outside, and the backup named through `..`
-        let link = f.dir.path().join("backup/work-pre7-3.db");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let dotted = f.dir.path().join("backup/../backup/work-pre7-19990101.db");
-        let gone = delete_copies(
-            f.writer.path(),
-            &[
-                dotted,
-                outside.clone(),
-                link.clone(),
-                f.dir.path().join("work.db"),
-            ],
-        );
-        assert!(gone.is_empty(), "{gone:?}");
-        assert!(backup.exists() && outside.exists() && link.exists());
-        assert!(f.dir.path().join("work.db").exists());
-        // the plain name of the copy goes
-        assert_eq!(
-            delete_copies(f.writer.path(), std::slice::from_ref(&backup)),
-            std::slice::from_ref(&backup)
-        );
-        assert!(!backup.exists() && outside.exists());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            let (backup, _) = f.plant_copies(b);
+            let elsewhere = tempfile::tempdir().unwrap();
+            let outside = elsewhere.path().join("work-pre7-2.db");
+            put_file(b, &outside, "keep me");
+            // a link among the backups to a file outside, and the backup named through `..`
+            let link = f.dir.path().join("backup/work-pre7-3.db");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let dotted = f.dir.path().join("backup/../backup/work-pre7-19990101.db");
+            let gone = delete_copies(
+                f.writer.path(),
+                &[
+                    dotted,
+                    outside.clone(),
+                    link.clone(),
+                    f.dir.path().join("work.db"),
+                ],
+            );
+            assert!(gone.is_empty(), "{gone:?}");
+            assert!(backup.exists() && outside.exists() && link.exists());
+            assert!(f.dir.path().join("work.db").exists());
+            // the plain name of the copy goes
+            assert_eq!(
+                delete_copies(f.writer.path(), std::slice::from_ref(&backup)),
+                std::slice::from_ref(&backup)
+            );
+            assert!(!backup.exists() && outside.exists());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        // backup/ itself is a link to a folder elsewhere: its file is listed under the data folder's name, is a regular
-        // file, and resolves outside, so only the canonical-path check keeps it
-        let elsewhere = tempfile::tempdir().unwrap();
-        let theirs = elsewhere.path().join("work-pre7-19990101.db");
-        put_file(&theirs, "keep me");
-        std::os::unix::fs::symlink(elsewhere.path(), f.dir.path().join("backup")).unwrap();
-        let named = f.dir.path().join("backup/work-pre7-19990101.db");
-        assert!(deletable_copies(f.writer.path()).contains(&named));
-        assert!(delete_copies(f.writer.path(), std::slice::from_ref(&named)).is_empty());
-        assert!(theirs.exists());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            // backup/ itself is a link to a folder elsewhere: its file is listed under the data folder's name, is a regular
+            // file, and resolves outside, so only the canonical-path check keeps it
+            let elsewhere = tempfile::tempdir().unwrap();
+            let theirs = elsewhere.path().join("work-pre7-19990101.db");
+            put_file(b, &theirs, "keep me");
+            std::os::unix::fs::symlink(elsewhere.path(), f.dir.path().join("backup")).unwrap();
+            let named = f.dir.path().join("backup/work-pre7-19990101.db");
+            assert!(deletable_copies(f.writer.path()).contains(&named));
+            assert!(delete_copies(f.writer.path(), std::slice::from_ref(&named)).is_empty());
+            assert!(theirs.exists());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_tick_driven_change_deletes_nothing() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        let (backup, export) = f.plant_copies();
-        // anything (an agent too) edits the file: the hub excises and lists, and deletes no copy
-        f.allow(&[]);
-        let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
-        let r = tick(&mut Watch::default(), &f.writer, &deny, &f.home, &f.config)
-            .await
-            .expect("a notice");
-        assert_eq!(r.excised, 1);
-        assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
-        assert!(backup.exists() && export.exists());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let (backup, export) = f.plant_copies(b);
+            // anything (an agent too) edits the file: the hub excises and lists, and deletes no copy
+            f.allow(b, &[]);
+            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
+            let r = tick(&mut Watch::default(), &f.writer, &deny, &f.home, &f.config)
+                .await
+                .expect("a notice");
+            assert_eq!(r.excised, 1);
+            assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
+            assert!(backup.exists() && export.exists());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn an_added_deny_entry_excises_what_came_in() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        let docs = std::path::Path::new(&f.plan)
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        f.deny_entries(json!([{"kind": "folder", "path": docs}]));
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        assert_eq!(r.denied_added.len(), 1);
-        // the todo under the denied folder goes; the reading list stays opted in
-        assert_eq!(r.excised, 1);
-        assert_eq!(
-            f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
-            0
-        );
-        // a deny file with a mistake keeps the built-ins and drops every opt-in: the reading list goes too
-        put_file(f.config.join(DENY_FILE), "{not json");
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        assert_eq!(r.removed, [f.reading()]);
-        assert_eq!(r.excised, 1);
-        f.no_canary();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let docs = std::path::Path::new(&f.plan)
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            f.deny_entries(b, json!([{"kind": "folder", "path": docs}]));
+            let r = apply(&f.writer, f.list()).await.unwrap();
+            assert_eq!(r.denied_added.len(), 1);
+            // the todo under the denied folder goes; the reading list stays opted in
+            assert_eq!(r.excised, 1);
+            assert_eq!(
+                f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
+                0
+            );
+            // a deny file with a mistake keeps the built-ins and drops every opt-in: the reading list goes too
+            put_file(b, f.config.join(DENY_FILE), "{not json");
+            let r = apply(&f.writer, f.list()).await.unwrap();
+            assert_eq!(r.removed, [f.reading()]);
+            assert_eq!(r.excised, 1);
+            f.no_canary();
+        })
     })
+    .unwrap();
 }
 
 /// The revoke race (call 8), the store's half: a scan's put that is in the writer, with the list it read before the
@@ -543,9 +572,10 @@ fn an_added_deny_entry_excises_what_came_in() {
 /// what the put brought in. The interleaving is held by channels, never by a wait.
 #[test]
 fn a_put_in_the_writer_during_a_revoke_is_excised() {
+    saman::entry(|b| {
     saman::block_on_current(async {
-        let f = fx().await;
-        f.allow(&[&f.reading()]);
+        let f = fx(b).await;
+        f.allow(b, &[&f.reading()]);
         apply(&f.writer, f.list()).await.unwrap();
         let r = f.reading().to_string_lossy().into_owned();
         let req: PutParsed = serde_json::from_value(json!({"sources": [
@@ -569,7 +599,7 @@ fn a_put_in_the_writer_during_a_revoke_is_excised() {
         });
         in_writer.await.unwrap();
         // the revoke reaches its read while the put is still in the writer
-        f.allow(&[]);
+        f.allow(b, &[]);
         let read = hooks::arm(f.writer.path());
         let (writer, after) = (f.writer.clone(), f.list());
         let revoke = saman::spawn("the revoke", async move { apply(&writer, after).await });
@@ -582,6 +612,7 @@ fn a_put_in_the_writer_during_a_revoke_is_excised() {
         assert_eq!(r.excised, 1, "the spec the put brought in is excised");
         f.no_canary();
     })
+}).unwrap();
 }
 
 #[test]

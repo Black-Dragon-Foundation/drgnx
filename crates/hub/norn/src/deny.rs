@@ -840,14 +840,14 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         }
 
-        fn allow(&self, paths: &[&str]) {
+        fn allow(&self, b: &saman::Blocking, paths: &[&str]) {
             let text = json!({"version": 1, "paths": paths}).to_string();
-            self.config_file(ALLOW_FILE, &text, 0o600);
+            self.config_file(b, ALLOW_FILE, &text, 0o600);
         }
 
-        fn deny(&self, entries: Value) {
+        fn deny(&self, b: &saman::Blocking, entries: Value) {
             let text = json!({"version": 1, "entries": entries}).to_string();
-            self.config_file(DENY_FILE, &text, 0o600);
+            self.config_file(b, DENY_FILE, &text, 0o600);
         }
 
         fn load(&self) -> DenyList {
@@ -869,7 +869,7 @@ mod tests {
             .unwrap_or_default()
     }
 
-    fn config_of(h: &Home, case: &Value, key: &str, name: &str) {
+    fn config_of(b: &saman::Blocking, h: &Home, case: &Value, key: &str, name: &str) {
         let Some(spec) = case.get(key) else { return };
         let mode = spec.get("mode").and_then(Value::as_str).unwrap_or("600");
         let text = match (spec.get("json"), spec.get("raw").and_then(Value::as_str)) {
@@ -877,7 +877,7 @@ mod tests {
             (None, Some(raw)) => raw.to_string(),
             (None, None) => panic!("{key} without json or raw"),
         };
-        h.config_file(name, &text, u32::from_str_radix(mode, 8).unwrap());
+        h.config_file(b, name, &text, u32::from_str_radix(mode, 8).unwrap());
     }
 
     fn verdict_name(v: &Verdict) -> (&'static str, Option<&'static str>) {
@@ -895,13 +895,13 @@ mod tests {
     }
 
     /// One case of the shared table; `Err` says what differed.
-    fn run_case(case: &Value) -> Result<(), String> {
+    fn run_case(b: &saman::Blocking, case: &Value) -> Result<(), String> {
         let h = Home::new();
         for rel in strs(case, "dirs") {
             h.dir(rel);
         }
         for rel in strs(case, "files") {
-            h.file(rel);
+            h.file(b, rel);
         }
         for pair in case
             .get("links")
@@ -911,8 +911,8 @@ mod tests {
         {
             h.link(pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
         }
-        config_of(&h, case, "deny", DENY_FILE);
-        config_of(&h, case, "allow", ALLOW_FILE);
+        config_of(b, &h, case, "deny", DENY_FILE);
+        config_of(b, &h, case, "allow", ALLOW_FILE);
         let list = h.load();
         let want_verdict = case["verdict"].as_str().unwrap();
         let want_tier = case.get("tier").and_then(Value::as_str);
@@ -979,7 +979,7 @@ mod tests {
                     continue;
                 }
                 ran += 1;
-                if let Err(why) = run_case(case) {
+                if let Err(why) = run_case(b, case) {
                     wrong.push(format!("{}: {why}", case["name"]));
                 }
             }
@@ -991,79 +991,91 @@ mod tests {
 
     #[test]
     fn an_opt_in_never_lifts_the_hard_list() {
-        let h = Home::new();
-        for rel in [
-            "org/notes.org",
-            "org/Journal-2026.org",
-            "org/personal/x.md",
-            "org/reading.org",
-        ] {
-            h.file(rel);
-        }
-        h.deny(json!([{"kind": "file", "path": "~/org/reading.org"}]));
-        let opted = [
-            "$HOME/org/notes.org",
-            "$HOME/org/Journal-2026.org",
-            "$HOME/org/personal/x.md",
-            "$HOME/org/reading.org",
-        ];
-        h.allow(&opted);
-        let list = h.load();
-        // kept, so only the order of the checks keeps them out
-        assert_eq!(list.opt_ins().len(), 4, "{:?}", list.warnings());
-        assert_eq!(list.warnings().len(), 4);
-        for path in opted {
-            assert!(
-                matches!(
-                    list.check(&h.path(path)),
-                    Verdict::Denied {
-                        tier: Tier::Hard,
-                        ..
-                    }
-                ),
-                "{path}"
-            );
-        }
+        saman::entry(|b| {
+            let h = Home::new();
+            for rel in [
+                "org/notes.org",
+                "org/Journal-2026.org",
+                "org/personal/x.md",
+                "org/reading.org",
+            ] {
+                h.file(b, rel);
+            }
+            h.deny(b, json!([{"kind": "file", "path": "~/org/reading.org"}]));
+            let opted = [
+                "$HOME/org/notes.org",
+                "$HOME/org/Journal-2026.org",
+                "$HOME/org/personal/x.md",
+                "$HOME/org/reading.org",
+            ];
+            h.allow(b, &opted);
+            let list = h.load();
+            // kept, so only the order of the checks keeps them out
+            assert_eq!(list.opt_ins().len(), 4, "{:?}", list.warnings());
+            assert_eq!(list.warnings().len(), 4);
+            for path in opted {
+                assert!(
+                    matches!(
+                        list.check(&h.path(path)),
+                        Verdict::Denied {
+                            tier: Tier::Hard,
+                            ..
+                        }
+                    ),
+                    "{path}"
+                );
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn an_opt_in_of_a_directory_is_ignored() {
-        let h = Home::new();
-        h.file("org/sub/x.md");
-        h.allow(&["$HOME/org/sub/", "$HOME/org/sub", "~/org/sub"]);
-        let list = h.load();
-        assert!(list.opt_ins().is_empty());
-        assert_eq!(list.warnings().len(), 3, "{:?}", list.warnings());
-        assert!(
-            list.warnings()
-                .iter()
-                .all(|w| w.contains("not a regular file"))
-        );
-        assert_eq!(
-            list.check(&h.path("$HOME/org/sub/x.md")),
-            denied("personal notes (under ~/org)", Tier::Soft)
-        );
+        saman::entry(|b| {
+            let h = Home::new();
+            h.file(b, "org/sub/x.md");
+            h.allow(b, &["$HOME/org/sub/", "$HOME/org/sub", "~/org/sub"]);
+            let list = h.load();
+            assert!(list.opt_ins().is_empty());
+            assert_eq!(list.warnings().len(), 3, "{:?}", list.warnings());
+            assert!(
+                list.warnings()
+                    .iter()
+                    .all(|w| w.contains("not a regular file"))
+            );
+            assert_eq!(
+                list.check(&h.path("$HOME/org/sub/x.md")),
+                denied("personal notes (under ~/org)", Tier::Soft)
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_glob_is_ignored() {
-        let h = Home::new();
-        h.file("org/reading.org");
-        h.allow(&[
-            "$HOME/org/*.org",
-            "$HOME/org/reading.or?",
-            "$HOME/org/[r]eading.org",
-        ]);
-        let list = h.load();
-        assert!(list.opt_ins().is_empty());
-        assert_eq!(list.warnings().len(), 3, "{:?}", list.warnings());
-        assert!(matches!(
-            list.check(&h.path("$HOME/org/reading.org")),
-            Verdict::Denied {
-                tier: Tier::Soft,
-                ..
-            }
-        ));
+        saman::entry(|b| {
+            let h = Home::new();
+            h.file(b, "org/reading.org");
+            h.allow(
+                b,
+                &[
+                    "$HOME/org/*.org",
+                    "$HOME/org/reading.or?",
+                    "$HOME/org/[r]eading.org",
+                ],
+            );
+            let list = h.load();
+            assert!(list.opt_ins().is_empty());
+            assert_eq!(list.warnings().len(), 3, "{:?}", list.warnings());
+            assert!(matches!(
+                list.check(&h.path("$HOME/org/reading.org")),
+                Verdict::Denied {
+                    tier: Tier::Soft,
+                    ..
+                }
+            ));
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1153,84 +1165,93 @@ mod tests {
 
     #[test]
     fn user_entries_of_each_kind_are_hard() {
-        let h = Home::new();
-        for rel in [
-            "docs/private.txt",
-            "docs/vault/a/b.txt",
-            "docs/k.secret",
-            "docs/plain.txt",
-            "org/x.md",
-        ] {
-            h.file(rel);
-        }
-        h.deny(json!([
-            {"kind": "file", "path": "~/docs/private.txt"},
-            {"kind": "folder", "path": "$HOME/docs/vault"},
-            {"kind": "glob", "path": "~/docs/*.secret"},
-        ]));
-        let list = h.load();
-        assert!(list.warnings().is_empty(), "{:?}", list.warnings());
-        assert_eq!(list.user_entries().len(), 3);
-        for path in [
-            "$HOME/docs/private.txt",
-            "$HOME/docs/vault/a/b.txt",
-            "$HOME/docs/k.secret",
-            "$HOME/docs/new.secret",
-        ] {
-            assert!(
-                matches!(
-                    list.check(&h.path(path)),
-                    Verdict::Denied {
-                        tier: Tier::Hard,
-                        ..
-                    }
-                ),
-                "{path}"
-            );
-        }
-        assert_eq!(
-            list.check(&h.path("$HOME/docs/plain.txt")),
-            Verdict::Allowed
-        );
-        assert!(matches!(
-            list.check(&h.path("$HOME/org/x.md")),
-            Verdict::Denied {
-                tier: Tier::Soft,
-                ..
+        saman::entry(|b| {
+            let h = Home::new();
+            for rel in [
+                "docs/private.txt",
+                "docs/vault/a/b.txt",
+                "docs/k.secret",
+                "docs/plain.txt",
+                "org/x.md",
+            ] {
+                h.file(b, rel);
             }
-        ));
-    }
-
-    #[test]
-    fn a_broken_deny_file_keeps_the_built_ins_and_opens_nothing() {
-        let h = Home::new();
-        h.file("org/notes.org");
-        h.file("org/reading.org");
-        h.allow(&["$HOME/org/reading.org"]);
-        for text in [
-            "{not json",
-            r#"{"version": 2, "entries": []}"#,
-            r#"{"version": 1, "entries": [{"kind": "allow", "path": "~/org/notes.org"}]}"#,
-        ] {
-            h.config_file(DENY_FILE, text, 0o600);
+            h.deny(
+                b,
+                json!([
+                    {"kind": "file", "path": "~/docs/private.txt"},
+                    {"kind": "folder", "path": "$HOME/docs/vault"},
+                    {"kind": "glob", "path": "~/docs/*.secret"},
+                ]),
+            );
             let list = h.load();
-            assert!(list.opt_ins().is_empty(), "{text}");
-            assert_eq!(list.warnings().len(), 2, "{text}: {:?}", list.warnings());
+            assert!(list.warnings().is_empty(), "{:?}", list.warnings());
+            assert_eq!(list.user_entries().len(), 3);
+            for path in [
+                "$HOME/docs/private.txt",
+                "$HOME/docs/vault/a/b.txt",
+                "$HOME/docs/k.secret",
+                "$HOME/docs/new.secret",
+            ] {
+                assert!(
+                    matches!(
+                        list.check(&h.path(path)),
+                        Verdict::Denied {
+                            tier: Tier::Hard,
+                            ..
+                        }
+                    ),
+                    "{path}"
+                );
+            }
+            assert_eq!(
+                list.check(&h.path("$HOME/docs/plain.txt")),
+                Verdict::Allowed
+            );
             assert!(matches!(
-                list.check(&h.path("$HOME/org/notes.org")),
-                Verdict::Denied {
-                    tier: Tier::Hard,
-                    ..
-                }
-            ));
-            assert!(matches!(
-                list.check(&h.path("$HOME/org/reading.org")),
+                list.check(&h.path("$HOME/org/x.md")),
                 Verdict::Denied {
                     tier: Tier::Soft,
                     ..
                 }
             ));
-        }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_broken_deny_file_keeps_the_built_ins_and_opens_nothing() {
+        saman::entry(|b| {
+            let h = Home::new();
+            h.file(b, "org/notes.org");
+            h.file(b, "org/reading.org");
+            h.allow(b, &["$HOME/org/reading.org"]);
+            for text in [
+                "{not json",
+                r#"{"version": 2, "entries": []}"#,
+                r#"{"version": 1, "entries": [{"kind": "allow", "path": "~/org/notes.org"}]}"#,
+            ] {
+                h.config_file(b, DENY_FILE, text, 0o600);
+                let list = h.load();
+                assert!(list.opt_ins().is_empty(), "{text}");
+                assert_eq!(list.warnings().len(), 2, "{text}: {:?}", list.warnings());
+                assert!(matches!(
+                    list.check(&h.path("$HOME/org/notes.org")),
+                    Verdict::Denied {
+                        tier: Tier::Hard,
+                        ..
+                    }
+                ));
+                assert!(matches!(
+                    list.check(&h.path("$HOME/org/reading.org")),
+                    Verdict::Denied {
+                        tier: Tier::Soft,
+                        ..
+                    }
+                ));
+            }
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1294,43 +1315,46 @@ mod tests {
 
     #[test]
     fn the_clis_past_sessions_are_never_reached() {
-        let h = Home::new();
-        let claude = format!("{CLAUDE_PROJECTS}/-w/a1.jsonl");
-        h.file(&claude);
-        h.file(".codex/sessions/2026/11/03/rollout-x.jsonl");
-        h.file(".gemini/tmp/ab12/chats/session-x.jsonl");
-        h.file(".claude/settings.json");
-        let list = h.load();
-        for p in [
-            claude.as_str(),
-            ".codex/sessions/2026/11/03/rollout-x.jsonl",
-            ".gemini/tmp/ab12/chats/session-x.jsonl",
-        ] {
-            assert!(
-                matches!(
-                    list.check(&h.home.join(p)),
-                    Verdict::Denied {
-                        tier: Tier::Hard,
-                        ..
-                    }
-                ),
-                "{p}"
-            );
-        }
-        assert_eq!(
-            list.check(&h.home.join(".claude/settings.json")),
-            Verdict::Allowed
-        );
-        match list.check_root(&h.home) {
-            RootVerdict::Contains { denied } => {
-                for p in [".claude/projects", ".codex/sessions", ".gemini/tmp"] {
-                    assert!(
-                        denied.contains(&h.home.join(p).canonicalize().unwrap()),
-                        "{p}: {denied:?}"
-                    );
-                }
+        saman::entry(|b| {
+            let h = Home::new();
+            let claude = format!("{CLAUDE_PROJECTS}/-w/a1.jsonl");
+            h.file(b, &claude);
+            h.file(b, ".codex/sessions/2026/11/03/rollout-x.jsonl");
+            h.file(b, ".gemini/tmp/ab12/chats/session-x.jsonl");
+            h.file(b, ".claude/settings.json");
+            let list = h.load();
+            for p in [
+                claude.as_str(),
+                ".codex/sessions/2026/11/03/rollout-x.jsonl",
+                ".gemini/tmp/ab12/chats/session-x.jsonl",
+            ] {
+                assert!(
+                    matches!(
+                        list.check(&h.home.join(p)),
+                        Verdict::Denied {
+                            tier: Tier::Hard,
+                            ..
+                        }
+                    ),
+                    "{p}"
+                );
             }
-            other => panic!("{other:?}"),
-        }
+            assert_eq!(
+                list.check(&h.home.join(".claude/settings.json")),
+                Verdict::Allowed
+            );
+            match list.check_root(&h.home) {
+                RootVerdict::Contains { denied } => {
+                    for p in [".claude/projects", ".codex/sessions", ".gemini/tmp"] {
+                        assert!(
+                            denied.contains(&h.home.join(p).canonicalize().unwrap()),
+                            "{p}: {denied:?}"
+                        );
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        })
+        .unwrap();
     }
 }

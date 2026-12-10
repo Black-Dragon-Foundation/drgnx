@@ -121,7 +121,7 @@ fn hub_with_open_project(
     root: &crate::support::Root,
     proj: &Path,
 ) -> (crate::support::Hub, crate::support::Client) {
-    let mut hub = crate::support::Hub::start(root, 1);
+    let mut hub = crate::support::Hub::start(b, root, 1);
     let socket = root.socket();
     hub.wait_ready(b, &socket);
     let mut c = crate::support::Client::open(&socket);

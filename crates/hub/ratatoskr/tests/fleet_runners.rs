@@ -155,8 +155,15 @@ struct Link {
 }
 
 impl Link {
-    fn open(runner: &str, root: &str, prefix: &str, hub: &str, route: Arc<dyn Route>) -> Link {
-        let (channels, child) = serve(runner, root, prefix, hub);
+    fn open(
+        b: &saman::Blocking,
+        runner: &str,
+        root: &str,
+        prefix: &str,
+        hub: &str,
+        route: Arc<dyn Route>,
+    ) -> Link {
+        let (channels, child) = serve(b, runner, root, prefix, hub);
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
         Link {
             session: Session::start(runner, channels, route, tx),
@@ -167,8 +174,14 @@ impl Link {
 }
 
 /// `serve` in ROOT on RUNNER over one `ssh`: its stdin and stdout are the control channel.
-fn serve(runner: &str, root: &str, prefix: &str, hub: &str) -> (Channels, ratatoskr::proc::Piped) {
-    serve_with(runner, root, prefix, hub, "")
+fn serve(
+    b: &saman::Blocking,
+    runner: &str,
+    root: &str,
+    prefix: &str,
+    hub: &str,
+) -> (Channels, ratatoskr::proc::Piped) {
+    serve_with(b, runner, root, prefix, hub, "")
 }
 
 /// [`serve`] with EXTRA options after the usual ones.
@@ -316,7 +329,7 @@ fn queue_with_r1(
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());
-    let (channels, child) = serve("r1", root, prefix, hub);
+    let (channels, child) = serve(b, "r1", root, prefix, hub);
     let session = Session::start("r1", channels, q.route(), q.link_events());
     q.add_runner_on_owner(
         RemoteRunner {
@@ -395,7 +408,8 @@ mod health {
                 let root = root(b, "r1", "fl-bench");
                 let img = image(b, "r1");
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
+                let (q, mut events, _child) =
+                    queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
                 bench_r1(&q, &mut events, &mut outcomes).await;
                 let r1 = q.runner_on_owner("r1").expect("r1");
@@ -431,7 +445,8 @@ mod health {
                 let root = root(b, "r1", "fl-check");
                 let img = image(b, "r1");
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
+                let (q, mut events, _child) =
+                    queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
                 bench_r1(&q, &mut events, &mut outcomes).await;
                 assert!(
@@ -471,7 +486,8 @@ mod health {
                 let root = root(b, "r1", "fl-skew");
                 let img = image(b, "r1");
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
+                let (q, mut events, _child) =
+                    queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
                 q.check_now_on_owner("r1");
                 // the hub's clock 5 s ahead of the runner's
@@ -523,7 +539,7 @@ mod queue {
                     store: dir.path().join("runtime.db"),
                 });
                 q.adopt_on_owner("xbusy", Priority::P1, now());
-                let (channels, _child) = serve(r1, &root, prefix, hub);
+                let (channels, _child) = serve(b, r1, &root, prefix, hub);
                 let session = Session::start(r1, channels, q.route(), q.link_events());
                 q.add_runner_on_owner(
                     RemoteRunner {
@@ -667,7 +683,7 @@ mod drill {
                     grace_s,
                     image: Some(img.clone()),
                 };
-                let (channels, mut child1) = serve("r1", &root1, prefix, hub);
+                let (channels, mut child1) = serve(b, "r1", &root1, prefix, hub);
                 q.add_runner_on_owner(
                     runner("r1", 0),
                     Session::start("r1", channels, q.route(), q.link_events()),
@@ -716,7 +732,7 @@ mod drill {
                     },
                 )
                 .await;
-                let (channels, _child2) = serve("r2", &root2, prefix, hub);
+                let (channels, _child2) = serve(b, "r2", &root2, prefix, hub);
                 q.add_runner_on_owner(
                     runner("r2", 600),
                     Session::start("r2", channels, q.route(), q.link_events()),
@@ -774,7 +790,7 @@ mod drill {
                 );
                 assert!(second[0].ends_with(" - t151") && second[89].ends_with(" - t240"));
                 // r1 is back: its attempt 1, late, is stopped where it parked
-                let (channels, _child1) = serve("r1", &root1, prefix, hub);
+                let (channels, _child1) = serve(b, "r1", &root1, prefix, hub);
                 assert!(q.set_session_on_owner(
                     "r1",
                     Session::start("r1", channels, q.route(), q.link_events())
@@ -828,7 +844,7 @@ mod link {
                 r: r.clone(),
                 path: path.clone(),
             });
-            let mut a = Link::open(r1, &root, prefix, hub, route.clone());
+            let mut a = Link::open(b, r1, &root, prefix, hub, route.clone());
             assert_eq!(a.hello(hub).await, []);
             // 3 MiB and more of log, then a line, then it parks until released
             let script = "head -c 3500000 /dev/zero | tr '\\0' x; echo; echo started; mkfifo /tmp/gate; \
@@ -871,7 +887,7 @@ mod link {
             .await;
             a.cut().await;
             let held = std::fs::metadata(&path).map_or(0, |m| m.len());
-            let mut again = Link::open(r1, &root, prefix, hub, route);
+            let mut again = Link::open(b, r1, &root, prefix, hub, route);
             let listed = again.hello(hub).await;
             assert_eq!(listed.len(), 1, "{listed:?}");
             assert_eq!((&listed[0].r, listed[0].state), (&r, AttemptState::Running));
@@ -976,7 +992,7 @@ mod watchdog {
             // this machine's one slot is taken, so the requeued job has nowhere to go
             q.adopt_on_owner("xbusy", Priority::P1, now());
             let (channels, _child) =
-                serve_with(r1, &root, prefix, hub, &format!("--watchdog {wd}"));
+                serve_with(b, r1, &root, prefix, hub, &format!("--watchdog {wd}"));
             let session = Session::start(r1, channels, q.route(), q.link_events());
             q.add_runner_on_owner(
                 RemoteRunner {
@@ -1103,7 +1119,7 @@ mod cache_stats {
                 r: r.clone(),
                 path: dir.path().join("log"),
             });
-            let mut a = Link::open(r1, &root, prefix, hub, route);
+            let mut a = Link::open(b, r1, &root, prefix, hub, route);
             assert_eq!(a.hello(hub).await, []);
             let mut s = spec("echo built");
             s.derived.caches = vec![forseti::CacheSpec {
@@ -1191,7 +1207,7 @@ mod progress {
                     r: r.clone(),
                     path: dir.path().join("log"),
                 });
-                let mut a = Link::open(r1, &root, prefix, hub, route);
+                let mut a = Link::open(b, r1, &root, prefix, hub, route);
                 assert_eq!(a.hello(hub).await, []);
                 let script = "echo '    Starting 4 tests across 1 binary'; \
                 echo '        PASS [   0.006s] (1/4) b t::one'; \

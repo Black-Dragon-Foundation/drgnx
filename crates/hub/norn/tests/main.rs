@@ -72,16 +72,16 @@ pub(crate) fn fixtures() -> std::path::PathBuf {
 /// A `work.db` at FILE made whole (`test/fixtures/work-db.sql`), then SETUP run on it. A setup writes rows as schema 6
 /// kept them (`insert into node ...`, `jtask`, `decision`, `edge`, `meta`): the views of those names take the inserts
 /// through the triggers of `work-db-seed.sql`, dropped again before the hub opens the file.
-pub(crate) fn seeded_work_db(file: &std::path::Path, setup: &[&str]) {
+pub(crate) fn seeded_work_db(b: &saman::Blocking, file: &std::path::Path, setup: &[&str]) {
     let conn = urdr::Connection::open(file).unwrap();
-    conn.execute_batch(&read_file(fixtures().join("work-db.sql")))
+    conn.execute_batch(&read_file(b, fixtures().join("work-db.sql")))
         .unwrap();
-    conn.execute_batch(&read_file(fixtures().join("work-db-seed.sql")))
+    conn.execute_batch(&read_file(b, fixtures().join("work-db-seed.sql")))
         .unwrap();
     for sql in setup {
         conn.execute_batch(sql).unwrap();
     }
-    conn.execute_batch(&read_file(fixtures().join("work-db-unseed.sql")))
+    conn.execute_batch(&read_file(b, fixtures().join("work-db-unseed.sql")))
         .unwrap();
 }
 

@@ -627,7 +627,7 @@ fn the_hook_command_asks_the_running_hub() {
     let state = root.dir.path().join("s/drgnx");
     let logged = eitri::fs::read_to_string(b, log::path(&state)).unwrap_or_default();
     assert!(logged.contains("allow-error"), "{logged}");
-    let mut hub = support::Hub::start(&root, 1);
+    let mut hub = support::Hub::start(b, &root, 1);
     hub.wait_ready(b, &root.socket());
     let mut c = support::Client::open(&root.socket());
     c.hello(&root.socket());
@@ -688,7 +688,7 @@ fn the_hook_command_guards_a_repositorys_worktree() {
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "one"]);
         git(&["worktree", "add", "-q", wt.to_str().unwrap()]);
-        let mut hub = support::Hub::start(&root, 1);
+        let mut hub = support::Hub::start(b, &root, 1);
         hub.wait_ready(b, &root.socket());
         let mut c = support::Client::open(&root.socket());
         c.hello(&root.socket());
@@ -1362,7 +1362,7 @@ fn hub_with(b: &saman::Blocking, settings: &str) -> (support::Root, PathBuf, sup
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
     eitri::fs::write(b, conf.join("settings.toml"), settings).unwrap();
-    let mut hub = support::Hub::start(&root, 1);
+    let mut hub = support::Hub::start(b, &root, 1);
     hub.wait_ready(b, &root.socket());
     (root, proj, hub)
 }

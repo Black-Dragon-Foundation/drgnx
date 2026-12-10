@@ -228,6 +228,7 @@ async fn drive<T>(
 
 /// A queue on DIR whose one local slot a job holds, and runner r1 of TRUST (serve in ROOT).
 fn queue_r1(
+    b: &saman::Blocking,
     dir: &Path,
     root: &str,
     prefix: &str,
@@ -239,7 +240,7 @@ fn queue_r1(
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    queue_r1_with(dir, root, prefix, hub, img, trust, false)
+    queue_r1_with(b, dir, root, prefix, hub, img, trust, false)
 }
 
 /// [`queue_r1`], with the `key` frames the hub sends held back on the way when DROP_KEYS.
@@ -264,7 +265,7 @@ fn queue_r1_with(
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());
-    let (mut channels, child) = serve("r1", root, prefix, hub);
+    let (mut channels, child) = serve(b, "r1", root, prefix, hub);
     if drop_keys {
         channels.control.tx = without_key_frames(channels.control.tx);
     }
@@ -426,7 +427,7 @@ mod keys {
                 let dir = tempfile::tempdir().unwrap();
                 let (va, vb) = (throwaway(), throwaway());
                 let (q, mut events, _child) =
-                    queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                    queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 hold(&q, &[("FLEET_A", &va), ("FLEET_B", &vb)]);
@@ -482,7 +483,7 @@ mod keys {
             let dir = tempfile::tempdir().unwrap();
             let v = throwaway();
             let (q, mut events, _child) =
-                queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_TOKEN", &v)]);
@@ -513,7 +514,7 @@ mod keys {
                 let dir = tempfile::tempdir().unwrap();
                 let v = throwaway();
                 let (q, mut events, _child) =
-                    queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Shared);
+                    queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Shared);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 hold(&q, &[("FLEET_TOKEN", &v)]);
@@ -550,6 +551,7 @@ mod keys {
                 let dir = tempfile::tempdir().unwrap();
                 let v = throwaway();
                 let (q, mut events, _child) = queue_r1_with(
+                    b,
                     dir.path(),
                     &root,
                     prefix,
@@ -595,7 +597,7 @@ mod keys {
             let dir = tempfile::tempdir().unwrap();
             let v = throwaway();
             let (q, mut events, _child) =
-                queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_TOKEN", &v)]);

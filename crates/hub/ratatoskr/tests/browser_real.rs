@@ -401,9 +401,9 @@ fn run(b: &saman::Blocking, kind: &Kind) {
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("cdp.sock");
     let rec: Recording = Arc::default();
-    let (mut host, broker_end) = start_host(kind, &rec);
+    let (mut host, broker_end) = start_host(b, kind, &rec);
     let text = format!("{}-page", kind.name);
-    let (mut site, site_port) = http_serve(&text);
+    let (mut site, site_port) = http_serve(b, &text);
     let rt = saman::Executor::new(2).unwrap();
     let product = rt.block_on(async {
         let secret = Secret::new().unwrap();

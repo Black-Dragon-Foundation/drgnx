@@ -273,7 +273,7 @@ impl Drill {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
         let t = Arc::new(OpensshTransport::new(dir.path().join("run")));
-        let (q, events) = Self::queue(dir.path(), &format!("hub-{name}"));
+        let (q, events) = Self::queue(b, dir.path(), &format!("hub-{name}"));
         let told = Arc::new(Mutex::new(vec![]));
         let to = told.clone();
         q.keys()
@@ -1051,7 +1051,7 @@ mod drill {
         let masters = d.masters();
         d.t = Arc::new(OpensshTransport::new(d.dir.path().join("run")));
         // the hub starts again on the same folders
-        let (q, events) = Drill::queue(d.dir.path(), &d.hub);
+        let (q, events) = Drill::queue(b, d.dir.path(), &d.hub);
         // the job store kept it, with its attempt
         let kept = q.job_on_owner(&id);
         assert!(

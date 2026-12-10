@@ -44,7 +44,7 @@ fn machine(b: &saman::Blocking) -> (Root, PathBuf, Hub) {
     let root = Root::new(b);
     let proj = root.dir.path().join("h").join("proj");
     repo(b, &proj);
-    let mut hub = Hub::start(&root, 1);
+    let mut hub = Hub::start(b, &root, 1);
     hub.wait_ready(b, &root.socket());
     (root, proj, hub)
 }
@@ -145,7 +145,7 @@ fn the_link_waits_in_backoff_while_the_real_hub_is_down_and_dials_it_again() {
                 matches!(s, State::Backoff { .. })
             })
             .await;
-            let mut second = Hub::start(&root, 2);
+            let mut second = Hub::start(b, &root, 2);
             second.wait_ready(b, &root.socket());
             until(&link, "the link is ready again", State::is_ready).await;
             assert_eq!(

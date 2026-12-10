@@ -91,7 +91,7 @@ impl Fx {
         shape: &SessionShape,
         between: impl FnOnce(),
     ) -> i32 {
-        let sb = sandbox(tier);
+        let sb = sandbox(b, tier);
         let env = self.env();
         let launch =
             launch_on(b, &env, &sb, plan, shape).unwrap_or_else(|r| panic!("refused: {r}"));
@@ -170,7 +170,7 @@ fn a_new_sessions_launch_makes_its_dir_and_a_refused_one_leaves_none() {
         let mut shape = fx.shape(NetCell::ProviderOnly);
         shape.sid = "S2".into();
         shape.write = vec![fx.p("home")];
-        let refused = launch_on(b, &env, &sandbox(reduced()), &fx.plan("exit 0"), &shape)
+        let refused = launch_on(b, &env, &sandbox(b, reduced()), &fx.plan("exit 0"), &shape)
             .expect_err("a writable home is refused");
         assert_eq!(refused.rule, gleipnir::Rule::ExposesUser, "{refused}");
         assert!(
@@ -195,7 +195,7 @@ fn an_agent_sessions_stdin_reaches_the_program_inside() {
         let launch = launch_on(
             b,
             &env,
-            &sandbox(reduced()),
+            &sandbox(b, reduced()),
             &plan,
             &fx.shape(NetCell::ProviderOnly),
         )
@@ -272,7 +272,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     use serde_json::json;
     let fx = Fx::new(b);
     let env = fx.env();
-    let (mut llm, port, log) = mock_llm(&fx);
+    let (mut llm, port, log) = mock_llm(b, &fx);
     let me = std::process::id();
     // the hub's runtime dir is private, as a user's is
     {
@@ -338,7 +338,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     plan.gateway = true;
     plan.env = vec![("ANTHROPIC_AUTH_TOKEN".into(), token)];
     let shape = fx.shape(NetCell::ProviderOnly);
-    let launch = launch_on(b, &env, &sandbox(Tier::Full), &plan, &shape)
+    let launch = launch_on(b, &env, &sandbox(b, Tier::Full), &plan, &shape)
         .unwrap_or_else(|r| panic!("refused: {r}"));
     let (code, tail) = saman::block_on_current(async {
         let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
@@ -449,7 +449,7 @@ fn hub_socket_identifies_its_session() {
         let launch = launch_on(
             b,
             &env,
-            &sandbox(Tier::Full),
+            &sandbox(b, Tier::Full),
             &fx.plan(&script),
             &fx.shape(NetCell::ProviderOnly),
         )
@@ -500,7 +500,7 @@ fn a_session_reaches_its_provider_through_the_proxy() {
         use ratatoskr::agents::net::SessionNet;
         let fx = Fx::new(b);
         let env = fx.env();
-        let (mut llm, port, log) = mock_llm(&fx);
+        let (mut llm, port, log) = mock_llm(b, &fx);
         let body = BODY;
         let plan = fx.plan(&format!(
             "out=$(curl -sS --proxytunnel -x \"$HTTPS_PROXY\" -H 'content-type: application/json' \
@@ -508,7 +508,7 @@ fn a_session_reaches_its_provider_through_the_proxy() {
          echo \"$out\" | grep -q msg-1 || exit 12; exit 0"
         ));
         let shape = fx.shape(NetCell::ProviderOnly);
-        let launch = launch_on(b, &env, &sandbox(Tier::Full), &plan, &shape)
+        let launch = launch_on(b, &env, &sandbox(b, Tier::Full), &plan, &shape)
             .unwrap_or_else(|r| panic!("refused: {r}"));
         let dir = paths::session_dir(&env, &paths::socket_path(&env), &shape.sid).unwrap();
         let code = saman::block_on_current(async {

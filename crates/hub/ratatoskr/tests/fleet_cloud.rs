@@ -654,7 +654,7 @@ mod cloud {
                 let img = m.base_image(b);
                 let w = m.watchdog(b, &root, DESIGN);
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events) = queue(dir.path(), hub);
+                let (q, mut events) = queue(b, dir.path(), hub);
                 let _ssh = attach(b, &q, &m, &root, hub, &w.dir, &img);
                 q.submit_on_owner(parked("xcspot", &img), now());
                 let mut outcomes = vec![];
@@ -767,7 +767,7 @@ mod cloud {
                 let bw = busy.watchdog(b, &busy_root, DESIGN);
 
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events) = queue(dir.path(), hub);
+                let (q, mut events) = queue(b, dir.path(), hub);
                 let mut ssh = attach(b, &q, &busy, &busy_root, hub, &bw.dir, &img);
                 q.submit_on_owner(parked("xcbusy", &img), now());
                 let mut outcomes = vec![];

@@ -648,7 +648,7 @@ fn no_download_on_an_idle_path() {
                 .unwrap();
             assert!(st.success(), "git {args:?}");
         }
-        let mut hub = support::Hub::start(&root, 1);
+        let mut hub = support::Hub::start(b, &root, 1);
         let socket = root.socket();
         hub.wait_ready(b, &socket);
         let mut c = support::Client::open(&socket);
@@ -734,7 +734,7 @@ fn an_install_end_reopens_the_open_projects() {
                 .unwrap();
             assert!(st.success(), "git {args:?}");
         }
-        let mut hub = support::Hub::start(&root, 1);
+        let mut hub = support::Hub::start(b, &root, 1);
         let socket = root.socket();
         hub.wait_ready(b, &socket);
         let mut c = support::Client::open(&socket);
@@ -821,7 +821,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
         )
         .unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let mut hub = support::Hub::start(&root, 1);
+        let mut hub = support::Hub::start(b, &root, 1);
         let socket = root.socket();
         hub.wait_ready(b, &socket);
         let mut c = support::Client::open(&socket);

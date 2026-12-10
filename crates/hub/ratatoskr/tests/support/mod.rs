@@ -27,12 +27,12 @@ impl Root {
 }
 
 impl Hub {
-    pub fn start(root: &Root, n: usize) -> Hub {
-        Hub::start_with(root, n, &[])
+    pub fn start(b: &saman::Blocking, root: &Root, n: usize) -> Hub {
+        Hub::start_with(b, root, n, &[])
     }
 
-    pub fn start_with(root: &Root, n: usize, extra: &[&str]) -> Hub {
-        Hub::start_from(Path::new(BIN), root, n, extra)
+    pub fn start_with(b: &saman::Blocking, root: &Root, n: usize, extra: &[&str]) -> Hub {
+        Hub::start_from(b, Path::new(BIN), root, n, extra)
     }
 
     /// This hub's test blocks its workers on purpose: its end does not fail the test for the stall line.

@@ -205,7 +205,7 @@ fn server_source_embeds_every_chunk() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let (root, rows) = fixture(b, dir.path());
-        let tei = Server::start(dir.path(), "tei");
+        let tei = Server::start(b, dir.path(), "tei");
         let source = format!("tei:{}", tei.url());
         let report = eval_run(b, dir.path(), &root, &rows, "run", &["--source", &source]);
         assert_eq!(report["source"], source.as_str());
@@ -260,8 +260,8 @@ fn query_source_reuses_state_vectors() {
         let dir = tempfile::tempdir().unwrap();
         let (root, rows) = fixture(b, dir.path());
         let state = dir.path().join("state-dir");
-        let docs_source = Server::start(dir.path(), "docs");
-        let asks = Server::start(dir.path(), "asks");
+        let docs_source = Server::start(b, dir.path(), "docs");
+        let asks = Server::start(b, dir.path(), "asks");
         let source = format!("tei:{}", docs_source.url());
         let state_arg = state.to_str().unwrap();
         let first = eval_run(
@@ -323,8 +323,8 @@ fn ollama_and_llama_sources_speak_their_apis() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let (root, rows) = fixture(b, dir.path());
-        let ollama = Server::start(dir.path(), "ollama");
-        let llama = Server::start(dir.path(), "llama");
+        let ollama = Server::start(b, dir.path(), "ollama");
+        let llama = Server::start(b, dir.path(), "llama");
         let o = format!("ollama:{}:qwen3-embedding:0.6b", ollama.url());
         eval_run(b, dir.path(), &root, &rows, "o", &["--source", &o]);
         let seen = ollama.requests(b);
