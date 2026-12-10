@@ -40,7 +40,8 @@ pub(crate) fn kept_files(b: &saman::Blocking, root: &Path) -> String {
 
 /// The files a failed row's evidence takes from ROOT: the root's own `*.log`, `*.err`, `*.jsonl` and `*.txt` (each hub's
 /// stdout and stderr `NAME-N.log`, `spawn-NAME.err` and `spawn-conn-NAME.err` of the processes the row spawned, the mock
-/// agents' and LLM's logs), and the hub's own log files (`state/drgnx/hub/log/*.jsonl`, named `hub-log-FILE`).
+/// agents' and LLM's logs), and the hub's own log files and dumps (`state/drgnx/hub/log/*.jsonl` and `stacks-*.txt`, named
+/// `hub-log-FILE`).
 fn evidence_sources(root: &Path) -> Vec<(String, PathBuf)> {
     let ours = |p: &Path, exts: &[&str]| {
         p.is_file() && p.extension().is_some_and(|x| exts.iter().any(|e| x == *e))
@@ -63,7 +64,10 @@ fn evidence_sources(root: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     for p in list(&root.join("state").join("drgnx").join("hub").join("log")) {
-        if ours(&p, &["jsonl"]) {
+        let dump = p
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("stacks-"));
+        if ours(&p, &["jsonl"]) || (dump && ours(&p, &["txt"])) {
             let n = p.file_name().unwrap_or_default().to_string_lossy();
             out.push((format!("hub-log-{n}"), p));
         }
