@@ -742,7 +742,7 @@ mod lane_tests {
     async fn queued(h: &Handle, n: usize) {
         let h = h.clone();
         saman::spawn_blocking("urdr-test", move |_b| {
-            skuld::wait_until("the requests are queued", 30, || {
+            skuld::wait_until("the requests are queued", 10, || {
                 (h.queued() == n).then_some(())
             });
         })
@@ -776,18 +776,14 @@ mod lane_tests {
                 let order = Arc::new(Mutex::new(Vec::new()));
                 let bg = h.background();
                 let (release, first) = hold(&bg).await;
-                let tasks = [
-                    noting(&bg, &order, "b1"),
-                    noting(&h, &order, "i1"),
-                    noting(&bg, &order, "b2"),
-                    noting(&h, &order, "i2"),
-                ];
                 // each request is on the channel before the next is made: the order of arrival is the test's
-                for n in 1..=4 {
-                    queued(&h, n).await;
-                    if n < 4 {
-                        // the next task was spawned already; it queues as the runtime runs it
-                    }
+                let mut tasks = Vec::new();
+                for (n, (handle, name)) in [(&bg, "b1"), (&h, "i1"), (&bg, "b2"), (&h, "i2")]
+                    .into_iter()
+                    .enumerate()
+                {
+                    tasks.push(noting(handle, &order, name));
+                    queued(&h, n + 1).await;
                 }
                 release.send(()).unwrap();
                 first.await.unwrap().unwrap();
