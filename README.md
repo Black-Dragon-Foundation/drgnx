@@ -1,8 +1,10 @@
-<p align="center"><img src="docs/assets/logo-256.png" width="128" alt="The drgnx dragon"></p>
+<p align="center"><img src="docs/assets/banner.gif" width="100%" alt="The drgnx dragon lands, then breathes red fire and blue lightning"></p>
 
 # drgnx
 
 **A native code editor, written in Rust, with agents at the centre of the work.** By the Black Dragon Foundation.
+
+<p align="center"><a href="https://buymeacoffee.com/upmanyu"><img src="docs/assets/buy-me-a-beer.gif" width="220" alt="Buy me a beer"></a></p>
 
 > **Status: early. drgnx is not an editor you can use yet.** The hub that runs agents, jobs and code search works
 > today, and we use it every day to build drgnx itself. The editor (the text core, the view and the window) is in
@@ -436,9 +438,7 @@ code. Code and data adapted from other projects are listed in [THIRD_PARTY.md](T
 ## Support drgnx
 
 drgnx is built in the open, and your support pays for the test machines, the GPUs and the time to ship it. If drgnx
-is useful to you, buy the author a beer.
-
-<a href="https://buymeacoffee.com/upmanyu"><img src="docs/assets/buy-me-a-beer.gif" width="220" alt="Buy me a beer"></a>
+is useful to you, buy the author a beer with the button at the top of this page.
 
 ## Contributing
 
