@@ -48,6 +48,158 @@ pub use write::{
 /// The most a read of a small file may hold (`/proc` and `/sys` figures, state records, scripts): 16 MiB.
 pub const SMALL_FILE: u64 = 16 << 20;
 
+use std::fs::File;
+use std::os::fd::BorrowedFd;
+use std::path::Path;
+
+fn not_built<T>() -> Result<T, FsError> {
+    Err(FsError::Unsupported("not built yet"))
+}
+
+pub async fn read_file_async(abs: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+    not_built()
+}
+
+pub async fn read_string_async(abs: &Path, cap: u64) -> Result<String, FsError> {
+    not_built()
+}
+
+pub async fn read_regular_meta_async(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    cap: u64,
+) -> Result<(Vec<u8>, Meta, Meta), FsError> {
+    not_built()
+}
+
+pub async fn read_under_async(root: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+    not_built()
+}
+
+pub async fn read_under_string_async(
+    root: &Path,
+    path: &Path,
+    cap: u64,
+) -> Result<String, FsError> {
+    not_built()
+}
+
+pub async fn open_beneath_async(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    kind: Kind,
+) -> Result<Pinned, FsError> {
+    not_built()
+}
+
+pub async fn open_read_async(abs: &Path) -> Result<File, FsError> {
+    not_built()
+}
+
+pub async fn open_following_async(path: &Path) -> Result<File, FsError> {
+    not_built()
+}
+
+pub async fn open_existing_async(abs: &Path) -> Result<File, FsError> {
+    not_built()
+}
+
+pub async fn open_lock_async(abs: &Path, mode: u32) -> Result<File, FsError> {
+    not_built()
+}
+
+pub async fn open_append_async(abs: &Path, create: Option<u32>) -> Result<File, FsError> {
+    not_built()
+}
+
+pub async fn create_exclusive_async(abs: &Path, mode: u32) -> Result<File, FsError> {
+    not_built()
+}
+
+pub async fn create_new_async(abs: &Path, mode: u32) -> Result<bool, FsError> {
+    not_built()
+}
+
+pub async fn stat_beneath_async(dir: BorrowedFd<'_>, rel: &Path) -> Result<Meta, FsError> {
+    not_built()
+}
+
+pub async fn stat_in_async(dir: BorrowedFd<'_>, name: &Path) -> Result<Meta, FsError> {
+    not_built()
+}
+
+pub async fn tree_blocks_async(
+    root: &Path,
+    out_of_time: impl Fn() -> bool + Send + 'static,
+) -> io::Result<TreeSize> {
+    Err(io::Error::other("not built yet"))
+}
+
+pub async fn write_regular_async(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn replace_file_async(abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn replace_file_mode_async(abs: &Path, bytes: &[u8], mode: u32) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn replace_via_async(tmp: &Path, dest: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn write_in_place_async(abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn symlink_beneath_async(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    target: &[u8],
+) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn rename_dir_async(from: &Path, to: &Path) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn rename_file_async(from: &Path, to: &Path) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn rename_socket_async(from: &Path, to: &Path) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn remove_tree_async(root: &Path, rel: &Path) -> io::Result<()> {
+    Err(io::Error::other("not built yet"))
+}
+
+pub async fn trusted_program_async(candidates: &[&Path]) -> Result<TrustedProgram, FsError> {
+    not_built()
+}
+
+pub async fn system_owned_file_async(path: &Path, max_uid: u32) -> Result<(), FsError> {
+    not_built()
+}
+
+pub async fn pin_system_owned_file_async(path: &Path, max_uid: u32) -> Result<Pinned, FsError> {
+    not_built()
+}
+
+pub async fn root_only_file_async(path: &Path) -> Result<(), FsError> {
+    not_built()
+}
+
 /// Why an eitri call refused or failed. Nothing here is ever retried by resolving the path another way.
 #[derive(Debug)]
 pub enum FsError {
