@@ -56,7 +56,7 @@ fn a_table_at_its_bound_loses_only_its_oldest_unprotected_rows() {
         st.fork(b, trunk, TaskId(7)).expect("a fork");
         assert!(st.request("agent-1", "r1").expect("a request").is_some());
         st.disarm();
-        let (_outbox, req) = st.retain(0, u64::MAX).expect("the retention");
+        let (_outbox, req) = st.retain(0, i64::MAX as u64).expect("the retention");
         assert_eq!(req, 1, "the kept outcome went");
         assert_eq!(
             st.request("agent-1", "r1").expect("a request"),

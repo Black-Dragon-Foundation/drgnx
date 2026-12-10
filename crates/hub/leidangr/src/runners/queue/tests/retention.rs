@@ -57,7 +57,8 @@ fn retention_runs_at_start_and_daily_by_its_owner() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        let now = 100 * DAY;
+        // after any time the queue's own restore ticked at: the first tick here is a run
+        let now = 4_000_000_000;
         q.read_retention(Arc::new(|| crate::runners::job::retention::Bounds {
             disk_evictions_days: 30,
             ..Default::default()
