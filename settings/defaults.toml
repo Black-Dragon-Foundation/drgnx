@@ -347,6 +347,8 @@ wait-limit = 3600
 quiet-minutes = 10
 # how many ended checks `jobs checks` and the jobs panel list besides the open ones (1 to 200)
 checks-shown = 20
+# days an ended job is kept, with its history
+ended-days = 7
 # how the runners size a job (job-sizing design §5.9); empty: every default of `forseti::SizingSettings`
 sizing = {}
 
@@ -365,6 +367,22 @@ coarse-above = 8388608
 [streams]
 # days a merged or closed stream is kept before its log is compacted
 retention-days = 90
+
+# how long the tables that grow keep their rows (days, or rows where the key says so); each store's owner prunes at its
+# start and once a day, and a row that is still needed stays whatever the key says
+[retention]
+outbox-days = 7
+req-days = 7
+job-check-days = 7
+disk-evictions-days = 30
+disk-evictions-rows = 50000
+graph-event-days = 14
+event-days = 30
+event-rows = 100000
+step-detail-days = 90
+step-days = 180
+spend-days = 90
+message-days = 180
 
 [sandbox]
 proxy-pinned-addresses = {}

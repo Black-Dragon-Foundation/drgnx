@@ -311,6 +311,35 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         A,
         "a team's choice among the styles that exist: it adds no text",
     ),
+    ("retention.outbox-days", D, "what the hub's stores keep"),
+    ("retention.req-days", D, "what the hub's stores keep"),
+    ("jobs.ended-days", D, "what the hub's stores keep"),
+    ("retention.job-check-days", D, "what the hub's stores keep"),
+    (
+        "retention.disk-evictions-days",
+        D,
+        "what the hub's stores keep",
+    ),
+    (
+        "retention.disk-evictions-rows",
+        D,
+        "what the hub's stores keep",
+    ),
+    (
+        "retention.graph-event-days",
+        D,
+        "what the hub's stores keep",
+    ),
+    ("retention.event-days", D, "what the hub's stores keep"),
+    ("retention.event-rows", D, "what the hub's stores keep"),
+    (
+        "retention.step-detail-days",
+        D,
+        "what the hub's stores keep",
+    ),
+    ("retention.step-days", D, "what the hub's stores keep"),
+    ("retention.spend-days", D, "what the hub's stores keep"),
+    ("retention.message-days", D, "what the hub's stores keep"),
 ];
 
 /// The settings a repository's file may not set, or only to a path inside the project (`TRUST_KEYS`).
