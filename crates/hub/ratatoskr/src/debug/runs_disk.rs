@@ -82,13 +82,13 @@ impl DiskSource for RunsSource {
         let Some(records) = self.records() else {
             return BTreeSet::new();
         };
-        let (tx, rx) = std::sync::mpsc::channel();
+        // the pass runs on the queue's owner thread, which no runtime owns: the question runs on one of its own
         let asked = records.clone();
-        crate::clock::spawn("debug:kept-runs", async move {
-            annall::done(tx.send(asked.kept_ids().await), "kept runs send");
+        let kept = saman::apart(b, "debug:kept-runs", async move {
+            crate::clock::timeout(KEPT_WAIT, asked.kept_ids()).await
         });
-        match rx.recv_timeout(KEPT_WAIT) {
-            Ok(ids) => ids.iter().map(|id| item_id(id)).collect(),
+        match kept {
+            Ok(Ok(ids)) => ids.iter().map(|id| item_id(id)).collect(),
             // no answer: no run is planned this time
             Err(_) => records.list(b, "").iter().map(|m| item_id(&m.id)).collect(),
         }

@@ -743,6 +743,10 @@ impl DiskRegister {
             .filter(|id| !items.iter().any(|(i, _)| i.id == **id))
             .cloned()
             .collect();
+        // a hub with nothing of its own to list is not a machine of the register
+        if items.is_empty() && !self.machines.contains_key(HUB_MACHINE) {
+            return;
+        }
         let report = DiskReport {
             free: df.avail,
             total: df.total,

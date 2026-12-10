@@ -5,5 +5,5 @@
 {"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
-{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 900000000000, "total": 1000000000000, "ours": 0, "round": 1, "policy_hash": "", "profile": "dedicated"}}
+{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 900000000000, "total": 1000000000000, "ours": 0, "round": 1, "policy_hash": "", "profile": "Dedicated"}}
 {"do": "expect", "conn": "r1", "json": {"t": "disk-policy", "hash": "$capture:policy", "policy": {"total": 500000000000, "hash": "$policy"}}, "within_ms": 10000}
