@@ -322,7 +322,8 @@ pub(crate) async fn green(
     let mut ran = vec![];
     if p.run && !g.missing.is_empty() {
         let names = crate::runners::green::run_stages(&g);
-        let started = start(
+        // on the heap: `start`'s future (48 KB) inline would more than double green's (agent_core::ARM_MAX)
+        let started = Box::pin(start(
             f,
             c,
             CheckParams {
@@ -336,7 +337,7 @@ pub(crate) async fn green(
                 image: None,
                 role: p.role.or(Some(CheckRole::Gate)),
             },
-        )
+        ))
         .await?;
         ran = started.stages.iter().map(|s| s.stage.clone()).collect();
     }

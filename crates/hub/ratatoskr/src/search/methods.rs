@@ -2653,42 +2653,48 @@ fn saved_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// P served by the search methods, or handed back (not one of theirs).
+/// P served by the search methods, or handed back (not one of theirs).  Every arm that awaits is an [`arm!`]: its
+/// future is made on the heap, never in this frame, where a debug build gives each arm's future a slot of its own (the
+/// slots of all the arms add up, and a request on a small stack overflowed it).
 pub async fn serve(
     front: &Front,
     _caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
+    use crate::agent_core::arm;
     let hub = &front.search;
     Ok(match p {
-        Params::SearchQuery(q) => hub.query(front, &q).await.map(|a| json!(a)),
-        Params::SearchStatus(r) => hub
-            .status(front, Path::new(r.root.as_str()))
-            .await
-            .map(|s| json!(s)),
-        Params::SearchIndex(i) => hub.index(front, i).await.map(|s| json!(s)),
-        Params::SearchEmbedders(_) => hub.embedders(front).await.map(|e| json!(e)),
+        Params::SearchQuery(q) => arm!(hub.query(front, &q).await.map(|a| json!(a))),
+        Params::SearchStatus(r) => arm!(
+            hub.status(front, Path::new(r.root.as_str()))
+                .await
+                .map(|s| json!(s))
+        ),
+        Params::SearchIndex(i) => arm!(hub.index(front, i).await.map(|s| json!(s))),
+        Params::SearchEmbedders(_) => arm!(hub.embedders(front).await.map(|e| json!(e))),
         Params::SearchEmbedRetry(_) => {
             hub.embed
                 .retry
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(json!(true))
         }
-        Params::SearchModelDownload(d) => hub.model_download(front, d).await.map(|s| json!(s)),
-        Params::SearchModelImport(i) => hub.model_import(front, i).await.map(|s| json!(s)),
-        Params::SearchSymbolAt(a) => hub.symbol_at(a).await.map(|s| json!(s)),
-        Params::SearchSymbols(a) => hub.symbols(front, a).await.map(|s| json!(s)),
-        Params::SearchOutline(a) => hub.outline(front, a).await.map(|o| json!(o)),
-        Params::SearchWhy(a) => hub.why(front, a).await.map(|o| json!(o)),
-        Params::SearchMap(a) => hub.map(front, a).await.map(|m| json!(m)),
-        Params::SearchUsages(a) => hub.usages(front, a).await.map(|u| json!(u)),
-        Params::SearchCommits(a) => hub.commits(front, a).await.map(|c| json!(c)),
-        Params::SearchCommit(a) => hub.commit(front, a).await.map(|c| json!(c)),
-        Params::SearchRecent(r) => hub.recent(&r).await.map(|a| json!(a)),
-        Params::SearchSavedList(r) => hub.saved_list(&r).await.map(|a| json!(a)),
+        Params::SearchModelDownload(d) => {
+            arm!(hub.model_download(front, d).await.map(|s| json!(s)))
+        }
+        Params::SearchModelImport(i) => arm!(hub.model_import(front, i).await.map(|s| json!(s))),
+        Params::SearchSymbolAt(a) => arm!(hub.symbol_at(a).await.map(|s| json!(s))),
+        Params::SearchSymbols(a) => arm!(hub.symbols(front, a).await.map(|s| json!(s))),
+        Params::SearchOutline(a) => arm!(hub.outline(front, a).await.map(|o| json!(o))),
+        Params::SearchWhy(a) => arm!(hub.why(front, a).await.map(|o| json!(o))),
+        Params::SearchMap(a) => arm!(hub.map(front, a).await.map(|m| json!(m))),
+        Params::SearchUsages(a) => arm!(hub.usages(front, a).await.map(|u| json!(u))),
+        Params::SearchCommits(a) => arm!(hub.commits(front, a).await.map(|c| json!(c))),
+        Params::SearchCommit(a) => arm!(hub.commit(front, a).await.map(|c| json!(c))),
+        Params::SearchRecent(r) => arm!(hub.recent(&r).await.map(|a| json!(a))),
+        Params::SearchSavedList(r) => arm!(hub.saved_list(&r).await.map(|a| json!(a))),
         Params::SearchSavedPut(p) => match saved_name(&p.name) {
             Err(e) => Err(e),
-            Ok(()) => {
+            Ok(()) => arm!({
                 hub.on_saved(move |b, s| {
                     s.put(
                         b,
@@ -2701,17 +2707,17 @@ pub async fn serve(
                     .map_err(internal)
                 })
                 .await
-            }
+            }),
         },
-        Params::SearchSavedDelete(p) => {
+        Params::SearchSavedDelete(p) => arm!({
             hub.on_saved(move |b, s| {
                 s.delete(b, Path::new(p.root.as_str()), &p.name)
                     .map(|gone| json!(gone))
                     .map_err(internal)
             })
             .await
-        }
-        Params::SearchSavedShare(p) => {
+        }),
+        Params::SearchSavedShare(p) => arm!({
             hub.on_saved(
                 move |b, s| match s.share(b, Path::new(p.root.as_str()), &p.name) {
                     Ok(path) => runstav::types::AbsPath::new(path.to_string_lossy().into_owned())
@@ -2722,26 +2728,26 @@ pub async fn serve(
                 },
             )
             .await
-        }
-        Params::SearchScopeBases(r) => hub.scope_bases(&r).await.map(|b| json!(b)),
-        Params::SearchFiles(p) => files(p).await.map(|a| json!(a)),
-        Params::SearchExport(p) => hub.export(front, p).await.map(|a| json!(a)),
-        Params::SearchImport(p) => hub.import(front, p).await.map(|a| json!(a)),
-        Params::SearchTyping(_) => {
+        }),
+        Params::SearchScopeBases(r) => arm!(hub.scope_bases(&r).await.map(|b| json!(b))),
+        Params::SearchFiles(p) => arm!(files(p).await.map(|a| json!(a))),
+        Params::SearchExport(p) => arm!(hub.export(front, p).await.map(|a| json!(a))),
+        Params::SearchImport(p) => arm!(hub.import(front, p).await.map(|a| json!(a))),
+        Params::SearchTyping(_) => arm!({
             hub.typing().await;
             Ok(json!({}))
-        }
-        Params::SearchList(_) => hub.list().await.map(|a| json!(a)),
-        Params::SearchPause(p) => hub.manage(front, "pause", p).await.map(|a| json!(a)),
-        Params::SearchExtraGpus(p) => hub.extra_gpus(front, p).await.map(|a| json!(a)),
-        Params::SearchResume(p) => hub.manage(front, "resume", p).await.map(|a| json!(a)),
-        Params::SearchStop(p) => hub.manage(front, "stop", p).await.map(|a| json!(a)),
-        Params::SearchDelete(p) => hub.delete(front, p).await.map(|a| json!(a)),
-        Params::SearchForgetPin(p) => hub.forget_pin(front, p).await.map(|a| json!(a)),
-        Params::SearchPacksReload(_) => hub.packs_reload().await.map(|a| json!(a)),
-        Params::EmbedServeStart(p) => hub.serve_start(front, p).await.map(|a| json!(a)),
-        Params::EmbedServeStop(_) => Ok(json!(hub.serve_stop().await)),
-        Params::EmbedServeToken(_) => hub.serve_token().await.map(|a| json!(a)),
+        }),
+        Params::SearchList(_) => arm!(hub.list().await.map(|a| json!(a))),
+        Params::SearchPause(p) => arm!(hub.manage(front, "pause", p).await.map(|a| json!(a))),
+        Params::SearchExtraGpus(p) => arm!(hub.extra_gpus(front, p).await.map(|a| json!(a))),
+        Params::SearchResume(p) => arm!(hub.manage(front, "resume", p).await.map(|a| json!(a))),
+        Params::SearchStop(p) => arm!(hub.manage(front, "stop", p).await.map(|a| json!(a))),
+        Params::SearchDelete(p) => arm!(hub.delete(front, p).await.map(|a| json!(a))),
+        Params::SearchForgetPin(p) => arm!(hub.forget_pin(front, p).await.map(|a| json!(a))),
+        Params::SearchPacksReload(_) => arm!(hub.packs_reload().await.map(|a| json!(a))),
+        Params::EmbedServeStart(p) => arm!(hub.serve_start(front, p).await.map(|a| json!(a))),
+        Params::EmbedServeStop(_) => arm!(Ok(json!(hub.serve_stop().await))),
+        Params::EmbedServeToken(_) => arm!(hub.serve_token().await.map(|a| json!(a))),
         other => return Err(Box::new(other)),
     })
 }
