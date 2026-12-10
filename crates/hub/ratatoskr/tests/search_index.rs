@@ -1551,7 +1551,8 @@ fn watch_budget_unwatches_lru_tree() {
 }
 
 /// Pattern D. A query in an unwatched tree answers at once from its rows; its check reads only the stat-dirty file,
-/// and a burst of queries runs the check in flight and at most one more after it (no time to live: F7).
+/// and a burst of queries runs one check at a time, each ask served by a check that began after it (no time to live: F7),
+/// never more than one check for an ask.
 #[test]
 fn query_check_is_stat_bound_and_coalesced() {
     saman::entry(|b| {
@@ -1562,7 +1563,10 @@ fn query_check_is_stat_bound_and_coalesced() {
             assert_eq!(tree_live(&p, &key).await.state, not_watched);
             let before = tree_live(&p, &key).await.checks;
             edit(b, &trees[0], "core/f1.el", "dirty-fn");
-            // a burst: the queries ask together, and each waits for the check that answers for it
+            // a burst: the base's listing waits until all three asks have come, so they ask together, and each waits for
+            // the check that answers for it
+            p.hold_base_listing(3);
+            let listings = p.base_listings();
             let burst = tokio::join!(
                 p.view_for(&trees[0], false),
                 p.view_for(&trees[0], false),
@@ -1576,6 +1580,11 @@ fn query_check_is_stat_bound_and_coalesced() {
             }
             p.settle_trees().await;
             let l = tree_live(&p, &key).await;
+            assert_eq!(
+                p.base_listings() - listings,
+                1,
+                "the asks of a burst share one base listing"
+            );
             assert!(
                 (before + 1..=before + 2).contains(&l.checks),
                 "the check, and at most one after it, for the burst: {}",

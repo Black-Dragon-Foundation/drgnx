@@ -14,6 +14,7 @@
 //!
 //! The event source is an accelerator, never the only way: no step needs an event that may have been dropped.
 
+use super::flight::Served;
 use super::*;
 use hrafn::{Freshness, LagWhy, Lagging};
 
@@ -76,6 +77,8 @@ impl Project {
         {
             lags.push(Lagging::of(LagWhy::BasePass));
         }
+        // one lag of each reason: a failed tick and a failed diff are one lag of the base's pass
+        lags.dedup_by(|a, b| a.why == b.why && a.files.is_empty() && b.files.is_empty());
         let owed = inner.store.owed_paths().await?;
         if !owed.is_empty() {
             lags.push(Lagging::with_files(LagWhy::Owed, owed));
@@ -109,8 +112,21 @@ impl Project {
         Ok(self.base_gate().await?.0)
     }
 
-    /// The listing diffed against the store, a pass when any file differs (or a grammar arrived).
+    /// The listing diffed against the store, a pass when any file differs (or a grammar arrived). Asks that come while a
+    /// listing runs share the one after it ([`Flight`]): a burst costs at most two listings, and each ask is served by a
+    /// listing that began after it. The pass that ran is the answer of the ask that made the listing; the others get none.
     async fn diff_pass(&self) -> Result<Option<Refresh>, ProjectError> {
+        match self.inner.listings.ask(|| self.diff_pass_once()).await {
+            Served::Ran(r) => r,
+            Served::Shared { failed: false } => Ok(None),
+            Served::Shared { failed: true } => {
+                Err(io::Error::other("the base's listing for this ask failed").into())
+            }
+        }
+    }
+
+    /// One listing of the base, diffed against the store.
+    async fn diff_pass_once(&self) -> Result<Option<Refresh>, ProjectError> {
         let inner = self.inner.clone();
         let listed = clock::blocking(move |b| inner.list(b))
             .await
