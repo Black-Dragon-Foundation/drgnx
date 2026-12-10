@@ -29,11 +29,13 @@ impl Queue {
         }
         // what ended outside a tick (a release, a stop, a need's cascade at entry) is told now
         t.outcomes.append(&mut st.outbox);
-        // the jobs that ended over a week ago leave the store, once a day
+        // the store's retention (the old ended jobs and every table that grows beside them), at the first tick and once a
+        // day, by the bounds the settings say now
         if now.saturating_sub(st.store_pruned) >= 24 * 3600 {
             st.store_pruned = now;
-            if let Err(e) = st.store.prune(now.saturating_sub(ENDED_KEPT_S)) {
-                tracing::warn!("runners: pruning the job store: {}", e.message());
+            let bounds = st.retention.as_ref().map_or_else(Default::default, |r| r());
+            if let Err(e) = st.store.retain(bounds, now) {
+                tracing::warn!("runners: the job store's retention: {}", e.message());
             }
         }
         let names: Vec<String> = st.runners.keys().cloned().collect();

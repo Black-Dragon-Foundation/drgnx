@@ -1330,8 +1330,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`), and the commands kept for
-    /// duplicates from before it.
+    /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`), and the commands kept in memory
+    /// for duplicates from before it (the `req` rows go by [`Store::retain`]).
     pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
         let gone: Vec<String> = self
             .jobs
@@ -1356,7 +1356,6 @@ impl Store {
                 [cutoff as i64],
             )
             .map_err(db)?;
-            urdr::req::prune(tx, STORE, cutoff).map_err(db)?;
             Ok(())
         }));
         if !gone.is_empty() {
