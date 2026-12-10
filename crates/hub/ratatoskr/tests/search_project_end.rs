@@ -60,7 +60,7 @@ async fn open(b: &saman::Blocking, home: &Path, state: &Path, root: &Path) -> Pr
 #[test]
 fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
     saman::entry(|b| {
-        saman::block_on_current(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path());
             let first = Arc::new(open(b, home.path(), state.path(), &root).await);
@@ -93,7 +93,7 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
 #[test]
 fn ending_a_project_ends_its_history() {
     saman::entry(|b| {
-        saman::block_on_current(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path());
             let p = open(b, home.path(), state.path(), &root).await;
