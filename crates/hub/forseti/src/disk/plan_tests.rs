@@ -435,6 +435,73 @@ fn step_5_never_goes_under_the_reserve() {
     assert_eq!(ids(&run(&pass(90, true), &items, &act, &p)), ["c1"]);
 }
 
+/// `x` owned by project OWNER.
+fn owned(mut x: Entry, owner: &str) -> Entry {
+    x.item.owner = owner.into();
+    x
+}
+
+/// [D] pure (spec §5.4.1, item 4): when a kind must give space (step 3), the projects over their child budget lose
+/// items first, in their style's order, even when another project's item is cheaper. Project `alpha` holds 10 GB of
+/// the pool against a child budget of 2.25 GB (10 % of 22.5); `beta` is inside its own.
+#[test]
+fn projects_over_their_child_budget_lose_items_first() {
+    use super::policy::ChildPolicy;
+    let mut p = pol();
+    p.projects.insert(
+        "alpha".into(),
+        ChildPolicy {
+            share: [(ItemKind::Output, 0.1)].into(),
+            kinds: Default::default(),
+        },
+    );
+    p.projects.insert(
+        "beta".into(),
+        ChildPolicy {
+            share: [(ItemKind::Output, 0.9)].into(),
+            kinds: Default::default(),
+        },
+    );
+    let items = [
+        owned(e("pa", ItemKind::Output, 10_000, OLD, 500.0), "alpha"),
+        owned(e("pb", ItemKind::Output, 10_000, OLD, 1.0), "beta"),
+    ];
+    // 6 GB free is under F_low: one 10 GB removal reaches F_high
+    let got = run(&pass(6, true), &items, &PlanPins::default(), &p);
+    assert_eq!(
+        ids(&got),
+        ["pa"],
+        "the cheaper item of the project inside its budget stays"
+    );
+    assert_eq!(got[0].step, 3);
+}
+
+/// [D] pure (spec §5.4.1, item 5): a project's `max` for a kind is a hard cap that binds always: at any free space its
+/// items of that kind go, in the kind's style's order, until it is under; another project's items stay.
+#[test]
+fn a_projects_max_binds_always() {
+    use super::policy::ChildPolicy;
+    let mut p = pol();
+    let mut capped = defaults_kind(ItemKind::Output);
+    capped.max = Some(2 * GB);
+    p.projects.insert(
+        "alpha".into(),
+        ChildPolicy {
+            share: Default::default(),
+            kinds: [(ItemKind::Output, capped)].into(),
+        },
+    );
+    let items = [
+        owned(e("a1", ItemKind::Output, 1500, OLD, 100.0), "alpha"),
+        owned(e("a2", ItemKind::Output, 1500, OLD, 200.0), "alpha"),
+        owned(e("b1", ItemKind::Output, 1500, OLD, 1.0), "beta"),
+    ];
+    let got = run(&pass(90, true), &items, &PlanPins::default(), &p);
+    assert_eq!(ids(&got), ["a1"], "3 GB of alpha's against its 2 GB cap");
+    assert_eq!(got[0].step, 4);
+    assert!(got[0].rule.contains("max"), "{}", got[0].rule);
+}
+
 fn v(name: &str, mtime: u64, held: bool) -> Version {
     Version {
         name: name.into(),

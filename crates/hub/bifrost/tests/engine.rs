@@ -171,6 +171,16 @@ impl Mock {
     }
 }
 
+impl Mock {
+    /// The child ends and its keeper thread is waited for (a test that looks at the port after it).
+    fn end(mut self) {
+        if let Some(mut keeper) = self.keeper.take() {
+            let end = keeper.end(Duration::from_secs(10));
+            assert!(end.is_clean(), "the mock's keeper ended {end:?}");
+        }
+    }
+}
+
 impl Drop for Mock {
     /// The keeper's thread is asked to end and not waited for: the child ends with it, or with this test's process.
     fn drop(&mut self) {
@@ -1005,7 +1015,7 @@ fn the_mock_child_ends_when_the_mock_drops() {
     let mock = Mock::start(json!([{"path": "/a/", "chunks": []}]));
     let port = mock.port;
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
-    drop(mock);
+    mock.end();
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
 }
 

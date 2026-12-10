@@ -1,0 +1,515 @@
+//! The disk settings, `disk.*` (runner disk spec §5.4): one `skipan` key per field, so a machine file that sets `total`
+//! does not erase a user file's `disk.kinds.output.style` (each key picks its level on its own). The kinds are the fixed
+//! set of `forseti::disk::ItemKind`, so `disk.kinds.<kind>.<field>` are defined keys too; `disk.machine` is one table
+//! (by machine name) of kind `Value`.
+//!
+//! This module defines the keys and checks one value each. The rules that join several keys (the floors in order, the
+//! shares adding up) and the child shares of projects are the resolver's (`leidangr::runners::disk_policy`).
+//!
+//! What a project level may set (§5.4.1): at the `project` level (the repository's `.drgnx/settings.toml`) only the keys
+//! that lower (`max`, `max-age`, `keep-newest`, `style` of a kind, [`Role::Lowering`]); every other `disk.*` key is
+//! denied by a [`Rule::Deny`], with one notice. A share ([`Role::Share`]) comes only from the user's own files (the user,
+//! 2026-12-06, Q6 option b). The `project-local` level has no rules; the resolver ignores a key there that is no child
+//! key.
+
+use std::sync::{Arc, OnceLock};
+
+use forseti::disk::ItemKind;
+use forseti::disk::policy::{Size, Style, class_of, parse_duration, parse_size};
+use serde_json::Value;
+use skipan::{Kind, Merge, Options, Rule};
+
+/// Who may set a key at a project level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The parent policy: the user's and the machine's own files only.
+    Parent,
+    /// A child key that lowers: a repository may set it too.
+    Lowering,
+    /// A child share: only a user's own file, `project-local` included.
+    Share,
+}
+
+/// What a key's value looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// `N%`, `NGB` or `NGiB`; `auto` too when AUTO.
+    Size { auto: bool },
+    /// `N%`, `+N%`, `NGB` or `NGiB`.
+    SizeOrPlus,
+    /// `N%` (0 to 100).
+    Pct,
+    /// `Ns`, `Nm`, `Nh` or `Nd`.
+    Duration,
+    /// `value`, `lru` or `never`.
+    Style,
+    /// A whole number of at least one.
+    Count,
+    /// A number of at least zero.
+    Number,
+    /// `auto`, `events` or a time.
+    CheckEvery,
+    /// A list of paths.
+    Paths,
+    /// A table of tables.
+    Machines,
+}
+
+/// One defined key.
+#[derive(Clone, Debug)]
+pub struct Setting {
+    /// `disk.stop-floor`, `disk.kinds.output.style`.
+    pub name: String,
+    pub role: Role,
+    shape: Shape,
+    /// What the key is, for `settings/explain` and the guide.
+    pub doc: String,
+}
+
+/// The kind's word in a key: the kind's own name (`output` is the pool of finished outputs).
+pub fn kind_word(k: ItemKind) -> &'static str {
+    k.name()
+}
+
+/// The top-level keys: name, role, shape, doc.
+const TOP: &[(&str, Role, Shape, &str)] = &[
+    (
+        "stop-floor",
+        Role::Parent,
+        Shape::Size { auto: false },
+        "Below this much free (a share of the disk, or a size), running jobs stop and everything not in use goes.",
+    ),
+    (
+        "clean-below",
+        Role::Parent,
+        Shape::Size { auto: false },
+        "Below this much free, cleanup starts.",
+    ),
+    (
+        "clean-to",
+        Role::Parent,
+        Shape::SizeOrPlus,
+        "Cleanup that started goes on until this much is free (`+4%`: clean-below plus 4 % of the disk).",
+    ),
+    (
+        "total",
+        Role::Parent,
+        Shape::Size { auto: true },
+        "What drgnx may keep on the machine; `auto`: half of a dedicated runner's disk, a quarter of a workstation's.",
+    ),
+    (
+        "reserve",
+        Role::Parent,
+        Shape::Size { auto: true },
+        "Cleanup that keeps a share never takes drgnx below this; `auto`: the lower of 5 % of the disk and a quarter of `total`.",
+    ),
+    (
+        "folder-cap",
+        Role::Parent,
+        Shape::Size { auto: false },
+        "One output folder over this (a share of `total`, or a size) is trimmed.",
+    ),
+    (
+        "report-paths",
+        Role::Parent,
+        Shape::Paths,
+        "Paths outside drgnx's folders to size and show, never to remove.",
+    ),
+    (
+        "max-removals",
+        Role::Parent,
+        Shape::Count,
+        "The most items one pass removes.",
+    ),
+    (
+        "max-pass",
+        Role::Parent,
+        Shape::Duration,
+        "The longest one pass runs.",
+    ),
+    (
+        "pace-io",
+        Role::Parent,
+        Shape::Pct,
+        "A removal waits while the disk's IO is busy above this share.",
+    ),
+    (
+        "pace-max",
+        Role::Parent,
+        Shape::Duration,
+        "The longest one removal waits for the IO.",
+    ),
+    (
+        "idle-delay",
+        Role::Parent,
+        Shape::Duration,
+        "How long the machine must be idle before the idle steps of a pass run.",
+    ),
+    (
+        "check",
+        Role::Parent,
+        Shape::CheckEvery,
+        "How often the free space is read for writers outside drgnx: `auto` (1 to 30 minutes by the fill rate), a time, or `events`.",
+    ),
+    (
+        "keep-uncollected",
+        Role::Parent,
+        Shape::Duration,
+        "A job folder the hub has not collected stays this long.",
+    ),
+    (
+        "unset-floor",
+        Role::Parent,
+        Shape::Pct,
+        "The share of a kind's budget kept for projects that set no share.",
+    ),
+    (
+        "share",
+        Role::Share,
+        Shape::Pct,
+        "A project's child share of every kind's budget (a project's own file).",
+    ),
+    (
+        "machine",
+        Role::Parent,
+        Shape::Machines,
+        "A table by machine name: the keys above, and `kinds`, for one machine.",
+    ),
+];
+
+/// The fields of a kind: name, role, shape, doc.
+const KIND: &[(&str, Role, Shape, &str)] = &[
+    (
+        "style",
+        Role::Lowering,
+        Shape::Style,
+        "The order in which the kind's items go: `value`, `lru` or `never`.",
+    ),
+    (
+        "max",
+        Role::Lowering,
+        Shape::Size { auto: false },
+        "A hard cap on the kind (a share of `total`, or a size).",
+    ),
+    (
+        "max-age",
+        Role::Lowering,
+        Shape::Duration,
+        "An item unused this long goes, at any free space.",
+    ),
+    (
+        "keep-newest",
+        Role::Lowering,
+        Shape::Count,
+        "The newest this many of a name never go by budget or value.",
+    ),
+    (
+        "keep",
+        Role::Parent,
+        Shape::Duration,
+        "An item goes this long after its owner ends it.",
+    ),
+    (
+        "min-age",
+        Role::Parent,
+        Shape::Duration,
+        "An item never goes within this long of its last use, except at the stop floor.",
+    ),
+    (
+        "half-life",
+        Role::Parent,
+        Shape::Duration,
+        "How fast the uses of an item count less.",
+    ),
+    (
+        "cost-prior",
+        Role::Parent,
+        Shape::Number,
+        "CPU-seconds per gigabyte until a cost is measured.",
+    ),
+];
+
+/// Every `disk.*` key, in a stable order.
+pub fn keys() -> &'static [Setting] {
+    static KEYS: OnceLock<Vec<Setting>> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let mut out: Vec<Setting> = TOP
+            .iter()
+            .map(|(n, role, shape, doc)| Setting {
+                name: format!("disk.{n}"),
+                role: *role,
+                shape: *shape,
+                doc: (*doc).to_string(),
+            })
+            .collect();
+        for k in ItemKind::ALL {
+            let w = kind_word(k);
+            for (n, role, shape, doc) in KIND {
+                out.push(Setting {
+                    name: format!("disk.kinds.{w}.{n}"),
+                    role: *role,
+                    shape: *shape,
+                    doc: (*doc).to_string(),
+                });
+            }
+            // a share belongs to the kind that stands for its budget class
+            if class_of(k) == k {
+                out.push(Setting {
+                    name: format!("disk.kinds.{w}.share"),
+                    role: Role::Share,
+                    shape: Shape::Pct,
+                    doc: "The kind's soft share of `total` (a project's file: its child share of it).".into(),
+                });
+            }
+        }
+        // the pool's folder count
+        out.push(Setting {
+            name: format!("disk.kinds.{}.max-folders", kind_word(ItemKind::Output)),
+            role: Role::Parent,
+            shape: Shape::Count,
+            doc: "The most folders one output partition keeps.".into(),
+        });
+        out
+    })
+}
+
+/// Whether NAME is a `disk.*` key this module defines.
+pub fn is_key(name: &str) -> bool {
+    keys().iter().any(|k| k.name == name)
+}
+
+/// The role of key NAME (none: no such key).
+pub fn role_of(name: &str) -> Option<Role> {
+    keys().iter().find(|k| k.name == name).map(|k| k.role)
+}
+
+/// Defines every `disk.*` key on STACK, each a value of any shape checked by its own decoder. Unset is `null`: the
+/// built-in values live in `forseti::disk::policy::resolve`, which scales them to the disk.
+pub fn define(stack: &skipan::Settings) {
+    for key in keys() {
+        let shape = key.shape;
+        stack
+            .define_with(
+                &key.name,
+                Kind::Value,
+                Value::Null,
+                Options {
+                    merge: Merge::Replace,
+                    on_error: skipan::OnError::Strict,
+                    decoder: Some(Arc::new(move |v| check(shape, v))),
+                },
+            )
+            .expect("a disk setting defines");
+    }
+}
+
+/// The rules of the `project` level for the disk keys: every key a repository may not set is denied (a share, and each
+/// key of the parent policy).
+pub fn rules() -> Vec<Rule> {
+    Vec::new()
+}
+
+fn bad(what: &str) -> villa::Error {
+    villa::Error::invalid(what.to_string())
+}
+
+fn text(v: &Value) -> villa::Result<&str> {
+    v.as_str()
+        .ok_or_else(|| bad("write it as text in quotes, such as \"20%\""))
+}
+
+fn pct_of(s: &str) -> villa::Result<f64> {
+    match parse_size(s)? {
+        Size::Pct(p) => Ok(p),
+        _ => Err(bad(&format!("{s:?} is not a share: write 20%"))),
+    }
+}
+
+/// Checks one value of shape SHAPE; `null` is unset.
+fn check(shape: Shape, v: &Value) -> villa::Result<()> {
+    if v.is_null() {
+        return Ok(());
+    }
+    match shape {
+        Shape::Size { auto } => {
+            let s = text(v)?;
+            if auto && s == "auto" {
+                return Ok(());
+            }
+            match parse_size(s)? {
+                Size::PlusPct(_) => {
+                    Err(bad(&format!("{s:?} is not a size: `+N%` is for clean-to")))
+                }
+                _ => Ok(()),
+            }
+        }
+        Shape::SizeOrPlus => parse_size(text(v)?).map(|_| ()),
+        Shape::Pct => pct_of(text(v)?).map(|_| ()),
+        Shape::Duration => parse_duration(text(v)?).map(|_| ()),
+        Shape::Style => match text(v)? {
+            "value" | "lru" | "never" => Ok(()),
+            other => Err(bad(&format!(
+                "{other:?} is not a style: write value, lru or never"
+            ))),
+        },
+        Shape::Count => match v.as_u64() {
+            Some(n) if n >= 1 && u32::try_from(n).is_ok() => Ok(()),
+            _ => Err(bad("write a whole number, 1 or more")),
+        },
+        Shape::Number => match v.as_f64() {
+            Some(n) if n >= 0.0 && n.is_finite() => Ok(()),
+            _ => Err(bad("write a number, 0 or more")),
+        },
+        Shape::CheckEvery => match text(v)? {
+            "auto" | "events" => Ok(()),
+            other => parse_duration(other).map(|_| ()),
+        },
+        Shape::Paths => match v.as_array() {
+            Some(list) if list.iter().all(Value::is_string) => Ok(()),
+            _ => Err(bad("write a list of paths in quotes")),
+        },
+        Shape::Machines => {
+            let Some(machines) = v.as_object() else {
+                return Err(bad("write a table by machine name"));
+            };
+            for (name, table) in machines {
+                if !table.is_object() {
+                    return Err(bad(&format!("`{name}` is not a table of disk settings")));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The style of VALUE, already checked (`value` when unknown).
+pub fn style_of(v: &str) -> Style {
+    match v {
+        "lru" => Style::Lru,
+        "never" => Style::Never,
+        _ => Style::Value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use skipan::Level;
+
+    fn stack() -> skipan::Settings {
+        let s = skipan::Settings::new();
+        define(&s);
+        s
+    }
+
+    #[test]
+    fn every_kind_has_its_fields_and_the_shares_belong_to_the_budget_classes() {
+        let names: Vec<&str> = keys().iter().map(|k| k.name.as_str()).collect();
+        for k in ItemKind::ALL {
+            let w = kind_word(k);
+            assert!(
+                names.contains(&format!("disk.kinds.{w}.style").as_str()),
+                "{w}"
+            );
+            assert_eq!(
+                names.contains(&format!("disk.kinds.{w}.share").as_str()),
+                class_of(k) == k,
+                "{w}"
+            );
+        }
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "a key is defined twice");
+    }
+
+    #[test]
+    fn a_bad_value_is_refused_by_its_own_key() {
+        let s = stack();
+        let snap = s.snapshot();
+        assert!(
+            snap.value_in("disk.stop-floor", &Default::default())
+                .unwrap()
+                .is_null()
+        );
+        for (key, good, bad) in [
+            ("disk.stop-floor", json!("2%"), json!("2 percent")),
+            ("disk.clean-to", json!("+4%"), json!("+4")),
+            ("disk.total", json!("auto"), json!("lots")),
+            ("disk.max-removals", json!(64), json!(0)),
+            ("disk.max-pass", json!("60s"), json!("a minute")),
+            ("disk.check", json!("events"), json!("sometimes")),
+            ("disk.kinds.output.style", json!("lru"), json!("newest")),
+            ("disk.kinds.image.keep-newest", json!(2), json!(-1)),
+            ("disk.kinds.cache.cost-prior", json!(600), json!("high")),
+            ("disk.share", json!("40%"), json!("140%")),
+            (
+                "disk.machine",
+                json!({"desktop": {"total": "60%"}}),
+                json!("desktop"),
+            ),
+        ] {
+            let key = keys().iter().find(|k| k.name == key).unwrap();
+            assert!(check(key.shape, &good).is_ok(), "{} {good}", key.name);
+            assert!(check(key.shape, &bad).is_err(), "{} {bad}", key.name);
+        }
+    }
+
+    // an agent's `settings_change` may not set what a repository may not: the disk budget is the user's
+    #[test]
+    fn every_disk_key_is_on_norns_agent_deny_list() {
+        for k in keys() {
+            assert!(norn::options::deny::is_denied(&k.name), "{}", k.name);
+        }
+    }
+
+    #[test]
+    fn a_total_is_not_a_plus_size() {
+        let key = keys().iter().find(|k| k.name == "disk.total").unwrap();
+        assert!(check(key.shape, &json!("+4%")).is_err());
+    }
+
+    #[test]
+    fn the_project_level_takes_only_the_lowering_keys() {
+        let denied: Vec<String> = rules()
+            .into_iter()
+            .map(|r| match r {
+                Rule::Deny(k) => k,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        for k in keys() {
+            assert_eq!(
+                denied.contains(&k.name),
+                k.role != Role::Lowering,
+                "{}",
+                k.name
+            );
+        }
+        // a lowering key has the four names of the spec's table
+        let lowering: Vec<&str> = keys()
+            .iter()
+            .filter(|k| k.role == Role::Lowering)
+            .map(|k| k.name.rsplit('.').next().unwrap())
+            .collect();
+        for n in ["style", "max", "max-age", "keep-newest"] {
+            assert!(lowering.contains(&n), "{n}");
+        }
+        assert!(!lowering.contains(&"share"));
+    }
+
+    #[test]
+    fn a_seeded_value_reads_back_at_its_level() {
+        let s = stack();
+        s.seed("disk.stop-floor", json!("3%"), Level::User, "")
+            .unwrap();
+        let snap = s.snapshot();
+        let (v, level) = (
+            snap.value_in("disk.stop-floor", &Default::default())
+                .unwrap(),
+            snap.provenance("disk.stop-floor").unwrap().level,
+        );
+        assert_eq!((v, level), (json!("3%"), Level::User));
+    }
+}

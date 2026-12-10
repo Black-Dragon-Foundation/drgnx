@@ -27,6 +27,8 @@ pub struct Runner<'a> {
     hubs: Vec<Hub>,
     conns: BTreeMap<String, Conn>,
     spawned: BTreeMap<String, Child>,
+    /// The runners this row plays (`runner_listen`): each one's socket, which the hub dials.
+    runner_links: BTreeMap<String, std::os::unix::net::UnixListener>,
     /// The connections of `http` steps.
     http: BTreeMap<String, crate::http::Exchange>,
     caps: Captures,
@@ -123,6 +125,7 @@ pub(crate) fn run_scenario(
         hubs: vec![],
         conns: BTreeMap::new(),
         spawned: BTreeMap::new(),
+        runner_links: BTreeMap::new(),
         http: BTreeMap::new(),
         caps: Captures::default(),
         perf,
@@ -988,6 +991,8 @@ impl Runner<'_> {
             "file" => self.file(b, step),
             "proc" => self.proc(b, step),
             "write_file" => self.write_file(b, step),
+            "runner_listen" => self.runner_listen(b, step),
+            "runner_accept" => self.runner_accept(step),
             "journal" => self.journal(b, step),
             "sqlite" => self.sqlite(b, step),
             "pid" => self.pid(b, step),
@@ -2117,6 +2122,64 @@ impl Runner<'_> {
                 return Err(format!("the {part} of pid {pid} contains {text:?}"));
             }
         }
+        Ok(())
+    }
+
+    /// `runner_listen`: a runner the hub will link, played by this row (a test-hooks hub with `DRGNX_TEST_RUNNER_LINK`
+    /// set to `$ROOT/link`). Its socket `$ROOT/link/<runner>.sock` is bound now and its `record` (a registry record,
+    /// JSON) is written beside it: the hub seeds it at its start and dials the socket. Before the hub's `start`.
+    fn runner_listen(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let name = str_of(&step.obj, "runner")
+            .ok_or("runner_listen needs \"runner\"")?
+            .to_string();
+        let root = self
+            .current_root(None)?
+            .ok_or("runner_listen needs a `root` step first")?;
+        let dir = root.path().join("link");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let socket = dir.join(format!("{name}.sock"));
+        let listener = std::os::unix::net::UnixListener::bind(&socket)
+            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        if let Some(record) = step.obj.get("record") {
+            let record = self.subst(None, record, true);
+            let path = dir.join(format!("{name}.record.json"));
+            eitri::fs::write(b, &path, record.to_string())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        self.runner_links.insert(name, listener);
+        Ok(())
+    }
+
+    /// `runner_accept`: the hub's dial to runner `runner` becomes connection `conn` (default: the runner's name), within
+    /// `within_ms`. Its lines are the hub's frames; what `send` writes on it is the runner's.
+    fn runner_accept(&mut self, step: &Step) -> R {
+        let name = str_of(&step.obj, "runner")
+            .ok_or("runner_accept needs \"runner\"")?
+            .to_string();
+        let conn = str_of(&step.obj, "conn").unwrap_or(&name).to_string();
+        let listener = self.runner_links.get(&name).ok_or_else(|| {
+            format!("no runner {name:?} listens: a `runner_listen` step comes first")
+        })?;
+        let deadline = Instant::now() + ms(&step.obj, "within_ms", 10_000);
+        let stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() > deadline {
+                        return Err(format!("the hub did not dial runner {name:?} in time"));
+                    }
+                    stund::sleep_blocking(Duration::from_millis(20));
+                }
+                Err(e) => return Err(format!("runner {name:?}: {e}")),
+            }
+        };
+        stream
+            .set_nonblocking(false)
+            .map_err(|e| format!("runner {name:?}: {e}"))?;
+        self.conns.insert(conn, Conn::from_stream(stream)?);
         Ok(())
     }
 

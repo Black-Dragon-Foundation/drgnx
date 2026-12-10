@@ -21,8 +21,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// the runner first, and the old binaries stay while their attempts run. 2: `inventory` and `committed` name each
 /// artifact's project. 3: artifacts by variant with their kind and content digest; `evicting`; the copy frames
 /// (artifact placement spec §6, §7.2, §9.1). 4: `ready`'s sample time and `pong`'s slow call (serve frame loop
-/// design, item 5).
-pub const PROTO_VERSION: u32 = 4;
+/// design, item 5). 5: `disk-policy`, `reclaim` and `reclaimed`; the `disk` report's `round`, `policy_hash`, `states`
+/// and `foreign` (runner disk spec §6.2).
+pub const PROTO_VERSION: u32 = 5;
 
 #[cfg(test)]
 mod tests {
@@ -160,6 +161,17 @@ mod tests {
                 trust: forseti::JobTrust::Private,
             }],
             gone: vec!["slot:old".into()],
+            round: 9,
+            policy_hash: "abc123".into(),
+            profile: Some(forseti::Profile::Dedicated),
+            states: std::collections::BTreeMap::from([(
+                "build:s1".to_string(),
+                forseti::disk::state::ItemState::Making,
+            )]),
+            foreign: vec![forseti::disk::Foreign {
+                what: "podman images".into(),
+                bytes: 3 << 30,
+            }],
         }
     }
 
@@ -370,7 +382,7 @@ mod tests {
             Frame::Preempting { at: 5 },
             Frame::Draining,
             Frame::Idle { since: 6 },
-            Frame::Disk(disk_report()),
+            Frame::Disk(Box::new(disk_report())),
             Frame::Pins {
                 pins: forseti::disk::Pins {
                     active: ["slot:s1".to_string()].into(),
@@ -406,6 +418,28 @@ mod tests {
                         freed: None,
                     },
                 ],
+            },
+            Frame::DiskPolicy {
+                hash: "abc123".into(),
+                policy: Box::new(forseti::disk::policy::DiskPolicy {
+                    stop_floor: 2 << 30,
+                    hash: "abc123".into(),
+                    ..Default::default()
+                }),
+            },
+            Frame::Reclaim {
+                order: 4,
+                dry_run: true,
+            },
+            Frame::Reclaimed {
+                order: 4,
+                plan: vec![forseti::disk::plan::Evict {
+                    id: "build:s1".into(),
+                    step: 0,
+                    why: forseti::disk::plan::Why::Ordered("reclaim".into()),
+                    score: Some(1.5),
+                    rule: "reclaim".into(),
+                }],
             },
             Frame::Inventory {
                 artifacts: vec![Held {

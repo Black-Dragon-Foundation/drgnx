@@ -35,7 +35,7 @@ mod state_tests;
 #[cfg(test)]
 mod value_tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -437,6 +437,30 @@ pub struct DiskReport {
     /// A hosted CI machine: no user to ask, so a notice goes into the job's log.
     #[serde(default)]
     pub hosted: bool,
+    /// The number of this report on its runner: it grows with each one, across restarts. The hub drops a report
+    /// older than the last it kept (a late one never overwrites a newer view).
+    #[serde(default)]
+    pub round: u64,
+    /// The hash of the policy the runner keeps (empty: none from a hub yet): the hub sends its policy when it differs.
+    #[serde(default)]
+    pub policy_hash: String,
+    /// The runner's profile: the policy the hub resolves for its disk depends on it.
+    #[serde(default)]
+    pub profile: Option<crate::model::Profile>,
+    /// The state of each changed item, with its reason (`kept: in budget`, `doomed`, `held by a job`).
+    #[serde(default)]
+    pub states: BTreeMap<String, state::ItemState>,
+    /// What other programs hold on the disk (spec §5.5): listed, never planned.
+    #[serde(default)]
+    pub foreign: Vec<Foreign>,
+}
+
+/// Disk use that is not drgnx's, as a runner reads it: the container engine's total, a path of `disk.report-paths`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Foreign {
+    /// What it is (`podman images`, `/var/cache`).
+    pub what: String,
+    pub bytes: u64,
 }
 
 /// A gibibyte, as btrfs's levels count it.

@@ -4,6 +4,7 @@ mod artifact_copies;
 mod canary_hold;
 mod cross_path;
 mod disk_pins;
+mod disk_policy;
 mod health_relink;
 mod health_unknown;
 mod jobs_end;
@@ -2828,6 +2829,7 @@ fn the_machine_block_shows_the_pool_and_the_ladder() {
                     fs: vec![],
                     ephemeral: false,
                     hosted: false,
+                    ..Default::default()
                 },
                 100,
             )
@@ -2925,6 +2927,7 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
         fs: vec![],
         ephemeral: false,
         hosted: false,
+        ..Default::default()
     };
     let now = 100 + 3 * day;
     let (high, low) = (report(500, vec![old]), report(50, vec![]));

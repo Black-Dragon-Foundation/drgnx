@@ -1818,6 +1818,130 @@ fn the_runner_conf_sets_slots_and_io() {
     .unwrap();
 }
 
+/// [D] (spec §6.2) A report carries its round, which grows, the runner's profile, and the hash of the policy the runner
+/// keeps: none before the hub sent one, the hub's after its `disk-policy`, which the register keeps.
+#[test]
+fn a_report_names_its_round_and_the_policy_it_keeps() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let report = |frames: Vec<Frame>| {
+            frames
+                .into_iter()
+                .find_map(|f| match f {
+                    Frame::Disk(r) => Some(r),
+                    _ => None,
+                })
+                .expect("a disk frame")
+        };
+        let first = report(out.take());
+        assert!(first.round > 0, "{}", first.round);
+        assert_eq!(first.profile, Some(Profile::Dedicated));
+        assert_eq!(first.policy_hash, "");
+        let policy = forseti::disk::policy::DiskPolicy {
+            stop_floor: 33 * GB,
+            total: 1000 * GB,
+            hash: "feed".into(),
+            ..Default::default()
+        };
+        s.handle(
+            b,
+            Frame::DiskPolicy {
+                hash: "feed".into(),
+                policy: Box::new(policy.clone()),
+            },
+        );
+        out.take();
+        assert!(s.disk_report() == Next::Go);
+        let second = report(out.take());
+        assert!(second.round > first.round);
+        assert_eq!(second.policy_hash, "feed");
+        assert_eq!(
+            Register::open(&d.path().join("root")).unwrap().policy(),
+            Some(policy)
+        );
+        // a policy whose hash is not its own is not kept
+        s.handle(
+            b,
+            Frame::DiskPolicy {
+                hash: "other".into(),
+                policy: Box::new(forseti::disk::policy::DiskPolicy {
+                    hash: "feed".into(),
+                    stop_floor: 1,
+                    ..Default::default()
+                }),
+            },
+        );
+        assert_eq!(
+            Register::open(&d.path().join("root"))
+                .unwrap()
+                .policy()
+                .map(|p| p.stop_floor),
+            Some(33 * GB)
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (spec §6.2) The hub's `reclaim`: the runner plans it from its register and answers `reclaimed` with the plan; a
+/// dry one removes nothing, a real one carries it out as the order's pass.
+#[test]
+fn a_reclaim_is_planned_by_the_runner_and_answered() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        put(d.path(), "artifacts/a", ItemKind::Artifact, 1);
+        let plan_of = |frames: Vec<Frame>| {
+            frames
+                .into_iter()
+                .find_map(|f| match f {
+                    Frame::Reclaimed { order, plan } => Some((order, plan)),
+                    _ => None,
+                })
+                .expect("a reclaimed frame")
+        };
+        s.handle(
+            b,
+            Frame::Reclaim {
+                order: 3,
+                dry_run: true,
+            },
+        );
+        let (order, plan) = plan_of(out.take());
+        assert_eq!(order, 3);
+        assert_eq!(
+            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["artifacts/a"]
+        );
+        assert!(
+            Register::open(&d.path().join("root"))
+                .unwrap()
+                .get("artifacts/a")
+                .is_some()
+        );
+        s.handle(
+            b,
+            Frame::Reclaim {
+                order: 4,
+                dry_run: false,
+            },
+        );
+        let frames = out.take();
+        assert!(
+            frames
+                .iter()
+                .any(|f| matches!(f, Frame::Evicted { order: Some(4), .. })),
+            "{frames:?}"
+        );
+        let (order, plan) = plan_of(frames);
+        assert_eq!((order, plan.len()), (4, 1));
+    })
+    .unwrap();
+}
+
 /// [D] The hub's order: each item re-checked before it goes; a live attempt's folder and an item the register doesn't
 /// hold are kept, and the answer names the order and every refusal.
 #[test]

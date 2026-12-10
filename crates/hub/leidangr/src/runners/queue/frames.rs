@@ -914,6 +914,11 @@ impl Queue {
                 // the runner plans its own disk: the hub keeps the view and sends the pins, never an order
                 // (placement spec §7.1)
                 Self::send_pins(st, runner);
+                Self::send_policy(st, runner, &rep);
+                return;
+            }
+            Frame::Reclaimed { order, plan } => {
+                st.disk.reclaimed(order, plan);
                 return;
             }
             Frame::Evicted { order, done } => {
@@ -1032,26 +1037,25 @@ impl Queue {
         }
     }
 
+    /// RUNNER hears the policy it is owed after its report REP: the hub's for its disk, when the runner keeps another.
+    fn send_policy(st: &mut Core, runner: &str, rep: &forseti::disk::DiskReport) {
+        let Some(policy) = st.disk.policy_owed(runner, rep) else {
+            return;
+        };
+        if let Some(r) = st.runners.get(runner) {
+            r.session.send(Frame::DiskPolicy {
+                hash: policy.hash.clone(),
+                policy: Box::new(policy),
+            });
+        }
+    }
+
     /// Every runner hears its pins: a job entered the queue or ended, so what each must keep changed (placement spec
     /// §7.2).
     pub(super) fn send_pins_all(st: &mut Core) {
         let runners: Vec<String> = st.runners.keys().cloned().collect();
         for runner in runners {
             Self::send_pins(st, &runner);
-        }
-    }
-
-    /// RUNNER hears eviction order ORDER: PLAN's items, with the reasons they go for.
-    fn send_order(st: &Core, runner: &str, order: u64, plan: &[forseti::disk::Evict]) {
-        let mut why: Vec<String> = plan.iter().map(|e| e.why.text()).collect();
-        why.sort();
-        why.dedup();
-        if let Some(r) = st.runners.get(runner) {
-            r.session.send(Frame::Evict {
-                order,
-                ids: plan.iter().map(|e| e.id.clone()).collect(),
-                why: why.join(", "),
-            });
         }
     }
 
@@ -1141,28 +1145,36 @@ impl Queue {
         Ok(())
     }
 
-    /// The user's `runner reclaim`: MACHINE's items past their age and not pinned or in use, ordered removed (DRY_RUN:
-    /// only listed). What goes, in order.
+    /// The user's `runner reclaim`: MACHINE's runner plans it from its own register and policy (DRY_RUN: only the plan,
+    /// nothing removed). The receiver of the plan, in the order its items go.
     pub(super) fn disk_reclaim_in(
         &self,
         st: &mut Core,
         machine: &str,
         dry_run: bool,
-        now: u64,
-    ) -> villa::Result<Vec<forseti::disk::Evict>> {
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>> {
         if st.disk.machine(machine).is_none() {
             return Err(villa::Error::not_found(format!(
                 "no disk report from {machine}"
             )));
         }
-        Self::disk_pins(st, machine);
-        let Some((order, plan)) = st.disk.reclaim(machine, dry_run, now) else {
-            return Ok(vec![]);
-        };
-        if !dry_run {
-            Self::send_order(st, machine, order, &plan);
+        Self::send_pins(st, machine);
+        let (order, rx) = st.disk.ask_reclaim(machine);
+        let sent = st
+            .runners
+            .get(machine)
+            .is_some_and(|r| r.session.send(Frame::Reclaim { order, dry_run }));
+        if !sent {
+            return Err(villa::Error::unavailable(format!(
+                "{machine} is not connected"
+            )));
         }
-        Ok(plan)
+        Ok(rx)
+    }
+
+    /// The hub's policy source joins the disk register.
+    pub(super) fn set_disk_policy_in(&self, st: &mut Core, f: super::disk::PolicyFn) {
+        st.disk.set_policy_source(f);
     }
 
     /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).

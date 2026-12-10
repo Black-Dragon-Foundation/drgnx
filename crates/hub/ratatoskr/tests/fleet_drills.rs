@@ -1236,7 +1236,11 @@ mod drill {
             })
             .await;
             d.q.disk_pin_on_owner("r1", "build:sy", true).unwrap();
-            let plan = d.q.disk_reclaim_on_owner("r1", false, d.now()).unwrap();
+            let rx = d.q.disk_reclaim_on_owner("r1", false).unwrap();
+            let plan = stund::timeout(std::time::Duration::from_secs(30), rx)
+                .await
+                .expect("the runner answered the reclaim")
+                .expect("the link stayed up");
             assert_eq!(
                 plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
                 vec!["build:sx"]

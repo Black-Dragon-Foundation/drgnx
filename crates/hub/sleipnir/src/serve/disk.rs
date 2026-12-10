@@ -254,6 +254,24 @@ fn plan_pins(root: &Path, pins: &Pins, live: BTreeSet<String>) -> PlanPins {
     }
 }
 
+/// The plan of the user's `reclaim` (spec §6.2): every item of ITEMS that the six steps may take now: not active, not
+/// pinned (by the hub or the user), not `Unknown`, and past the `min-age` of its kind or unused as long as its kind's
+/// `max-age`; the lowest value first, each with the step and rule that name it.
+pub fn reclaim_plan(
+    _items: &[forseti::disk::value::Entry],
+    _pins: &PlanPins,
+    _policy: &DiskPolicy,
+    _now: u64,
+) -> Vec<fplan::Evict> {
+    Vec::new()
+}
+
+/// The number of the next `disk` report: it grows with each one, and a restarted runner starts above any it sent before
+/// (the time in milliseconds is the floor), so the hub never takes a new runner's report for an old one.
+pub fn next_round(_last: u64, _now_ms: u64) -> u64 {
+    0
+}
+
 /// The bytes are GiB, rounded up.
 pub(super) fn gib(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 30)
@@ -865,6 +883,17 @@ impl<W: Write + 'static> Serve<W> {
         self.guard_pass(Some((order, plan)))
     }
 
+    /// The hub's policy POLICY (of hash HASH): kept in the register, across restarts, and the next pass runs by it.
+    pub(super) fn disk_policy_frame(&mut self, _hash: &str, _policy: &DiskPolicy) -> Next {
+        Next::Go
+    }
+
+    /// The user's `reclaim` (spec §6.2): planned here from the register and the policy, answered as `reclaimed`; unless
+    /// DRY_RUN, the plan is carried out as the order's pass.
+    pub(super) fn reclaim(&mut self, _order: u64, _dry_run: bool) -> Next {
+        Next::Go
+    }
+
     /// The free-space check is due (spec §6.3): the interval the last check set has passed since the last pass.
     pub(super) fn disk_check_due(&self) -> bool {
         !self.disk.guarding
@@ -1053,7 +1082,7 @@ impl<W: Write + 'static> Serve<W> {
             |s, _b, done| match done {
                 Ok(Some(read)) => {
                     let report = s.disk_now(read);
-                    s.send(&Frame::Disk(report))
+                    s.send(&Frame::Disk(Box::new(report)))
                 }
                 Ok(None) => Next::Go,
                 Err(e) => {
@@ -1103,6 +1132,7 @@ impl<W: Write + 'static> Serve<W> {
             fs,
             ephemeral: storage.ephemeral,
             hosted: storage.hosted,
+            ..Default::default()
         };
         self.disk.reported = now;
         report
@@ -1334,6 +1364,54 @@ mod tests {
                 .active
                 .contains(&format!("image:{image_id}"))
         );
+    }
+
+    // [D] pure (spec §6.2): the runner plans a `reclaim` from its own register: what is not in use, not pinned, not
+    // unknown, not a `never` kind and unused for its kind's `min-age`; each says it was named by the user's reclaim
+    #[test]
+    fn the_runner_plans_a_reclaim_from_its_register() {
+        const NOW: u64 = 100 * 86_400;
+        let entry = |id: &str, kind: ItemKind, age: u64| forseti::disk::value::Entry {
+            item: DiskItem {
+                last_used: NOW - age,
+                created: NOW - age,
+                bytes: GB,
+                ..item(id.into(), kind)
+            },
+            cost_s: None,
+            uses: 1.0,
+            decayed_at: NOW - age,
+        };
+        let items = vec![
+            entry("cache:old", ItemKind::Cache, 30 * 86_400),
+            entry("cache:fresh", ItemKind::Cache, 60),
+            entry("build:busy", ItemKind::BuildDir, 30 * 86_400),
+            entry("build:queued", ItemKind::BuildDir, 30 * 86_400),
+            entry("unknown:x", ItemKind::Unknown, 30 * 86_400),
+            entry("records:b1", ItemKind::RecordsBackup, 30 * 86_400),
+        ];
+        let pins = PlanPins {
+            active: ["build:busy".to_string()].into(),
+            queued: ["build:queued".to_string()].into(),
+            user: BTreeSet::new(),
+        };
+        let plan = reclaim_plan(&items, &pins, &builtin(500 * GB), NOW);
+        assert_eq!(
+            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["cache:old"]
+        );
+        assert_eq!(plan[0].why, fplan::Why::Ordered("reclaim".into()));
+        assert_eq!(plan[0].rule, "reclaim");
+    }
+
+    // [D] pure (spec §6.2): a report's round grows with each report and a restarted runner starts above its last
+    // (the time in milliseconds is the floor); a clock that went back never lowers it
+    #[test]
+    fn the_round_grows_across_restarts() {
+        assert_eq!(next_round(0, 5_000), 5_000);
+        assert_eq!(next_round(5_000, 5_000), 5_001);
+        assert_eq!(next_round(7_000, 5_000), 7_001);
+        assert_eq!(next_round(7_000, 9_000), 9_000);
     }
 
     const GB: u64 = 1_000_000_000;

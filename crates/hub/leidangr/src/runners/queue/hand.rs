@@ -102,6 +102,19 @@ impl Queue {
         self.hand(move |b, q, st| q.submit_in(b, st, s, now))
     }
 
+    pub fn set_disk_policy_on_owner(&self, f: super::disk::PolicyFn) {
+        self.hand(move |_, q, st| q.set_disk_policy_in(st, f))
+    }
+
+    pub fn disk_reclaim_on_owner(
+        &self,
+        machine: &str,
+        dry_run: bool,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>> {
+        let machine = machine.to_string();
+        self.hand(move |_, q, st| q.disk_reclaim_in(st, &machine, dry_run))
+    }
+
     pub fn adopt_on_owner(&self, id: &str, own: Priority, now: u64) {
         let id = id.to_string();
         self.hand(move |_, q, st| q.adopt_in(st, &id, own, now))
@@ -402,16 +415,6 @@ impl Queue {
     pub fn disk_pin_on_owner(&self, machine: &str, id: &str, on: bool) -> villa::Result<()> {
         let (machine, id) = (machine.to_string(), id.to_string());
         self.hand(move |_, q, st| q.disk_pin_in(st, &machine, &id, on))
-    }
-
-    pub fn disk_reclaim_on_owner(
-        &self,
-        machine: &str,
-        dry_run: bool,
-        now: u64,
-    ) -> villa::Result<Vec<forseti::disk::Evict>> {
-        let machine = machine.to_string();
-        self.hand(move |_, q, st| q.disk_reclaim_in(st, &machine, dry_run, now))
     }
 
     pub fn take_keys_on_owner(

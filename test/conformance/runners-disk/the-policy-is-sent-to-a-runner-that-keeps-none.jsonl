@@ -1,0 +1,9 @@
+{"scenario": "runners-disk/the-policy-is-sent-to-a-runner-that-keeps-none", "requires": ["v1", "test-hooks"], "doc": "[B] The hub resolves the disk policy for a runner from its settings and sends it as `disk-policy` (with its hash) when the runner's `disk` report names another hash. A runner played by the row says hello, reports a 1 TB disk that keeps no policy, and hears the hub's: total 50 % of the disk (dedicated)."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 900000000000, "total": 1000000000000, "ours": 0, "round": 1, "policy_hash": "", "profile": "dedicated"}}
+{"do": "expect", "conn": "r1", "json": {"t": "disk-policy", "hash": "$capture:policy", "policy": {"total": 500000000000, "hash": "$policy"}}, "within_ms": 10000}

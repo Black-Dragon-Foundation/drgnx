@@ -18,6 +18,7 @@
 //! (`ratatoskr::settings::agents`).
 
 pub mod containers;
+pub mod disk;
 pub mod load;
 pub mod matrix;
 pub mod overrides;

@@ -1,0 +1,13 @@
+{"scenario": "runners-disk/a-report-with-an-old-round-is-dropped", "requires": ["v1", "test-hooks"], "doc": "[B] A `disk` report whose `round` is older than the last one the hub kept is dropped whole: `runners/disk` still shows the newer report's free space. The same round again is taken."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 800000000000, "total": 1000000000000, "ours": 0, "round": 5}}
+{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 100000000000, "total": 1000000000000, "ours": 0, "round": 4}}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/disk", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"machines": [{"name": "r1", "free": 800000000000, "total": 1000000000000}]}}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 700000000000, "total": 1000000000000, "ours": 0, "round": 5}}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "runners/disk", "params": {"name": "r1"}}, "expect": {"id": 2, "result": {"machines": [{"name": "r1", "free": 700000000000}]}}, "within_ms": 10000}

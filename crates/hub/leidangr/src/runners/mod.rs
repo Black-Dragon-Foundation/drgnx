@@ -26,6 +26,7 @@ pub mod check;
 pub mod checks;
 pub mod cloud;
 pub mod disk;
+pub mod disk_policy;
 pub mod frozen;
 pub mod graph;
 pub mod green;
@@ -37,6 +38,8 @@ pub mod jobpack;
 pub mod keys;
 pub mod link;
 pub mod local;
+#[cfg(all(unix, not(target_os = "android"), feature = "test-hooks"))]
+pub mod played;
 pub mod projects;
 pub mod queue;
 pub mod redact;

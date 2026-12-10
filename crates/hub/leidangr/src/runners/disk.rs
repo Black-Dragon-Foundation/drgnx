@@ -127,7 +127,15 @@ pub struct DiskRegister {
     queued: Arc<std::sync::Mutex<Vec<DiskOp>>>,
     /// Notices decided and not taken yet ([`DiskRegister::take_notices`]).
     notices: Vec<DiskNotice>,
+    /// The policy of a machine of this total and profile, from the hub's settings (none: no policy is sent).
+    policy: Option<PolicyFn>,
+    /// The `reclaim` orders sent and not answered: the user's call waits for the runner's plan.
+    reclaims: BTreeMap<u64, tokio::sync::oneshot::Sender<Vec<forseti::disk::plan::Evict>>>,
 }
+
+/// The policy the hub resolves for MACHINE: its disk's total bytes and its profile in, the resolved policy out.
+pub type PolicyFn =
+    Arc<dyn Fn(&str, u64, forseti::Profile) -> forseti::disk::policy::DiskPolicy + Send + Sync>;
 
 impl Default for DiskRegister {
     fn default() -> DiskRegister {
@@ -156,6 +164,42 @@ impl DiskRegister {
             persist: None,
             queued: Arc::default(),
             notices: Vec::new(),
+            policy: None,
+            reclaims: BTreeMap::new(),
+        }
+    }
+
+    /// The policy source: each report that names another policy hash than the source's gets the source's policy.
+    pub fn set_policy_source(&mut self, f: PolicyFn) {
+        self.policy = Some(f);
+    }
+
+    /// The policy MACHINE is owed after its report REP: the source's policy for its disk, when the runner keeps another.
+    pub fn policy_owed(
+        &self,
+        _machine: &str,
+        _rep: &DiskReport,
+    ) -> Option<forseti::disk::policy::DiskPolicy> {
+        self.policy.as_ref().and(None)
+    }
+
+    /// The user's `reclaim` on MACHINE: the order's number, and the receiver of the runner's plan. Nothing is planned
+    /// here.
+    pub fn ask_reclaim(
+        &mut self,
+        _machine: &str,
+    ) -> (
+        u64,
+        tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>,
+    ) {
+        let (_tx, rx) = tokio::sync::oneshot::channel();
+        (self.reclaims.len() as u64, rx)
+    }
+
+    /// The runner's plan PLAN of the `reclaim` ORDER reaches the call that waits for it.
+    pub fn reclaimed(&mut self, order: u64, plan: Vec<forseti::disk::plan::Evict>) {
+        if let Some(tx) = self.reclaims.remove(&order) {
+            drop(tx.send(plan));
         }
     }
 
@@ -704,7 +748,39 @@ mod tests {
             fs: vec![],
             ephemeral: false,
             hosted: false,
+            ..Default::default()
         }
+    }
+
+    /// [D] pure (spec §6.2): a report with an older `round` than the last one kept is dropped, whole: a late report
+    /// never overwrites the newer view
+    #[test]
+    fn an_older_round_is_dropped() {
+        let mut reg = DiskRegister::new();
+        let newer = DiskReport {
+            round: 5,
+            ..report(500, vec![item("build:new", ItemKind::BuildDir, 0)], vec![])
+        };
+        let older = DiskReport {
+            round: 4,
+            ..report(100, vec![item("build:old", ItemKind::BuildDir, 0)], vec![])
+        };
+        reg.report("r1", &newer, NOW);
+        reg.report("r1", &older, NOW + 1);
+        let m = reg.machine("r1").unwrap();
+        assert_eq!(m.report.as_ref().map(|r| r.round), Some(5));
+        assert_eq!(m.report.as_ref().map(|r| r.free), Some(500 * GB));
+        assert!(m.items.contains_key("build:new") && !m.items.contains_key("build:old"));
+        // the same round again is the runner's repeat: taken
+        let again = DiskReport {
+            round: 5,
+            ..report(450, vec![], vec![])
+        };
+        reg.report("r1", &again, NOW + 2);
+        assert_eq!(
+            reg.machine("r1").unwrap().report.as_ref().map(|r| r.free),
+            Some(450 * GB)
+        );
     }
 
     /// A report of a btrfs on `/srv` with UNALLOCATED_GIB unallocated, 300 GiB of data chunks (100 used) and the reclaim

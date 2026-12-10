@@ -724,6 +724,11 @@ impl Conn {
                 Err(_) => stund::sleep_blocking(Duration::from_millis(50)),
             }
         };
+        Self::from_stream(stream)
+    }
+
+    /// A connection over STREAM, which another process opened (a runner link the hub dialled to this harness).
+    pub(crate) fn from_stream(stream: UnixStream) -> Result<Conn, String> {
         annall::done(
             stream.set_write_timeout(Some(Duration::from_secs(10))),
             "set a write timeout",

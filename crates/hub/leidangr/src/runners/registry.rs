@@ -107,7 +107,7 @@ impl RedialRound {
 }
 
 /// The marker the last line of a command's output carries: its exit code.
-const EXIT: &str = "drgnx-exit:";
+pub(super) const EXIT: &str = "drgnx-exit:";
 
 /// Why a registry call did not do what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1469,6 +1469,12 @@ impl Registry {
             grace_s: cfg.grace().as_secs(),
             image: rec.image.clone(),
         }
+    }
+
+    /// The records a test plays, put in the store before the hub's start links them ([`super::played::seed`]).
+    #[cfg(feature = "test-hooks")]
+    pub async fn seed_played(&self, dir: &std::path::Path) {
+        super::played::seed(&*self.cfg.store, dir).await;
     }
 
     /// Every record linked, as the hub starts. A runner that can't be reached stays recorded (and `unreachable` in

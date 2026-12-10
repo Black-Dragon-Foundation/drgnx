@@ -259,6 +259,10 @@ impl LogFeed {
             path,
             at,
         } = f;
+        // the log's end, the read of the bytes and the entry in the map are one step under the lock, so no write falls
+        // between them: a write told (`wrote`) before this lock is in the log's end read below, one told after it finds
+        // the entry
+        let mut subs = saman::lock(&self.subs);
         let len = std::fs::metadata(path).map_or(0, |m| m.len());
         let first = super::logbytes::first_of(b, path);
         let (from, pruned) = if at < first {
@@ -273,8 +277,6 @@ impl LogFeed {
             attempt: 0,
             queue: VecDeque::new(),
         };
-        // the read of the bytes and the entry in the map are one step under the lock, so no write falls between them
-        let mut subs = saman::lock(&self.subs);
         sub.take(b, job, path, len, 0, ended.is_some());
         if let Some(status) = ended {
             sub.push_end(job, len, status);

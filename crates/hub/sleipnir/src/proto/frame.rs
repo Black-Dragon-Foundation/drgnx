@@ -632,12 +632,31 @@ pub enum Frame {
     // ---- the disk (editing-model design §4.8; `docs/develop/sleipnir.md`, "The disk guard")
     /// runner → hub: its disk and the register's items changed or gone since its last report (at hello, every 10 min,
     /// after a guard pass).
-    Disk(forseti::disk::DiskReport),
+    Disk(Box<forseti::disk::DiskReport>),
     /// hub → runner: what to keep (in use, and pinned), on hello and at every change; the runner keeps the last ones
     /// it had while the hub is away.
     Pins {
         #[serde(default)]
         pins: forseti::disk::Pins,
+    },
+    /// hub → runner: the policy to keep, resolved for this runner's disk from the hub's settings, with its HASH (the
+    /// runner keeps it by the hash and runs alone with the last one). Sent when the runner's report names another hash.
+    DiskPolicy {
+        hash: String,
+        policy: Box<forseti::disk::policy::DiskPolicy>,
+    },
+    /// hub → runner: the user's `runner reclaim`: the runner plans it from its own register and policy (DRY_RUN: only
+    /// answers the plan). It answers `reclaimed`, and, when not a dry run, `evicted` for ORDER after the pass.
+    Reclaim {
+        order: u64,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// runner → hub: the plan of the `reclaim` of ORDER, in the order its items go.
+    Reclaimed {
+        order: u64,
+        #[serde(default)]
+        plan: Vec<forseti::disk::plan::Evict>,
     },
     /// hub → runner: remove these items of the register (order ORDER, for WHY); each is re-checked first.
     Evict {
