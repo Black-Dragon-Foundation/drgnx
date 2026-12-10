@@ -178,9 +178,9 @@ pub fn free_bytes(_b: &saman::Blocking, dir: &Path) -> u64 {
 }
 
 /// [`plan_with`] over every registered schema and the real free space.
-pub fn plan_all(env: &Env, extra_bytes: u64) -> villa::Result<StorePlan> {
+pub fn plan_all(b: &saman::Blocking, env: &Env, extra_bytes: u64) -> villa::Result<StorePlan> {
     let all: Vec<&Schema> = urdr::schema::all().collect();
-    plan_with(env, &all, &free_bytes, extra_bytes)
+    plan_with(env, &all, &|at| free_bytes(b, at), extra_bytes)
 }
 
 /// The plan for SCHEMAS under ENV. FREE says the free bytes under a folder; EXTRA_BYTES is what else the update needs on

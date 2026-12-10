@@ -155,7 +155,7 @@ impl Host for RealHost<'_> {
             .map_err(|e| villa::Error::invalid(format!("store plan: {e}")))?;
         // the new version takes room too
         let data = paths::data_dir(self.env);
-        if super::plan::free_bytes(&data) < plan.backup_bytes.saturating_add(extra_bytes) {
+        if super::plan::free_bytes(b, &data) < plan.backup_bytes.saturating_add(extra_bytes) {
             plan.enough_space = false;
         }
         Ok(plan)

@@ -516,7 +516,7 @@ fn run_inner(b: &saman::Blocking, env: &Env, args: &RunArgs) -> villa::Result<i3
         .ok_or_else(|| {
             villa::Error::invalid("no profile: pass --profile or set it in the script")
         })?;
-    let keys = args.keys_fd.map(keys_from_fd).transpose()?;
+    let keys = args.keys_fd.map(|fd| keys_from_fd(b, fd)).transpose()?;
     let hub_env = match &args.root {
         Some(root) => runstav::paths::rooted(&crate::agents_cli::absolute(root), env)
             .map_err(|e| villa::Error::invalid(e.to_string()))?,

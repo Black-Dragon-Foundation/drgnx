@@ -378,7 +378,7 @@ pub fn replace(
                 }
                 rustix::fs::fchmod(&fd, Mode::from_raw_mode(mode))
                     .map_err(|e| io("the mode", e))?;
-                lost = copy_xattrs(old.as_fd(), fd.as_fd());
+                lost = copy_xattrs(b2, old.as_fd(), fd.as_fd());
             }
             rustix::fs::fsync(&fd).map_err(|e| io("the write", e))?;
             // the name once more, just before the rename: still the file read (or still none)
@@ -411,7 +411,7 @@ pub fn replace(
     match done {
         Ok(lost) => Ok(lost),
         Err(e) => {
-            unmake(made);
+            unmake(b2, made);
             Err(e)
         }
     }

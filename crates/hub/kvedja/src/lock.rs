@@ -618,7 +618,7 @@ mod tests {
             let path = dir.path().join("hub-x.sock");
             let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
             let me = std::process::id();
-            let listener = stofn::peer::listener_of(&path).unwrap();
+            let listener = stofn::peer::listener_of(b, &path).unwrap();
             assert_eq!(listener.pid, me);
             let start_of = |p: u32| {
                 i32::try_from(p)
