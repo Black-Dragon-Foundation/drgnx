@@ -726,10 +726,10 @@ fn the_ack_reaches_a_full_mailbox() {
             // the owner is held in a turn of its own while the mailbox fills
             let (go, wait) = std::sync::mpsc::channel::<()>();
             let (inside, entered_turn) = std::sync::mpsc::channel::<()>();
-            q.tell_owner(move |_, _, _| {
+            q.tell_owner(move |bt, _, _| {
                 saman::delivered(inside.send(()), "the held turn");
                 assert!(
-                    saman::recv(b2, &wait).is_ok(),
+                    saman::recv(bt, &wait).is_ok(),
                     "the test lets the held turn go"
                 );
             });
