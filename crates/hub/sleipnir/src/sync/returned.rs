@@ -345,7 +345,6 @@ fn header(tar: &mut Vec<u8>, name: &str, mode: u32, size: u64, typ: u8) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     fn tree(b: &saman::Blocking, files: &[(&str, &str, u32)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();

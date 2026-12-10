@@ -40,7 +40,7 @@ impl Recorder {
 
     /// The same with an output that refreshes at `refresh_mhz` (what presentation feedback reports).
     pub fn start_refresh(
-        b: &saman::Blocking,
+        _b: &saman::Blocking,
         profile: &str,
         clock: &str,
         refresh_mhz: u32,

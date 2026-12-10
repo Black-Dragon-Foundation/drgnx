@@ -145,7 +145,6 @@ pub fn serve(l: TcpListener, allow: Vec<AllowEntry>) -> villa::Result<Proxy> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::io::{Read, Write};
     use std::os::fd::IntoRawFd;
 

@@ -259,7 +259,6 @@ mod tests {
         LinuxPlatform::from_probe(p.clone())
     }
     use forseti::{Expect, JobTrust, Kind, Lane, Profile, PsiLimits, Range, Weight};
-    use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::Duration;

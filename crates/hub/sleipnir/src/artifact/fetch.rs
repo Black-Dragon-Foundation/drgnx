@@ -164,7 +164,6 @@ mod tests {
     use forseti::ArtifactKey;
     use forseti::artifact::Variant;
     use sha2::{Digest, Sha256};
-    use std::fs;
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()

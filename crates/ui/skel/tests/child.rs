@@ -29,7 +29,7 @@ impl Recorder {
         Recorder::start_profile(b, "sway")
     }
 
-    fn start_profile(b: &saman::Blocking, name: &str) -> Recorder {
+    fn start_profile(_b: &saman::Blocking, name: &str) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
         let bin = std::env::var_os("NH_RECORDER")
             .map(PathBuf::from)

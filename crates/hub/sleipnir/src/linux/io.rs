@@ -168,8 +168,6 @@ pub fn files(cgroup_dir: &Path) -> (PathBuf, PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::os::unix::fs::symlink;
 
     /// A folder holding what the reading needs: a disk `nvme0n1` (259:0) with partition `nvme0n1p3` (259:3), the
     /// scheduler line, and a cgroup root; `qos` is the text of `io.cost.qos`, `scheduler` the disk's.
