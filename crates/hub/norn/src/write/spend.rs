@@ -43,6 +43,74 @@ pub fn add_spend(tx: &WTx<'_>, row: &SpendRow, now: f64) -> Result<(), CoordErro
     Ok(())
 }
 
+/// The rows older than BEFORE summed in place into one row for each day, job, task, agent, provider and model (retention):
+/// the sums of every budget stay the same, the count of requests falls. A summed row has `status` -1 and this
+/// transaction's `tx`. How many rows went into a summed row.
+pub(crate) fn roll_up(tx: &WTx<'_>, before: f64) -> Result<usize, CoordError> {
+    type Group = (
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let groups: Vec<(Group, i64, i64, f64, i64, i64)> = {
+        let mut st = tx.sql().prepare(
+            "select cast(at / 86400 as integer), job, task, agent, provider, model, \
+             sum(input), sum(output), sum(cost), count(*), min(status) from spend where at < ?1 \
+             group by 1, 2, 3, 4, 5, 6",
+        )?;
+        st.query_map([before], |r| {
+            Ok((
+                (
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ),
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let mut rolled = 0;
+    for (g, input, output, cost, n, lowest) in groups {
+        if n == 1 && lowest == -1 {
+            continue;
+        }
+        tx.sql().execute(
+            "delete from spend where at < ?1 and cast(at / 86400 as integer) = ?2 and job is ?3 and task is ?4 \
+             and agent is ?5 and provider is ?6 and model is ?7",
+            (before, g.0, &g.1, &g.2, &g.3, &g.4, &g.5),
+        )?;
+        tx.sql().execute(
+            "insert into spend (at, job, task, agent, provider, model, input, output, cost, status, tx) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, -1, ?10)",
+            (
+                g.0 as f64 * 86_400.0,
+                &g.1,
+                &g.2,
+                &g.3,
+                &g.4,
+                &g.5,
+                input,
+                output,
+                cost,
+                tx.id(),
+            ),
+        )?;
+        rolled += usize::try_from(n).unwrap_or(0);
+    }
+    Ok(rolled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
