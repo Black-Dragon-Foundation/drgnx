@@ -106,7 +106,7 @@ fn a_set_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
 
         // the lock's grammars load, parse and are the same library the second time
         let lock_file = dir.path().join("drgnx.lock.eld");
-        eitri::replace_file(&lock_file, lock.as_bytes()).unwrap();
+        eitri::replace_file(b, &lock_file, lock.as_bytes()).unwrap();
         let set = Grammars::load_lock(&lock_file, &grammars).unwrap();
         let l = set.get("json").unwrap();
         let mut p = tree_sitter::Parser::new();

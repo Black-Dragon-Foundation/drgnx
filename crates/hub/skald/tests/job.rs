@@ -99,23 +99,26 @@ fn tags(text: &str) -> Vec<Query> {
 
 #[test]
 fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
-    let d = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(d.path().join("a")).unwrap();
-    eitri::replace_file(&d.path().join("a/b.txt"), b"hi\n").unwrap();
-    eitri::replace_file(&d.path().join("c.sh"), b"x\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        d.path().join("c.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("a")).unwrap();
+        eitri::replace_file(b, &d.path().join("a/b.txt"), b"hi\n").unwrap();
+        eitri::replace_file(b, &d.path().join("c.sh"), b"x\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            d.path().join("c.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        // a .git folder is not part of the tree
+        std::fs::create_dir_all(d.path().join(".git")).unwrap();
+        eitri::replace_file(b, &d.path().join(".git/HEAD"), b"ref").unwrap();
+        assert_eq!(
+            tree_hash(d.path()).unwrap(),
+            "516c92587f97152e1089d58248b0bac1062d8b2203d1d64e2e51bb98d208facf"
+        );
+    })
     .unwrap();
-    // a .git folder is not part of the tree
-    std::fs::create_dir_all(d.path().join(".git")).unwrap();
-    eitri::replace_file(&d.path().join(".git/HEAD"), b"ref").unwrap();
-    assert_eq!(
-        tree_hash(d.path()).unwrap(),
-        "516c92587f97152e1089d58248b0bac1062d8b2203d1d64e2e51bb98d208facf"
-    );
 }
 
 #[test]
@@ -267,10 +270,10 @@ fn a_source_folder_without_a_parser_is_refused() {
 }
 
 /// A checker program that is a script: `PROG packs load-check …` runs BODY.
-fn checker(root: &Path, body: &str) -> PathBuf {
+fn checker(b: &saman::Blocking, root: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = root.join("checker.sh");
-    eitri::replace_file(&p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
+    eitri::replace_file(b, &p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
 }
@@ -281,7 +284,7 @@ fn a_checker_that_crashes_fails_the_job_and_not_the_caller() {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit, tree) = fixture_repo(b, d.path());
         let mut o = opts(d.path(), 14);
-        o.checker = Some(checker(d.path(), "kill -SEGV $$"));
+        o.checker = Some(checker(b, d.path(), "kill -SEGV $$"));
         let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
         match e {
             JobError::Load(m) => assert!(m.contains("crashed") && m.contains("11"), "{m}"),
@@ -298,7 +301,7 @@ fn a_checker_that_never_returns_is_killed_at_the_deadline() {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit, tree) = fixture_repo(b, d.path());
         let mut o = opts(d.path(), 14);
-        o.checker = Some(checker(d.path(), "sleep 60"));
+        o.checker = Some(checker(b, d.path(), "sleep 60"));
         o.check_timeout = std::time::Duration::from_millis(300);
         let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
         assert!(
@@ -315,13 +318,13 @@ fn a_checker_that_reports_an_abi_is_believed_only_in_its_protocol() {
     let d = tempfile::tempdir().unwrap();
     let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 14);
-    o.checker = Some(checker(d.path(), "echo ok 14"));
+    o.checker = Some(checker(b, d.path(), "echo ok 14"));
     let staged = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap();
     assert_eq!(staged[0].abi, 14);
     let d = tempfile::tempdir().unwrap();
     let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 15);
-    o.checker = Some(checker(d.path(), "echo ok 14"));
+    o.checker = Some(checker(b, d.path(), "echo ok 14"));
     assert!(matches!(
         run(b, &[unit(&repo, &commit, &tree)], &[], &o),
         Err(JobError::Abi { .. })
@@ -329,7 +332,7 @@ fn a_checker_that_reports_an_abi_is_believed_only_in_its_protocol() {
     let d = tempfile::tempdir().unwrap();
     let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 14);
-    o.checker = Some(checker(
+    o.checker = Some(checker(b,
         d.path(),
         "echo query queries/tags.scm Invalid node type x; exit 3",
     ));
@@ -401,7 +404,7 @@ fn a_source_whose_tree_differs_is_refused() {
         let mut o = opts(d.path(), 14);
         o.sources = Some(sources.clone());
         let at = sources.join("json").join(&commit).join("src");
-        eitri::replace_file(&at.join("extra.txt"), b"not in the pin\n").unwrap();
+        eitri::replace_file(b, &at.join("extra.txt"), b"not in the pin\n").unwrap();
         let nowhere = d.path().join("no-such-repository");
         let e = run(b, &[unit(&nowhere, &commit, &tree)], &[], &o).unwrap_err();
         assert!(

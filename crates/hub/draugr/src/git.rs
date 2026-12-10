@@ -120,7 +120,7 @@ const WHY_LINK_OWNER: &str = "the link is not owned by root";
 #[cfg(any(test, target_os = "macos"))]
 fn git_from_xcode_link(b: &saman::Blocking, link: &Path) -> Result<TrustedProgram, FsError> {
     let dev = developer_dir_from_link(b, link)?;
-    eitri::trusted_program(&[&dev.join("usr/bin/git")])
+    eitri::trusted_program(b, &[&dev.join("usr/bin/git")])
 }
 
 /// The developer dir `link` (xcode-select's link) names. Every directory from the link's own up to `/` is opened
@@ -757,7 +757,7 @@ mod tests {
 
     /// `/var/lib/glp-XXXXXX/{db/xcode_select_link → dev, dev/usr/bin/git}`, 0755 and root's: macOS's layout for the
     /// Command Line Tools, for uid 0 only.
-    fn devdir_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    fn devdir_fixture(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, PathBuf) {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let top = tempfile::Builder::new()
             .prefix("glp-")
@@ -772,7 +772,7 @@ mod tests {
             mode(&top.path().join(d), 0o755).unwrap();
         }
         let git = dev.join("usr/bin/git");
-        eitri::replace_file(&git, b"#!/bin/sh\n").unwrap();
+        eitri::replace_file(b, &git, b"#!/bin/sh\n").unwrap();
         mode(&git, 0o755).unwrap();
         let link = top.path().join("db/xcode_select_link");
         symlink(&dev, &link).unwrap();
@@ -787,7 +787,7 @@ mod tests {
                 tracing::warn!("macos_devdir_from_the_link: needs uid 0; skipped");
                 return;
             }
-            let (top, link, git) = devdir_fixture();
+            let (top, link, git) = devdir_fixture(b);
             // The control: the Command Line Tools layout passes, and the git is the one under the developer dir.
             assert_eq!(git_from_xcode_link(b, &link).unwrap().path, git);
 
@@ -850,7 +850,7 @@ mod tests {
             );
             return;
         }
-        let (top, link, _) = devdir_fixture();
+        let (top, link, _) = devdir_fixture(b);
         let dev = top.path().join("dev");
         assert_eq!(developer_dir_from_link(b, &link).unwrap(), dev);
         // Xcode under an admin-writable /Applications: its git is refused, but it is still the selected developer dir

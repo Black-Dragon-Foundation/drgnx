@@ -18,14 +18,15 @@ fn opts() -> Options {
 }
 
 /// The generation of WIT (one package, world `w`).
-fn gen_wit(wit: &str) -> villa::Result<Output> {
+fn gen_wit(b: &saman::Blocking, wit: &str) -> villa::Result<Output> {
     let dir = tempfile::tempdir().expect("a temp dir");
-    eitri::replace_file(&dir.path().join("a.wit"), wit.as_bytes()).expect("the fixture is written");
+    eitri::replace_file(b, &dir.path().join("a.wit"), wit.as_bytes())
+        .expect("the fixture is written");
     generate(dir.path(), "w", &opts())
 }
 
-fn must(wit: &str) -> Output {
-    match gen_wit(wit) {
+fn must(b: &saman::Blocking, wit: &str) -> Output {
+    match gen_wit(b, wit) {
         Ok(o) => o,
         Err(e) => panic!("generation failed: {e} {:?}", e.detail()),
     }
@@ -97,6 +98,7 @@ fn every_table_is_made_read_only() {
 // 3. every type is checked in every position, and the generator refuses with the WIT name
 #[test]
 fn unsupported_types_are_refused_with_the_wit_name() {
+    saman::entry(|b| {
     let cases = [
         (
             "f: func(x: list<list<list<u8>>>);",
@@ -146,7 +148,7 @@ fn unsupported_types_are_refused_with_the_wit_name() {
         let wit = format!(
             "package acme:thing@1.0.0;\ninterface i {{\n  {body}\n}}\nworld w {{ import i; }}\n"
         );
-        match gen_wit(&wit) {
+        match gen_wit(b, &wit) {
             Ok(_) => panic!("{body} must be refused"),
             Err(e) => assert!(
                 e.to_string().contains(named),
@@ -154,6 +156,7 @@ fn unsupported_types_are_refused_with_the_wit_name() {
             ),
         }
     }
+}).unwrap();
 }
 
 #[test]
@@ -239,11 +242,15 @@ world w { import one; import two; }
 
 #[test]
 fn a_name_that_cannot_be_rust_is_refused() {
-    let r = gen_wit(
-        "package acme:thing@1.0.0;\ninterface i { self: func(); }\nworld w { import i; }\n",
-    );
-    let e = r.err().expect("`self` is refused");
-    assert!(e.to_string().contains("acme:thing@1.0.0/i"), "{e}");
+    saman::entry(|b| {
+        let r = gen_wit(
+            b,
+            "package acme:thing@1.0.0;\ninterface i { self: func(); }\nworld w { import i; }\n",
+        );
+        let e = r.err().expect("`self` is refused");
+        assert!(e.to_string().contains("acme:thing@1.0.0/i"), "{e}");
+    })
+    .unwrap();
 }
 
 // 7. the WIT package version is kept in names
@@ -548,6 +555,7 @@ fn a_world_without_resources_generates_no_handle_code_but_the_table() {
 
 #[test]
 fn what_a_resource_cannot_be_is_refused_with_the_wit_name() {
+    saman::entry(|b| {
     let cases = [
         (
             "resource r { constructor(); make: static func() -> r; }",
@@ -574,7 +582,7 @@ fn what_a_resource_cannot_be_is_refused_with_the_wit_name() {
         let wit = format!(
             "package acme:thing@1.0.0;\ninterface i {{\n  {body}\n}}\nworld w {{ import i; }}\n"
         );
-        match gen_wit(&wit) {
+        match gen_wit(b, &wit) {
             Ok(_) => panic!("{body} must be refused"),
             Err(e) => assert!(
                 e.to_string().contains(named),
@@ -583,7 +591,7 @@ fn what_a_resource_cannot_be_is_refused_with_the_wit_name() {
         }
     }
     // a resource of an exported interface is the guest's own, which is not supported
-    let e = gen_wit(
+    let e = gen_wit(b,
         "package acme:thing@1.0.0;\ninterface e { resource r { constructor(); } }\nworld w { export e; }\n",
     )
     .map(|_| ())
@@ -593,4 +601,5 @@ fn what_a_resource_cannot_be_is_refused_with_the_wit_name() {
             .contains("acme:thing@1.0.0/e: the resource `r` is in an exported interface"),
         "{e}"
     );
+}).unwrap();
 }

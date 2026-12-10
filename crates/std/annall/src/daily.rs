@@ -404,7 +404,7 @@ mod tests {
                 .unwrap();
             }
             eitri::fs::write(b, dir.path().join("other.txt"), "kept").unwrap();
-            let mut w = Daily::open(dir.path(), "hub").unwrap();
+            let mut w = Daily::open(b, dir.path(), "hub").unwrap();
             w.write_all(b"{\"a\":1}\n").unwrap();
             w.flush().unwrap();
             let today = dir.path().join(format!("hub-{}.jsonl", w.day));
@@ -435,7 +435,7 @@ mod tests {
     fn a_named_log_takes_the_routed_lines() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let guard = init_named(dir.path(), "serve").unwrap();
+            let guard = init_named(b, dir.path(), "serve").unwrap();
             route_lines();
             crate::eline!("sleipnir serve: the routed line");
             drop(guard);

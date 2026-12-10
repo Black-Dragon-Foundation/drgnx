@@ -178,57 +178,71 @@ mod tests {
     // a registered child is live until it is forgotten; a pid is never listed twice
     #[test]
     fn a_registered_group_is_live_until_forgotten() {
-        let me = i32::try_from(std::process::id()).expect("a pid");
-        register(me, Owner::Hub);
-        register(me, Owner::Hub);
-        assert_eq!(live().iter().filter(|r| r.pid == Some(me)).count(), 1);
-        forget(me);
-        assert!(live().iter().all(|r| r.pid != Some(me)));
+        saman::entry(|b| {
+            let me = i32::try_from(std::process::id()).expect("a pid");
+            register(b, me, Owner::Hub);
+            register(b, me, Owner::Hub);
+            assert_eq!(live(b).iter().filter(|r| r.pid == Some(me)).count(), 1);
+            forget(me);
+            assert!(live(b).iter().all(|r| r.pid != Some(me)));
+        })
+        .unwrap();
     }
 
     // a group has the owner it was registered with, and is listed under that one only; a second register of the pid
     // takes the new owner (the pid is one group)
     #[test]
     fn a_group_has_the_owner_it_was_registered_with() {
-        // SAFETY: getppid(2) has no memory effects.
-        let parent = unsafe { libc::getppid() };
-        let me = i32::try_from(std::process::id()).expect("a pid");
-        register(me, Owner::Hub);
-        register(parent, Owner::JobStore);
-        let pids = |o| live_of(o).iter().filter_map(|r| r.pid).collect::<Vec<_>>();
-        assert_eq!(pids(Owner::Hub), vec![me]);
-        assert_eq!(pids(Owner::JobStore), vec![parent]);
-        assert_eq!(
-            live_all()
-                .iter()
-                .map(|(o, r)| (*o, r.pid.unwrap_or(0)))
-                .collect::<std::collections::BTreeSet<_>>(),
-            [(Owner::Hub, me), (Owner::JobStore, parent)].into()
-        );
-        register(parent, Owner::Hub);
-        assert_eq!(pids(Owner::JobStore), Vec::<i32>::new());
-        forget(me);
-        forget(parent);
+        saman::entry(|b| {
+            // SAFETY: getppid(2) has no memory effects.
+            let parent = unsafe { libc::getppid() };
+            let me = i32::try_from(std::process::id()).expect("a pid");
+            register(b, me, Owner::Hub);
+            register(b, parent, Owner::JobStore);
+            let pids = |o| {
+                live_of(b, o)
+                    .iter()
+                    .filter_map(|r| r.pid)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(pids(Owner::Hub), vec![me]);
+            assert_eq!(pids(Owner::JobStore), vec![parent]);
+            assert_eq!(
+                live_all(b)
+                    .iter()
+                    .map(|(o, r)| (*o, r.pid.unwrap_or(0)))
+                    .collect::<std::collections::BTreeSet<_>>(),
+                [(Owner::Hub, me), (Owner::JobStore, parent)].into()
+            );
+            register(b, parent, Owner::Hub);
+            assert_eq!(pids(Owner::JobStore), Vec::<i32>::new());
+            forget(me);
+            forget(parent);
+        })
+        .unwrap();
     }
 
     // a register and a forget that removed something move the change count; a forget of a group that is not there does
     // not (one test per process under nextest, so no other test moves the table between the looks)
     #[test]
     fn a_change_of_the_table_wakes_a_subscriber_once_each() {
-        // SAFETY: getppid(2) has no memory effects.
-        let parent = unsafe { libc::getppid() };
-        let mut rx = subscribe();
-        assert!(!rx.has_changed().unwrap(), "nothing moved yet");
-        register(parent, Owner::Hub);
-        assert!(rx.has_changed().unwrap(), "a register moves the count");
-        rx.borrow_and_update();
-        forget(parent);
-        assert!(
-            rx.has_changed().unwrap(),
-            "a forget that removed a group moves it"
-        );
-        rx.borrow_and_update();
-        forget(parent);
-        assert!(!rx.has_changed().unwrap(), "a forget of nothing does not");
+        saman::entry(|b| {
+            // SAFETY: getppid(2) has no memory effects.
+            let parent = unsafe { libc::getppid() };
+            let mut rx = subscribe();
+            assert!(!rx.has_changed().unwrap(), "nothing moved yet");
+            register(b, parent, Owner::Hub);
+            assert!(rx.has_changed().unwrap(), "a register moves the count");
+            rx.borrow_and_update();
+            forget(parent);
+            assert!(
+                rx.has_changed().unwrap(),
+                "a forget that removed a group moves it"
+            );
+            rx.borrow_and_update();
+            forget(parent);
+            assert!(!rx.has_changed().unwrap(), "a forget of nothing does not");
+        })
+        .unwrap();
     }
 }

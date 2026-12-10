@@ -1203,7 +1203,9 @@ mod tests {
     fn a_stream_sent_to_a_file_is_written_there_and_not_piped() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let log = eitri::open_append(&dir.path().join("log"), Some(0o600)).unwrap();
+            let log = eitri::open_append_async(&dir.path().join("log"), Some(0o600))
+                .await
+                .unwrap();
             let fd: OwnedFd = log.into();
             let to = Redirect::To(Arc::new(fd));
             let o = opts(|o| {
@@ -1216,7 +1218,9 @@ mod tests {
             assert!(child.take_stdout().is_none(), "stdout is not a pipe");
             assert!(child.wait().await.unwrap().unwrap().success());
             assert_eq!(child.stderr_tail(), "", "stderr is not kept");
-            let text = eitri::read_string(&dir.path().join("log"), 1 << 20).unwrap();
+            let text = eitri::read_string_async(&dir.path().join("log"), 1 << 20)
+                .await
+                .unwrap();
             assert!(text.contains("out") && text.contains("err"), "{text}");
         })
     }
@@ -1347,22 +1351,25 @@ mod tests {
 
     #[test]
     fn a_std_child_leads_its_group_and_writes_where_it_was_sent() {
-        let dir = tempfile::tempdir().unwrap();
-        let log: OwnedFd = eitri::open_append(&dir.path().join("log"), Some(0o600))
-            .unwrap()
-            .into();
-        let to = Redirect::To(Arc::new(log));
-        let o = opts(|o| {
-            o.stdout = to.clone();
-            o.stderr = to.clone();
-            o.stdin = Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
-        });
-        let mut child = spawn_std(&sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
-        assert!(child.wait().unwrap().success());
-        let text = eitri::read_string(&dir.path().join("log"), 1 << 20).unwrap();
-        assert!(text.contains("std-child"), "{text}");
-        let pgid: i32 = text.lines().last().unwrap().trim().parse().unwrap();
-        assert_eq!(pgid, child.id() as i32, "the child leads its group");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log: OwnedFd = eitri::open_append(b, &dir.path().join("log"), Some(0o600))
+                .unwrap()
+                .into();
+            let to = Redirect::To(Arc::new(log));
+            let o = opts(|o| {
+                o.stdout = to.clone();
+                o.stderr = to.clone();
+                o.stdin = Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
+            });
+            let mut child = spawn_std(&sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
+            assert!(child.wait().unwrap().success());
+            let text = eitri::read_string(b, &dir.path().join("log"), 1 << 20).unwrap();
+            assert!(text.contains("std-child"), "{text}");
+            let pgid: i32 = text.lines().last().unwrap().trim().parse().unwrap();
+            assert_eq!(pgid, child.id() as i32, "the child leads its group");
+        })
+        .unwrap();
     }
 
     #[test]

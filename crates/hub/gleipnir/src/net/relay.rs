@@ -665,9 +665,13 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))] // only the /proc liveness probe below uses it
-    fn state_of(pid: u32) -> Option<char> {
-        let s =
-            eitri::read_string(std::path::Path::new(&format!("/proc/{pid}/stat")), 1 << 16).ok()?;
+    fn state_of(b: &saman::Blocking, pid: u32) -> Option<char> {
+        let s = eitri::read_string(
+            b,
+            std::path::Path::new(&format!("/proc/{pid}/stat")),
+            1 << 16,
+        )
+        .ok()?;
         s.rsplit(')').next()?.trim().chars().next()
     }
 

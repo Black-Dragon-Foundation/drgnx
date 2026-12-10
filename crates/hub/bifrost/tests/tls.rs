@@ -20,13 +20,13 @@ struct Fixture {
 }
 
 /// The trusted CA, written to a temp dir and named by `SSL_CERT_FILE`. Built once, before the first client.
-fn fixture() -> &'static Fixture {
+fn fixture(b: &saman::Blocking) -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let ca = make_ca("bifrost test ca");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ca.pem");
-        eitri::replace_file(&path, ca.pem.as_bytes()).unwrap();
+        eitri::replace_file(b, &path, ca.pem.as_bytes()).unwrap();
         // SAFETY: every test calls `fixture()` before it reads the environment or builds a client, and
         // `get_or_init` blocks them until this has run.
         unsafe { std::env::set_var("SSL_CERT_FILE", &path) };
@@ -34,8 +34,8 @@ fn fixture() -> &'static Fixture {
     })
 }
 
-fn client() -> Upstream {
-    fixture();
+fn client(b: &saman::Blocking) -> Upstream {
+    fixture(b);
     // An empty matcher: the environment's proxy settings must not matter here.
     Upstream::with_proxy(UpstreamOpts::default(), Matcher::builder().build()).unwrap()
 }

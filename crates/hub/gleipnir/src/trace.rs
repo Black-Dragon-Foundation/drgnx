@@ -731,7 +731,7 @@ mod linux {
             tgids: HashMap::new(),
         };
         let thread =
-            saman::spawn_thread(WRAPPER_NAME, move |_b| a.run()).map_err(io::Error::other)?;
+            saman::spawn_thread(WRAPPER_NAME, move |b| a.run(b)).map_err(io::Error::other)?;
         Ok(Listener {
             stop: Some(stop_w),
             reading,
@@ -754,7 +754,7 @@ mod linux {
     }
 
     impl Answerer {
-        fn run(mut self) -> Ended {
+        fn run(mut self, b: &saman::Blocking) -> Ended {
             let mut ended = Ended::default();
             loop {
                 let mut fds = [
@@ -803,13 +803,13 @@ mod linux {
                         }
                     }
                 }
-                self.one(&n, &mut ended);
+                self.one(b, &n, &mut ended);
             }
             ended
         }
 
         /// Read, check, continue; then hand what was read on.
-        fn one(&mut self, n: &Notif, ended: &mut Ended) {
+        fn one(&mut self, b: &saman::Blocking, n: &Notif, ended: &mut Ended) {
             // real time, whatever clock a test installed: the round trip to the kernel is what this measures
             let t0 = stund::real::instant();
             ended.notifications += 1;
@@ -825,7 +825,7 @@ mod linux {
                 Call::Openat | Call::Openat2 => (a[1], a[0] as i32),
             };
             let mut read = None;
-            if self.ignore.is_some() && self.tgid(n.pid) == self.ignore {
+            if self.ignore.is_some() && self.tgid(b, n.pid) == self.ignore {
                 ended.ignored += 1;
             } else if !self.reading.load(Ordering::Relaxed) {
                 ended.unread += 1;
@@ -911,12 +911,12 @@ mod linux {
         }
 
         /// The thread group of task `tid` (cached: a task's group never changes).
-        fn tgid(&mut self, tid: u32) -> Option<u32> {
+        fn tgid(&mut self, b: &saman::Blocking, tid: u32) -> Option<u32> {
             if let Some(g) = self.tgids.get(&tid) {
                 return Some(*g);
             }
-            let s =
-                eitri::read_string(Path::new(&format!("/proc/{tid}/status")), STATUS_CAP).ok()?;
+            let s = eitri::read_string(b, Path::new(&format!("/proc/{tid}/status")), STATUS_CAP)
+                .ok()?;
             let g = s
                 .lines()
                 .find_map(|l| l.strip_prefix("Tgid:"))

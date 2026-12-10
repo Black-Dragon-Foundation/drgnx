@@ -220,8 +220,8 @@ impl Lines {
         Ok(())
     }
 
-    fn finish(self) -> Result<u64, String> {
-        eitri::replace_file(&self.path, &self.buf).map_err(|e| e.to_string())?;
+    fn finish(self, b: &saman::Blocking) -> Result<u64, String> {
+        eitri::replace_file(b, &self.path, &self.buf).map_err(|e| e.to_string())?;
         Ok(self.count)
     }
 }
@@ -270,6 +270,7 @@ fn replaceable(path: &Path) -> Result<(), String> {
 }
 
 fn export_sync(
+    b2: &saman::Blocking,
     conn: &rusqlite::Connection,
     dir: &Path,
     opts: &Opts,
@@ -341,7 +342,7 @@ fn export_sync(
             ids.insert(ent.n, ent.id);
         }
     }
-    report.entities = ents.finish()?;
+    report.entities = ents.finish(b2)?;
     // ALLOW is asked for the entities not exported too (parsed, retired): what it refuses keeps its txs out below.
     {
         let mut stmt = read
@@ -417,7 +418,7 @@ fn export_sync(
     for l in &links {
         out.put(l)?;
     }
-    report.links = out.finish()?;
+    report.links = out.finish(b2)?;
 
     // The tx log (append-only).
     let mut out = Lines::create(&tmp, "tx.jsonl").map_err(io)?;
@@ -456,7 +457,7 @@ fn export_sync(
             out.put(&row)?;
         }
     }
-    report.txs = out.finish()?;
+    report.txs = out.finish(b2)?;
 
     if opts.history {
         let mut out = Lines::create(&tmp, "history.jsonl").map_err(io)?;
@@ -491,7 +492,7 @@ fn export_sync(
                 out.put(&row.map_err(sql)?)?;
             }
         }
-        out.finish()?;
+        out.finish(b2)?;
     }
 
     if opts.with_activity {
@@ -529,7 +530,7 @@ fn export_sync(
         for s in &stats {
             out.put(s)?;
         }
-        out.finish()?;
+        out.finish(b2)?;
     }
     drop(read);
 
@@ -537,10 +538,10 @@ fn export_sync(
     discard_dir(&old);
     let had = dir.exists();
     if had {
-        eitri::rename_dir(dir, &old).map_err(|e| e.to_string())?;
+        eitri::rename_dir(b2, dir, &old).map_err(|e| e.to_string())?;
     }
-    if let Err(e) = eitri::rename_dir(&tmp, dir) {
-        if had && let Err(back) = eitri::rename_dir(&old, dir) {
+    if let Err(e) = eitri::rename_dir(b2, &tmp, dir) {
+        if had && let Err(back) = eitri::rename_dir(b2, &old, dir) {
             tracing::warn!(error = %back, "the older export could not be put back");
         }
         return Err(e.to_string());
@@ -953,8 +954,8 @@ mod tests {
         (a, b, c)
     }
 
-    fn lines(dir: &Path, name: &str) -> Vec<String> {
-        eitri::read_string(&dir.join(name), crate::graph::READ_CAP)
+    fn lines(b: &saman::Blocking, dir: &Path, name: &str) -> Vec<String> {
+        eitri::read_string(b, &dir.join(name), crate::graph::READ_CAP)
             .unwrap()
             .lines()
             .map(String::from)
@@ -1200,13 +1201,19 @@ mod tests {
             std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o755)).unwrap();
             let repo = work.join("repo");
             std::fs::create_dir_all(repo.join("src")).unwrap();
-            eitri::replace_file(&repo.join("README.md"), b"mine").unwrap();
-            eitri::replace_file(&repo.join("entities.jsonl"), b"not an export's alone").unwrap();
+            eitri::replace_file_async(&repo.join("README.md"), b"mine")
+                .await
+                .unwrap();
+            eitri::replace_file_async(&repo.join("entities.jsonl"), b"not an export's alone")
+                .await
+                .unwrap();
             let r = export(&d.pool, repo.clone(), Opts::default(), all()).await;
             let e = r.error.expect("refused");
             assert!(e.contains("replaces only an earlier export"), "{e}");
             assert_eq!(
-                eitri::read_string(&repo.join("README.md"), crate::graph::READ_CAP).unwrap(),
+                eitri::read_string_async(&repo.join("README.md"), crate::graph::READ_CAP)
+                    .await
+                    .unwrap(),
                 "mine"
             );
             assert!(repo.join("src").is_dir());
@@ -1214,10 +1221,14 @@ mod tests {
             let mode = std::fs::metadata(&work).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o755, "an existing parent keeps its mode");
             // A file at DIR, and foreign files at DIR.tmp or DIR.old, are refused alike.
-            eitri::replace_file(&work.join("plain"), b"mine").unwrap();
+            eitri::replace_file_async(&work.join("plain"), b"mine")
+                .await
+                .unwrap();
             for (name, side) in [("t", "t.tmp"), ("o", "o.old")] {
                 std::fs::create_dir(work.join(side)).unwrap();
-                eitri::replace_file(&work.join(side).join("keep"), b"mine").unwrap();
+                eitri::replace_file_async(&work.join(side).join("keep"), b"mine")
+                    .await
+                    .unwrap();
                 let r = export(&d.pool, work.join(name), Opts::default(), all()).await;
                 assert!(r.error.is_some(), "{side}");
                 assert!(work.join(side).join("keep").exists(), "{side}");
@@ -1227,7 +1238,9 @@ mod tests {
             let e = r.error.expect("a file is refused");
             assert!(e.contains("is not a folder"), "{e}");
             assert_eq!(
-                eitri::read_string(&work.join("plain"), crate::graph::READ_CAP).unwrap(),
+                eitri::read_string_async(&work.join("plain"), crate::graph::READ_CAP)
+                    .await
+                    .unwrap(),
                 "mine"
             );
             // An empty folder and an earlier export are replaced; the export's own folder is 0700.

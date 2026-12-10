@@ -1604,11 +1604,12 @@ mod tests {
     // Pattern D (pure, on a temp dir): the lint names where and what, never the value.
     #[test]
     fn lint_names_file_and_kind_not_value() {
+        saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("2026-11-06-x");
         std::fs::create_dir_all(run.join("bundle")).unwrap();
         let m = manifest("live", "2026-11-06T00:00:00Z", "abc", "test", &roots("L"));
-        crate::testfs::write(run.join("manifest.json"), m.to_string()).unwrap();
+        crate::testfs::write(b, run.join("manifest.json"), m.to_string()).unwrap();
         let key = fake(
             "sk-or-v1-",
             "fedcba9876543210fedcba9876543210fedcba9876543210",
@@ -1617,7 +1618,7 @@ mod tests {
         let line = json!({"seq": 1, "key": match_key, "request": {"headers": {"authorization": "Bearer x"},
                           "body": format!("{{\"k\":\"{key}\"}}")}});
         let text = format!("{}\n{line}\n", json!({"seq": 0, "note": "clean"}));
-        crate::testfs::write(run.join("llm.jsonl"), &text).unwrap();
+        crate::testfs::write(b, run.join("llm.jsonl"), &text).unwrap();
         let mut db = b"SQLite format 3\0\x01\x02".to_vec();
         db.extend_from_slice(
             json!({"api_token": "Zq8RmT4vXk2PwN7sLc9H"})
@@ -1625,9 +1626,9 @@ mod tests {
                 .as_bytes(),
         );
         db.extend_from_slice(key.as_bytes());
-        crate::testfs::write(run.join("bundle/work.db"), &db).unwrap();
+        crate::testfs::write(b, run.join("bundle/work.db"), &db).unwrap();
 
-        let found = lint_run(&run).unwrap();
+        let found = lint_run(b, &run).unwrap();
         let shown: Vec<String> = found.iter().map(ToString::to_string).collect();
         let at = text.find(&key).unwrap();
         assert!(
@@ -1676,7 +1677,7 @@ mod tests {
 
         // scrubbed, it passes
         let clean = Scrub::default();
-        crate::testfs::write(
+        crate::testfs::write(b,
             run.join("llm.jsonl"),
             clean
                 .text(&text.replace("authorization", "content-type"))
@@ -1684,21 +1685,22 @@ mod tests {
         )
         .unwrap();
         std::fs::remove_file(run.join("bundle/work.db")).unwrap();
-        assert_eq!(lint_run(&run).unwrap(), vec![]);
+        assert_eq!(lint_run(b, &run).unwrap(), vec![]);
 
         // under a repository's fixtures only a recording the mocks made passes
         let fixture = dir.path().join("test/fixtures/recordings/smoke");
         std::fs::create_dir_all(&fixture).unwrap();
-        crate::testfs::write(fixture.join("manifest.json"), m.to_string()).unwrap();
-        let found = lint_run(&fixture).unwrap();
+        crate::testfs::write(b, fixture.join("manifest.json"), m.to_string()).unwrap();
+        let found = lint_run(b, &fixture).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(
             (found[0].file.as_str(), found[0].kind),
             ("manifest.json", "not-mock")
         );
         let mock = manifest("mock", "2026-11-06T00:00:00Z", "abc", "test", &roots("L"));
-        crate::testfs::write(fixture.join("manifest.json"), mock.to_string()).unwrap();
-        assert_eq!(lint_run(&fixture).unwrap(), vec![]);
+        crate::testfs::write(b, fixture.join("manifest.json"), mock.to_string()).unwrap();
+        assert_eq!(lint_run(b, &fixture).unwrap(), vec![]);
+    }).unwrap();
     }
 
     // Pattern D (pure, on a temp dir): a gateway Codex session's `authenticate` carries its token as the value of
@@ -1707,32 +1709,35 @@ mod tests {
     // to `$SECRET`; so the stream line it writes passes the lint.
     #[test]
     fn a_sign_in_headers_object_stores_no_name_of_the_never_list() {
-        let s = Scrub::default();
-        let line = s.value(&json!({"seq": 3, "t_ms": 1, "dir": "in", "msg": {
+        saman::entry(|b| {
+            let s = Scrub::default();
+            let line = s.value(&json!({"seq": 3, "t_ms": 1, "dir": "in", "msg": {
             "method": "authenticate",
             "params": {"methodId": "gateway", "_meta": {"gateway": {
                 "baseUrl": "http://127.0.0.1:1/v1", "providerName": "drgnx",
                 "headers": {"Authorization": "Bearer abcdefgh", "Cookie": "a=b",
                             "Content-Type": "application/json", "X-Other": "v"}}}}}}));
-        let h = line["msg"]["params"]["_meta"]["gateway"]["headers"]
-            .as_object()
-            .unwrap();
-        for name in h.keys() {
-            assert!(
-                !NEVER_HEADERS.contains(&name.to_ascii_lowercase().as_str()),
-                "{name} is stored"
-            );
-        }
-        assert_eq!(h["Content-Type"], "application/json");
-        assert_eq!(h["X-Other"], SECRET);
+            let h = line["msg"]["params"]["_meta"]["gateway"]["headers"]
+                .as_object()
+                .unwrap();
+            for name in h.keys() {
+                assert!(
+                    !NEVER_HEADERS.contains(&name.to_ascii_lowercase().as_str()),
+                    "{name} is stored"
+                );
+            }
+            assert_eq!(h["Content-Type"], "application/json");
+            assert_eq!(h["X-Other"], SECRET);
 
-        let dir = tempfile::tempdir().unwrap();
-        let run = dir.path().join("2026-11-06-x");
-        std::fs::create_dir_all(run.join("acp")).unwrap();
-        let m = manifest("live", "2026-11-06T00:00:00Z", "abc", "test", &roots("L"));
-        crate::testfs::write(run.join("manifest.json"), m.to_string()).unwrap();
-        crate::testfs::write(run.join("acp/1.jsonl"), format!("{line}\n")).unwrap();
-        assert_eq!(lint_run(&run).unwrap(), vec![]);
+            let dir = tempfile::tempdir().unwrap();
+            let run = dir.path().join("2026-11-06-x");
+            std::fs::create_dir_all(run.join("acp")).unwrap();
+            let m = manifest("live", "2026-11-06T00:00:00Z", "abc", "test", &roots("L"));
+            crate::testfs::write(b, run.join("manifest.json"), m.to_string()).unwrap();
+            crate::testfs::write(b, run.join("acp/1.jsonl"), format!("{line}\n")).unwrap();
+            assert_eq!(lint_run(b, &run).unwrap(), vec![]);
+        })
+        .unwrap();
     }
 
     // Pattern D (pure): a reader refuses what it cannot read.
@@ -1772,33 +1777,40 @@ mod tests {
 
     #[test]
     fn read_manifest_names_what_went_wrong() {
-        let dir = tempfile::tempdir().unwrap();
-        let e = read_manifest(&dir.path().join("none")).unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::NotFound);
-        assert!(e.message().starts_with("no recording at "), "{e}");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let e = read_manifest(b, &dir.path().join("none")).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::NotFound);
+            assert!(e.message().starts_with("no recording at "), "{e}");
 
-        crate::testfs::write(dir.path().join("manifest.json"), "{not json").unwrap();
-        let e = read_manifest(dir.path()).unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::Invalid);
-        assert!(e.message().contains(" does not read: "), "{e}");
+            crate::testfs::write(b, dir.path().join("manifest.json"), "{not json").unwrap();
+            let e = read_manifest(b, dir.path()).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Invalid);
+            assert!(e.message().contains(" does not read: "), "{e}");
 
-        let m = manifest("mock", "2026-11-06T00:00:00Z", "abc", "test", &roots("M"));
-        crate::testfs::write(dir.path().join("manifest.json"), m.to_string()).unwrap();
-        assert_eq!(read_manifest(dir.path()).unwrap()["format"], FORMAT);
+            let m = manifest("mock", "2026-11-06T00:00:00Z", "abc", "test", &roots("M"));
+            crate::testfs::write(b, dir.path().join("manifest.json"), m.to_string()).unwrap();
+            assert_eq!(read_manifest(b, dir.path()).unwrap()["format"], FORMAT);
 
-        crate::testfs::write(dir.path().join("manifest.json"), r#"{"format":"other"}"#).unwrap();
-        assert_eq!(
-            read_manifest(dir.path()).unwrap_err().kind(),
-            villa::Kind::Invalid
-        );
+            crate::testfs::write(b, dir.path().join("manifest.json"), r#"{"format":"other"}"#)
+                .unwrap();
+            assert_eq!(
+                read_manifest(b, dir.path()).unwrap_err().kind(),
+                villa::Kind::Invalid
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn lint_run_of_a_missing_directory_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let e = lint_run(&dir.path().join("none")).unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::NotFound);
-        assert!(e.message().starts_with("cannot read "), "{e}");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let e = lint_run(b, &dir.path().join("none")).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::NotFound);
+            assert!(e.message().starts_with("cannot read "), "{e}");
+        })
+        .unwrap();
     }
 
     // Pattern D (pure): the longest root wins, and a root is replaced only at a path boundary.

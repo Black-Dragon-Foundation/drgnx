@@ -45,6 +45,7 @@ const LABELS: [&str; 4] = [
 /// test/fixtures/rows-fit-sums.eld, which the GUI row compares with Emacs's `string-pixel-width`.
 #[test]
 fn fit_sums() {
+    saman::entry(|b| {
     let strings = [
         "The quick brown fox jumps over the lazy d",
         "0123456789 0123456789 0123456789 0123456",
@@ -76,14 +77,15 @@ fn fit_sums() {
     let path = repo_root().join("test/fixtures/rows-fit-sums.eld");
     // written when missing (delete it to write it again: the GUI row then measures the new sums)
     if !path.exists() {
-        eitri::replace_file(&path, out.as_bytes()).unwrap();
+        eitri::replace_file(b, &path, out.as_bytes()).unwrap();
     }
     assert_eq!(
-        eitri::read_string(&path, 1 << 20).unwrap(),
+        eitri::read_string(b, &path, 1 << 20).unwrap(),
         out,
         "{} is not these sums: delete it to write it again",
         path.display()
     );
+}).unwrap();
 }
 
 #[test]

@@ -148,13 +148,14 @@ impl Sandbox {
     ///
     /// `helper` is the inner helper (the `ratatoskr` binary) and how it is started.
     pub fn detect(
+        b: &saman::Blocking,
         tier: Tier,
         helper: InnerCommand,
         bwrap_override: Option<PathBuf>,
     ) -> Result<Sandbox, Refusal> {
         #[cfg(target_os = "linux")]
         {
-            linux::detect(tier, helper, bwrap_override)
+            linux::detect(b, tier, helper, bwrap_override)
         }
         // macOS: one backend. Android: not this branch (see below).
         #[cfg(target_os = "macos")]
@@ -342,8 +343,11 @@ fn seatbelt_prepared(run: macos::Run) -> Prepared {
 
 /// The bwrap this host has and its version, for the check's facts: root-owned only, any version (Linux; else `None`).
 #[cfg(target_os = "linux")]
-pub(crate) fn host_bwrap(only: Option<&std::path::Path>) -> Option<(PathBuf, (u32, u32, u32))> {
-    linux::bwrap::probe(only)
+pub(crate) fn host_bwrap(
+    b: &saman::Blocking,
+    only: Option<&std::path::Path>,
+) -> Option<(PathBuf, (u32, u32, u32))> {
+    linux::bwrap::probe(b, only)
 }
 
 /// The bwrap this host has: none off Linux.

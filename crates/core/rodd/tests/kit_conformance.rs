@@ -17,13 +17,13 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn read(path: &std::path::Path) -> String {
-    eitri::read_string(path, 64 << 20).unwrap()
+fn read(b: &saman::Blocking, path: &std::path::Path) -> String {
+    eitri::read_string(b, path, 64 << 20).unwrap()
 }
 
 /// Every case's expansion, as `expected.json` holds it: `[{name, text, runs, props, spaces}…]`.
-fn expansions() -> Value {
-    let cases: Value = serde_json::from_str(&read(&fixture("cases.json"))).unwrap();
+fn expansions(b2: &saman::Blocking) -> Value {
+    let cases: Value = serde_json::from_str(&read(b2, &fixture("cases.json"))).unwrap();
     let mut out = Vec::new();
     for e in cases["envs"].as_array().unwrap() {
         // an ASCII terminal's env sends the kit's glyphs in their ASCII form (`drgnx-view-env--kit-glyphs`)
@@ -75,23 +75,26 @@ fn expansions() -> Value {
 
 #[test]
 fn kit_conformance() {
-    let got = expansions();
-    let path = fixture("expected.json");
-    if std::env::var_os("DRGNX_KIT_BLESS").is_some() {
-        let mut text = String::from("[\n");
-        let items = got.as_array().unwrap();
-        for (i, item) in items.iter().enumerate() {
-            text.push_str(&serde_json::to_string(item).unwrap());
-            text.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
+    saman::entry(|b| {
+        let got = expansions(b);
+        let path = fixture("expected.json");
+        if std::env::var_os("DRGNX_KIT_BLESS").is_some() {
+            let mut text = String::from("[\n");
+            let items = got.as_array().unwrap();
+            for (i, item) in items.iter().enumerate() {
+                text.push_str(&serde_json::to_string(item).unwrap());
+                text.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
+            }
+            text.push_str("]\n");
+            eitri::replace_file(b, &path, text.as_bytes()).unwrap();
+            return;
         }
-        text.push_str("]\n");
-        eitri::replace_file(&path, text.as_bytes()).unwrap();
-        return;
-    }
-    let want: Value = serde_json::from_str(&read(&path)).unwrap();
-    let (got, want) = (got.as_array().unwrap(), want.as_array().unwrap());
-    for (g, w) in got.iter().zip(want) {
-        assert_eq!(g, w, "{}", g["name"]);
-    }
-    assert_eq!(got.len(), want.len(), "the number of cases");
+        let want: Value = serde_json::from_str(&read(b, &path)).unwrap();
+        let (got, want) = (got.as_array().unwrap(), want.as_array().unwrap());
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!(g, w, "{}", g["name"]);
+        }
+        assert_eq!(got.len(), want.len(), "the number of cases");
+    })
+    .unwrap();
 }

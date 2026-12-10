@@ -96,10 +96,10 @@ const STORE_CAP: u64 = 1 << 24;
 
 impl Extras {
     /// Use `path` as the session store: what it holds is loaded, and every change is written back.
-    pub fn use_store(&mut self, path: PathBuf) -> villa::Result<()> {
+    pub fn use_store(&mut self, b: &saman::Blocking, path: PathBuf) -> villa::Result<()> {
         if path.exists() {
             let at = || format!("reading the session store {}", path.display());
-            let text = eitri::read_string(&path, STORE_CAP).map_err(|e| {
+            let text = eitri::read_string(b, &path, STORE_CAP).map_err(|e| {
                 villa::Error::invalid("The session store can't be read.")
                     .with_detail(at())
                     .with_source(e)
@@ -123,10 +123,10 @@ impl Extras {
         }
     }
 
-    fn save(&self) {
+    fn save(&self, b: &saman::Blocking) {
         if let Some(path) = &self.store_path {
             if let Ok(text) = serde_json::to_string(&self.store) {
-                if let Err(e) = eitri::replace_file(path, text.as_bytes()) {
+                if let Err(e) = eitri::replace_file(b, path, text.as_bytes()) {
                     annall::log_error(
                         &villa::Error::new(villa::Kind::Io, "The session store can't be saved.")
                             .with_source(e),
@@ -294,7 +294,12 @@ impl State {
     }
 
     /// A commit of a toplevel with a buffer: its size is what a later instance restores.
-    pub fn session_commit(&mut self, surface: &WlSurface, size: Option<[i32; 2]>) {
+    pub fn session_commit(
+        &mut self,
+        b: &saman::Blocking,
+        surface: &WlSurface,
+        size: Option<[i32; 2]>,
+    ) {
         let Some(size) = size else {
             return;
         };
@@ -316,7 +321,7 @@ impl State {
             }
         }
         if changed {
-            self.extras.save();
+            self.extras.save(b);
         }
     }
 }
@@ -467,6 +472,7 @@ impl Dispatch<XdgSessionV1, String> for State {
 
 #[allow(clippy::too_many_arguments)]
 fn session_toplevel(
+    b: &saman::Blocking,
     state: &mut State,
     resource: &XdgSessionV1,
     id: &str,
@@ -547,7 +553,7 @@ fn session_toplevel(
     if let Some(s) = state.extras.store.sessions.get_mut(id) {
         s.entry(name).or_insert(None);
     }
-    state.extras.save();
+    state.extras.save(b);
 }
 
 impl Dispatch<XdgToplevelSessionV1, ()> for State {

@@ -85,12 +85,12 @@ impl Group {
     }
 
     /// The row the hub would have written for this child.
-    fn record(&self) -> Record {
+    fn record(&self, b: &saman::Blocking) -> Record {
         Record {
             pid: Some(self.pgid),
-            start_time: Some(start_time(self.pgid).unwrap()),
+            start_time: Some(start_time(b, self.pgid).unwrap()),
             pgid: Some(self.pgid),
-            boot_id: Some(boot_id().unwrap()),
+            boot_id: Some(boot_id(b).unwrap()),
         }
     }
 

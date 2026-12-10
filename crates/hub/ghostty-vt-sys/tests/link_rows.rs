@@ -272,32 +272,35 @@ fn builds_offline() {
 
 #[test]
 fn notice_matches_pin() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let pin = eitri::read_string(&dir.join("pin.toml"), 1 << 20).unwrap();
-    let notice = eitri::read_string(&dir.join("NOTICE"), 1 << 20).unwrap();
-    let files: Vec<&str> = pin
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("file = \""))
-        .filter_map(|l| l.strip_suffix('"'))
-        .collect();
-    assert_eq!(
-        files.len(),
-        2,
-        "pin.toml names a source and a deps tarball: {files:?}"
-    );
-    for f in files {
-        assert!(notice.contains(f), "NOTICE does not name {f}");
-    }
-    for name in [
-        "libghostty-vt",
-        "simdutf",
-        "Highway",
-        "Wuffs",
-        "uucode",
-        "aro",
-        "translate_c",
-        "shell integration",
-    ] {
-        assert!(notice.contains(name), "NOTICE does not mention {name}");
-    }
+    saman::entry(|b| {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let pin = eitri::read_string(b, &dir.join("pin.toml"), 1 << 20).unwrap();
+        let notice = eitri::read_string(b, &dir.join("NOTICE"), 1 << 20).unwrap();
+        let files: Vec<&str> = pin
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("file = \""))
+            .filter_map(|l| l.strip_suffix('"'))
+            .collect();
+        assert_eq!(
+            files.len(),
+            2,
+            "pin.toml names a source and a deps tarball: {files:?}"
+        );
+        for f in files {
+            assert!(notice.contains(f), "NOTICE does not name {f}");
+        }
+        for name in [
+            "libghostty-vt",
+            "simdutf",
+            "Highway",
+            "Wuffs",
+            "uucode",
+            "aro",
+            "translate_c",
+            "shell integration",
+        ] {
+            assert!(notice.contains(name), "NOTICE does not mention {name}");
+        }
+    })
+    .unwrap();
 }

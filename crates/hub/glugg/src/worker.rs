@@ -105,7 +105,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn new(opts: &Opts) -> villa::Result<Worker> {
+    pub fn new(b: &saman::Blocking, opts: &Opts) -> villa::Result<Worker> {
         let mut engine = Engine::new(
             opts.cols,
             opts.rows,
@@ -114,7 +114,7 @@ impl Worker {
             opts.scrollback_bytes,
         )?;
         engine.sink().clipboard_write = opts.clipboard_write;
-        let mut gallery = Gallery::new(opts.img_dir.clone());
+        let mut gallery = Gallery::new(b, opts.img_dir.clone());
         gallery.apply(&mut engine);
         Ok(Worker {
             engine,
@@ -257,7 +257,7 @@ impl Worker {
     }
 
     /// A message from the hub at NOW.
-    pub fn handle(&mut self, msg: In, now: Ms) {
+    pub fn handle(&mut self, b2: &saman::Blocking, msg: In, now: Ms) {
         match msg {
             In::Attach {
                 view,
@@ -346,7 +346,7 @@ impl Worker {
             }
             In::Status { req } => self.out.push(Out::Status {
                 req,
-                running: self.marks.running(self.shell_pid),
+                running: self.marks.running(b2, self.shell_pid),
                 cwd: self.engine.pwd(),
                 title: self.engine.title(),
                 shell_pid: self.shell_pid,

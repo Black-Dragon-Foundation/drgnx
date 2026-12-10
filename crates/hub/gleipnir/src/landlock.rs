@@ -1564,7 +1564,7 @@ mod tests {
                 std::fs::create_dir(&outside).unwrap();
                 restrict(&write_plan(1, &inside), None).unwrap();
                 assert_eq!(
-                    write_errno(eitri::replace_file(&outside.join("f"), b"x")),
+                    write_errno(eitri::replace_file(b, &outside.join("f"), b"x")),
                     Some(libc::EACCES)
                 );
                 assert_eq!(
@@ -1585,9 +1585,9 @@ mod tests {
                 std::fs::create_dir(&inside).unwrap();
                 let applied = restrict(&write_plan(1, &inside), None).unwrap();
                 assert_eq!(applied.abi, effective_abi(kernel_abi(), None));
-                eitri::replace_file(&inside.join("f"), b"x").unwrap();
+                eitri::replace_file(b, &inside.join("f"), b"x").unwrap();
                 std::fs::create_dir(inside.join("d")).unwrap();
-                eitri::rename_file(&inside.join("f"), &inside.join("d/g")).unwrap();
+                eitri::rename_file(b, &inside.join("f"), &inside.join("d/g")).unwrap();
                 std::fs::remove_file(inside.join("d/g")).unwrap();
             });
         })
@@ -1607,7 +1607,7 @@ mod tests {
                     matches!(err, LandlockError::BelowFloor { need: 99, .. }),
                     "{err:?}"
                 );
-                eitri::replace_file(&dir.path().join("outside"), b"x")
+                eitri::replace_file(b, &dir.path().join("outside"), b"x")
                     .expect("nothing was restricted");
             });
         })
@@ -1627,7 +1627,7 @@ mod tests {
                 matches!(err, LandlockError::BelowFloor { need: 9, effective, .. } if effective <= 8),
                 "{err:?}"
             );
-            eitri::replace_file(&dir.path().join("out/f"), b"x").expect("nothing was restricted");
+            eitri::replace_file(b, &dir.path().join("out/f"), b"x").expect("nothing was restricted");
         });
     }).unwrap();
     }
@@ -1653,9 +1653,9 @@ mod tests {
                 assert_eq!(errno(UnixStream::connect(&user)), Some(libc::EACCES));
                 UnixStream::connect(&run).expect("the run source is reached");
                 // The write root is still writable, and the host's /tmp is not.
-                eitri::replace_file(&dir.path().join("w/f"), b"x").unwrap();
+                eitri::replace_file(b, &dir.path().join("w/f"), b"x").unwrap();
                 assert_eq!(
-                    write_errno(eitri::replace_file(&dir.path().join("out/f"), b"x")),
+                    write_errno(eitri::replace_file(b, &dir.path().join("out/f"), b"x")),
                     Some(libc::EACCES)
                 );
             });
@@ -1806,9 +1806,9 @@ mod tests {
                 );
                 TcpStream::connect(web.local_addr().unwrap()).expect("the web port is reached");
                 assert_eq!(errno(TcpListener::bind("127.0.0.1:0")), Some(libc::EACCES));
-                eitri::replace_file(&own.join("f"), b"x").expect("its own dir is written");
+                eitri::replace_file(b, &own.join("f"), b"x").expect("its own dir is written");
                 assert_eq!(
-                    write_errno(eitri::replace_file(&other.join("f"), b"x")),
+                    write_errno(eitri::replace_file(b, &other.join("f"), b"x")),
                     Some(libc::EACCES)
                 );
                 assert_eq!(errno(std::fs::read_dir(&other)), Some(libc::EACCES));

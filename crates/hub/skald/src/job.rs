@@ -325,7 +325,7 @@ pub fn pin(
     fetch(b, repo, commit, &work.0)?;
     let tree = tree_hash(&work.0)?;
     let parser =
-        eitri::read_string(&work.0.join(src).join("parser.c"), 256 << 20).map_err(|_| {
+        eitri::read_string(b, &work.0.join(src).join("parser.c"), 256 << 20).map_err(|_| {
             JobError::Build(format!(
                 "no src/parser.c at {commit} in {src}: a commit with generated files is needed"
             ))
@@ -504,7 +504,7 @@ fn child_check(
     ];
     for (i, (file, text)) in queries.iter().enumerate() {
         let path = work.join(format!("query-{name}-{i}.scm"));
-        eitri::replace_file(&path, text.as_bytes()).map_err(|e| fs_err("query file", e))?;
+        eitri::replace_file(b, &path, text.as_bytes()).map_err(|e| fs_err("query file", e))?;
         args.push(format!("{file}={}", path.display()).into());
     }
     let spec = draugr::Spec {
@@ -679,7 +679,7 @@ pub fn run(
         }
         std::fs::create_dir_all(dest.parent().expect("a folder"))
             .map_err(|e| io("grammars folder", e))?;
-        eitri::rename_dir(lib_dir, dest)
+        eitri::rename_dir(b, lib_dir, dest)
             .map_err(|e| fs_err(&format!("moving {} into place", s.name), e))?;
     }
     Ok(built.into_iter().map(|(s, _)| s).collect())

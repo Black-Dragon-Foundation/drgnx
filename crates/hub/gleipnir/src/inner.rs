@@ -578,10 +578,10 @@ fn threads_in(status: &str) -> Option<u32> {
 /// The helper runs single-threaded: Landlock restricts the calling thread only, and a second thread would keep the
 /// rights the first gave up.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn single_thread() -> Result<(), String> {
+fn single_thread(b: &saman::Blocking) -> Result<(), String> {
     // `/proc/self` is a link, which `eitri` refuses: the process's own number names the same directory
     let path = format!("/proc/{}/status", std::process::id());
-    let status = eitri::read_string(Path::new(&path), STATUS_FILE_CAP)
+    let status = eitri::read_string(b, Path::new(&path), STATUS_FILE_CAP)
         .map_err(|e| format!("cannot count this process's threads ({path}: {e})"))?;
     match threads_in(&status) {
         Some(1) => Ok(()),
@@ -663,7 +663,11 @@ mod linux {
     }
 
     /// Steps 1–7. Every `Err` becomes a status line with `"ok": false` and exit 125; nothing has been exec'd.
-    fn setup(args: Vec<OsString>, ppid: libc::pid_t) -> Result<Ready, String> {
+    fn setup(
+        b2: &saman::Blocking,
+        args: Vec<OsString>,
+        ppid: libc::pid_t,
+    ) -> Result<Ready, String> {
         let (spec_fd, cmd) = parse_args(args)?;
         // 1. The spec, from a sealed memfd; closed after.
         let spec = read_spec(spec_fd)?;
@@ -689,7 +693,7 @@ mod linux {
         let (plan, abi_cap) = (spec.landlock.clone(), None);
         let exec = prepare_exec(&spec, &cmd)?;
         // 2. One thread.
-        single_thread()?;
+        single_thread(b2)?;
         // 3. no_new_privs; die with the parent, which must still be the one we started with.
         rustix::thread::set_no_new_privs(true).map_err(|e| format!("no_new_privs: {e}"))?;
         rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))
@@ -1276,17 +1280,20 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_second_thread_is_refused() {
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let t = saman::spawn_thread("second-thread", move |_b| rx.recv()).unwrap();
-        let e = single_thread().unwrap_err();
-        let n: u32 = e
-            .strip_prefix("the inner helper must be single-threaded; it has ")
-            .and_then(|r| r.strip_suffix(" threads"))
-            .and_then(|n| n.parse().ok())
-            .unwrap_or_else(|| panic!("{e}"));
-        assert!(n >= 2, "{e}");
-        tx.send(()).unwrap();
-        t.join().unwrap().unwrap();
+        saman::entry(|b2| {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let t = saman::spawn_thread("second-thread", move |_b| rx.recv()).unwrap();
+            let e = single_thread(b2).unwrap_err();
+            let n: u32 = e
+                .strip_prefix("the inner helper must be single-threaded; it has ")
+                .and_then(|r| r.strip_suffix(" threads"))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("{e}"));
+            assert!(n >= 2, "{e}");
+            tx.send(()).unwrap();
+            t.join().unwrap().unwrap();
+        })
+        .unwrap();
     }
 
     fn report() -> LayersReport {

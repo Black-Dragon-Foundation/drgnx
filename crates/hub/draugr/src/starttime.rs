@@ -185,11 +185,11 @@ mod tests {
     }
 
     /// How long ago `pid` started, in seconds, from our start time.
-    fn our_elapsed(pid: i32) -> f64 {
-        let start = start_time(pid).unwrap() as f64;
+    fn our_elapsed(b: &saman::Blocking, pid: i32) -> f64 {
+        let start = start_time(b, pid).unwrap() as f64;
         #[cfg(target_os = "linux")]
         {
-            let uptime: f64 = super::os::proc_text("/proc/uptime")
+            let uptime: f64 = super::os::proc_text(b, "/proc/uptime")
                 .unwrap()
                 .split_whitespace()
                 .next()
@@ -211,59 +211,68 @@ mod tests {
 
     #[test]
     fn matches_ps() {
-        for pid in [std::process::id() as i32, unsafe { libc::getppid() }] {
-            let out = std::process::Command::new("ps")
-                .args(["-o", "etime=", "-p", &pid.to_string()])
-                .env("LC_ALL", "C")
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-            let ps = parse_etime(&String::from_utf8(out.stdout).unwrap()) as f64;
-            let ours = our_elapsed(pid);
-            assert!(
-                (ps - ours).abs() <= 2.0,
-                "pid {pid}: ps says {ps} s, we say {ours} s"
+        saman::entry(|b| {
+            for pid in [std::process::id() as i32, unsafe { libc::getppid() }] {
+                let out = std::process::Command::new("ps")
+                    .args(["-o", "etime=", "-p", &pid.to_string()])
+                    .env("LC_ALL", "C")
+                    .output()
+                    .unwrap();
+                assert!(out.status.success());
+                let ps = parse_etime(&String::from_utf8(out.stdout).unwrap()) as f64;
+                let ours = our_elapsed(b, pid);
+                assert!(
+                    (ps - ours).abs() <= 2.0,
+                    "pid {pid}: ps says {ps} s, we say {ours} s"
+                );
+            }
+            assert_eq!(
+                start_time(b, std::process::id() as i32).unwrap(),
+                start_time(b, std::process::id() as i32).unwrap()
             );
-        }
-        assert_eq!(
-            start_time(std::process::id() as i32).unwrap(),
-            start_time(std::process::id() as i32).unwrap()
-        );
+        })
+        .unwrap();
     }
 
     #[test]
     fn boot_id_is_stable_and_non_empty() {
-        let a = boot_id().unwrap();
-        assert!(!a.is_empty());
-        assert_eq!(a, a.trim());
-        assert_eq!(a, boot_id().unwrap());
+        saman::entry(|b| {
+            let a = boot_id(b).unwrap();
+            assert!(!a.is_empty());
+            assert_eq!(a, a.trim());
+            assert_eq!(a, boot_id(b).unwrap());
+        })
+        .unwrap();
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn the_stat_line_is_read_after_the_last_paren() {
-        // comm may hold spaces and parens; fields count from after the last ')'.
-        let rest = (4..=21)
-            .map(|n| n.to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let line = format!("42 (a) b (c)) Z {rest} 777 23 24\n");
-        assert_eq!(
-            parse_linux_stat(&line).unwrap(),
-            Stat {
-                start_time: 777,
-                zombie: true
-            }
-        );
-        let line = format!("42 (sleep) S {rest} 778 23 24\n");
-        assert_eq!(
-            parse_linux_stat(&line).unwrap(),
-            Stat {
-                start_time: 778,
-                zombie: false
-            }
-        );
-        assert!(parse_linux_stat("42 (sleep) S 1 2").is_err());
-        assert!(stat(0).is_err() && stat(-1).is_err());
+        saman::entry(|b| {
+            // comm may hold spaces and parens; fields count from after the last ')'.
+            let rest = (4..=21)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let line = format!("42 (a) b (c)) Z {rest} 777 23 24\n");
+            assert_eq!(
+                parse_linux_stat(&line).unwrap(),
+                Stat {
+                    start_time: 777,
+                    zombie: true
+                }
+            );
+            let line = format!("42 (sleep) S {rest} 778 23 24\n");
+            assert_eq!(
+                parse_linux_stat(&line).unwrap(),
+                Stat {
+                    start_time: 778,
+                    zombie: false
+                }
+            );
+            assert!(parse_linux_stat("42 (sleep) S 1 2").is_err());
+            assert!(stat(b, 0).is_err() && stat(b, -1).is_err());
+        })
+        .unwrap();
     }
 }

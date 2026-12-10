@@ -52,16 +52,16 @@ pub struct HostFacts {
 const HOST_FILE_CAP: u64 = 1 << 20;
 
 /// The facts of this host.
-pub fn facts() -> HostFacts {
-    facts_with(None)
+pub fn facts(b: &saman::Blocking) -> HostFacts {
+    facts_with(b, None)
 }
 
 /// [`facts`] with `bwrap_override` as the only bwrap candidate (a test hook; still held to the root-owned rule).
-pub fn facts_with(bwrap_override: Option<&Path>) -> HostFacts {
+pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFacts {
     // `/etc/os-release` is a link on most distributions, which `eitri` refuses: it reads the file the link names
     let read = |p: &str| {
         let real = std::fs::canonicalize(p).ok()?;
-        eitri::read_string(&real, HOST_FILE_CAP).ok()
+        eitri::read_string(b, &real, HOST_FILE_CAP).ok()
     };
     let (ids, version) = read("/etc/os-release")
         .map(|t| parse_os_release(&t))
@@ -79,7 +79,7 @@ pub fn facts_with(bwrap_override: Option<&Path>) -> HostFacts {
             .and_then(|t| t.trim().parse().ok()),
         unprivileged_userns_clone: read("/proc/sys/kernel/unprivileged_userns_clone")
             .and_then(|t| flag(&t)),
-        bwrap: backend::host_bwrap(bwrap_override),
+        bwrap: backend::host_bwrap(b, bwrap_override),
         landlock_abi: landlock::kernel_abi(),
         macos,
         sandbox_exec,
@@ -569,7 +569,7 @@ struct ProbeDir {
 }
 
 impl ProbeDir {
-    fn new() -> std::io::Result<ProbeDir> {
+    fn new(b: &saman::Blocking) -> std::io::Result<ProbeDir> {
         use std::os::unix::fs::DirBuilderExt;
         // A socket path is limited to about 100 bytes: a long TMPDIR falls back to /tmp.
         let mut parent = std::env::temp_dir();
@@ -588,7 +588,7 @@ impl ProbeDir {
                 .mode(0o700)
                 .create(dir.base.join(d))?;
         }
-        eitri::replace_file(&dir.base.join("outside/canary"), b"canary\n")
+        eitri::replace_file(b, &dir.base.join("outside/canary"), b"canary\n")
             .map_err(std::io::Error::other)?;
         Ok(dir)
     }

@@ -171,7 +171,7 @@ fn write_private(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> v
         return Err(villa::Error::invalid("The image has no file name."));
     };
     let dir = eitri::open_path(b, parent, eitri::Kind::Dir)?;
-    eitri::write_regular(dir.fd.as_fd(), std::path::Path::new(name), bytes, 0o600)?;
+    eitri::write_regular(b, dir.fd.as_fd(), std::path::Path::new(name), bytes, 0o600)?;
     Ok(())
 }
 
@@ -215,15 +215,17 @@ enum Queued {
 const CGROUP_CAP: u64 = 64 << 10;
 
 /// The memory a terminal's scope may use (`memory.max` of its cgroup), when there is one.
-fn memory_max() -> Option<u64> {
+fn memory_max(b: &saman::Blocking) -> Option<u64> {
     // /proc/self is a link, which eitri never follows: the process is named by its pid
     let cg = eitri::read_string(
+        b,
         std::path::Path::new(&format!("/proc/{}/cgroup", std::process::id())),
         CGROUP_CAP,
     )
     .ok()?;
     let path = cg.lines().find_map(|l| l.strip_prefix("0::"))?;
     eitri::read_string(
+        b,
         std::path::Path::new(&format!("/sys/fs/cgroup{path}/memory.max")),
         CGROUP_CAP,
     )
@@ -267,7 +269,7 @@ const SEEN_MAX: usize = 4096;
 
 impl Gallery {
     /// Images written into DIR (none: images are not drawn, only stored).
-    pub fn new(dir: Option<PathBuf>) -> Gallery {
+    pub fn new(b: &saman::Blocking, dir: Option<PathBuf>) -> Gallery {
         let settings = Settings::default();
         Gallery {
             cutter: Cutter::new(settings.max_bytes),
@@ -281,7 +283,7 @@ impl Gallery {
             canvases: HashMap::new(),
             seq: 0,
             disk: 0,
-            memory_max: memory_max(),
+            memory_max: memory_max(b),
             sent: HashMap::new(),
             dropping: Vec::new(),
             animation_due: None,

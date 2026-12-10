@@ -12,70 +12,79 @@ fn blocks(p: &std::path::Path) -> u64 {
 
 #[test]
 fn a_link_is_counted_as_a_link_and_not_followed() {
-    let outside = tempfile::tempdir().unwrap();
-    let big = outside.path().join("big");
-    std::fs::write(&big, vec![7u8; 1 << 20]).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("tree");
-    std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("small"), b"x").unwrap();
-    symlink(&big, root.join("to-big")).unwrap();
-    symlink(outside.path(), root.join("to-dir")).unwrap();
-    let want = blocks(&root)
-        + blocks(&root.join("small"))
-        + blocks(&root.join("to-big"))
-        + blocks(&root.join("to-dir"));
-    let got = tree_blocks(&root, &|| false).unwrap();
-    assert!(got.complete);
-    assert_eq!(got.bytes, want);
-    assert!(got.bytes < 1 << 20, "the link's target was counted");
-    // a root that is gone is empty, not an error
-    let gone = tree_blocks(&dir.path().join("gone"), &|| false).unwrap();
-    assert_eq!((gone.bytes, gone.complete), (0, true));
+    saman::entry(|b| {
+        let outside = tempfile::tempdir().unwrap();
+        let big = outside.path().join("big");
+        std::fs::write(&big, vec![7u8; 1 << 20]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tree");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("small"), b"x").unwrap();
+        symlink(&big, root.join("to-big")).unwrap();
+        symlink(outside.path(), root.join("to-dir")).unwrap();
+        let want = blocks(&root)
+            + blocks(&root.join("small"))
+            + blocks(&root.join("to-big"))
+            + blocks(&root.join("to-dir"));
+        let got = tree_blocks(b, &root, &|| false).unwrap();
+        assert!(got.complete);
+        assert_eq!(got.bytes, want);
+        assert!(got.bytes < 1 << 20, "the link's target was counted");
+        // a root that is gone is empty, not an error
+        let gone = tree_blocks(b, &dir.path().join("gone"), &|| false).unwrap();
+        assert_eq!((gone.bytes, gone.complete), (0, true));
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_budget_stops_the_walk_incomplete() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("tree");
-    for d in 0..4 {
-        let sub = root.join(format!("d{d}"));
-        std::fs::create_dir_all(&sub).unwrap();
-        for f in 0..8 {
-            std::fs::write(sub.join(format!("f{f}")), vec![1u8; 8192]).unwrap();
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tree");
+        for d in 0..4 {
+            let sub = root.join(format!("d{d}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for f in 0..8 {
+                std::fs::write(sub.join(format!("f{f}")), vec![1u8; 8192]).unwrap();
+            }
         }
-    }
-    let all = tree_blocks(&root, &|| false).unwrap();
-    assert!(all.complete);
-    assert!(all.bytes >= 32 * 8192);
-    let asked = Cell::new(0u32);
-    let part = tree_blocks(&root, &|| {
-        asked.set(asked.get() + 1);
-        asked.get() > 3
+        let all = tree_blocks(b, &root, &|| false).unwrap();
+        assert!(all.complete);
+        assert!(all.bytes >= 32 * 8192);
+        let asked = Cell::new(0u32);
+        let part = tree_blocks(b, &root, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 3
+        })
+        .unwrap();
+        assert!(!part.complete);
+        assert!(part.bytes < all.bytes);
     })
     .unwrap();
-    assert!(!part.complete);
-    assert!(part.bytes < all.bytes);
 }
 
 #[test]
 fn sparse_files_count_their_blocks() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("tree");
-    std::fs::create_dir(&root).unwrap();
-    let path = root.join("sparse");
-    let mut f = std::fs::File::create(&path).unwrap();
-    f.write_all(&[9u8; 4096]).unwrap();
-    f.seek(SeekFrom::Start(1 << 30)).unwrap();
-    f.write_all(&[9u8; 4096]).unwrap();
-    f.sync_all().unwrap();
-    drop(f);
-    let got = tree_blocks(&root, &|| false).unwrap();
-    assert!(got.complete);
-    assert_eq!(got.bytes, blocks(&root) + blocks(&path));
-    assert!(got.bytes > 0);
-    assert!(
-        got.bytes < 1 << 24,
-        "the file's length was counted, not its blocks"
-    );
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tree");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("sparse");
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(&[9u8; 4096]).unwrap();
+        f.seek(SeekFrom::Start(1 << 30)).unwrap();
+        f.write_all(&[9u8; 4096]).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        let got = tree_blocks(b, &root, &|| false).unwrap();
+        assert!(got.complete);
+        assert_eq!(got.bytes, blocks(&root) + blocks(&path));
+        assert!(got.bytes > 0);
+        assert!(
+            got.bytes < 1 << 24,
+            "the file's length was counted, not its blocks"
+        );
+    })
+    .unwrap();
 }

@@ -481,64 +481,73 @@ mod tests {
 
     #[test]
     fn parent_of_self_matches_getppid() {
-        let me = std::process::id() as i32;
-        let p = parent_of(me).unwrap();
-        // SAFETY: getppid takes nothing and cannot fail.
-        assert_eq!(p.pid as i32, unsafe { libc::getppid() });
-        let start = p.start.expect("the parent's start time reads");
-        let now = skuld::host_now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64();
-        assert!(start > 0.0 && start <= now + 1.0, "{start} vs now {now}");
-        // the same every time: the identity's hash never moves
-        assert_eq!(parent_of(me).unwrap(), p);
-        assert!(!zombie(me));
-        assert!(parent_of(0).is_err() && !zombie(-1));
+        saman::entry(|b| {
+            let me = std::process::id() as i32;
+            let p = parent_of(b, me).unwrap();
+            // SAFETY: getppid takes nothing and cannot fail.
+            assert_eq!(p.pid as i32, unsafe { libc::getppid() });
+            let start = p.start.expect("the parent's start time reads");
+            let now = skuld::host_now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
+            assert!(start > 0.0 && start <= now + 1.0, "{start} vs now {now}");
+            // the same every time: the identity's hash never moves
+            assert_eq!(parent_of(b, me).unwrap(), p);
+            assert!(!zombie(b, me));
+            assert!(parent_of(b, 0).is_err() && !zombie(b, -1));
+        })
+        .unwrap();
     }
 
     /// [Task 14] A process's folder as the kernel holds it: a child started in a temp folder is in it.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn cwd_of_a_child_is_the_folder_it_started_in() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut kid = crate::proc::Command::new("sleep")
-            .arg("60")
-            .current_dir(dir.path())
-            .spawn(
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-            )
-            .unwrap();
-        let got = cwd_of(kid.id() as i32);
-        kid.kill().unwrap();
-        kid.wait().unwrap();
-        assert_eq!(
-            std::fs::canonicalize(got.unwrap()).unwrap(),
-            std::fs::canonicalize(dir.path()).unwrap()
-        );
-        assert!(cwd_of(0).is_err());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut kid = crate::proc::Command::new("sleep")
+                .arg("60")
+                .current_dir(dir.path())
+                .spawn(
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap();
+            let got = cwd_of(b, kid.id() as i32);
+            kid.kill().unwrap();
+            kid.wait().unwrap();
+            assert_eq!(
+                std::fs::canonicalize(got.unwrap()).unwrap(),
+                std::fs::canonicalize(dir.path()).unwrap()
+            );
+            assert!(cwd_of(b, 0).is_err());
+        })
+        .unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn listener_of_a_socket_we_listen_on_is_us() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.path().join("hub-x.sock");
-        let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let l = listener_of(&path).unwrap();
-        assert_eq!(l.pid, std::process::id());
-        assert_eq!(l.uid, rustix::process::geteuid().as_raw());
-        assert!(l.running(), "signal 0 reaches this process");
-        // nothing listening, and a directory open to others: refused, with why
-        let gone = listener_of(&dir.path().join("none.sock")).err().unwrap();
-        assert!(gone.message().contains("is gone"), "{gone}");
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let open = listener_of(&path).err().unwrap();
-        assert!(open.message().contains("open to other users"), "{open}");
+        saman::entry(|b| {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let path = dir.path().join("hub-x.sock");
+            let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let l = listener_of(b, &path).unwrap();
+            assert_eq!(l.pid, std::process::id());
+            assert_eq!(l.uid, rustix::process::geteuid().as_raw());
+            assert!(l.running(), "signal 0 reaches this process");
+            // nothing listening, and a directory open to others: refused, with why
+            let gone = listener_of(b, &dir.path().join("none.sock")).err().unwrap();
+            assert!(gone.message().contains("is gone"), "{gone}");
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let open = listener_of(b, &path).err().unwrap();
+            assert!(open.message().contains("open to other users"), "{open}");
+        })
+        .unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -66,10 +66,10 @@ struct Mock {
 }
 
 impl Mock {
-    fn start(script: Value) -> Self {
+    fn start(b2: &saman::Blocking, script: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let script_path = dir.path().join("script.json");
-        eitri::replace_file(&script_path, script.to_string().as_bytes()).unwrap();
+        eitri::replace_file(b2, &script_path, script.to_string().as_bytes()).unwrap();
         let log = dir.path().join("log.jsonl");
         let pid = std::process::id().to_string();
         let (script_arg, log_arg) = (script_path.clone(), log.clone());
@@ -142,8 +142,8 @@ impl Mock {
         format!("http://127.0.0.1:{}{prefix}", self.port)
     }
 
-    fn log(&self) -> Vec<Value> {
-        eitri::read_string(&self.log, 64 << 20)
+    fn log(&self, b: &saman::Blocking) -> Vec<Value> {
+        eitri::read_string(b, &self.log, 64 << 20)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str(l).ok())
@@ -151,15 +151,15 @@ impl Mock {
     }
 
     /// The requests it was sent, in order: `{method, path, headers, body}`.
-    fn requests(&self) -> Vec<Value> {
-        self.log()
+    fn requests(&self, b: &saman::Blocking) -> Vec<Value> {
+        self.log(b)
             .into_iter()
             .filter_map(|v| v.get("request").cloned())
             .collect()
     }
 
-    fn paths(&self) -> Vec<String> {
-        self.requests()
+    fn paths(&self, b: &saman::Blocking) -> Vec<String> {
+        self.requests(b)
             .iter()
             .map(|r| r["path"].as_str().unwrap().to_owned())
             .collect()
@@ -997,11 +997,14 @@ fn a_request_racing_the_spend_commit_sees_the_spend() {
 // The mock's child ends with the `Mock`: its port answers no more.
 #[test]
 fn the_mock_child_ends_when_the_mock_drops() {
-    let mock = Mock::start(json!([{"path": "/a/", "chunks": []}]));
-    let port = mock.port;
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
-    drop(mock);
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    saman::entry(|b| {
+        let mock = Mock::start(b, json!([{"path": "/a/", "chunks": []}]));
+        let port = mock.port;
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        drop(mock);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    })
+    .unwrap();
 }
 
 #[test]

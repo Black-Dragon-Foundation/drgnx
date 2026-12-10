@@ -143,10 +143,10 @@ pub fn verify(expected_hex: &str, given_hex: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn cap_of(hex: &str) -> Cap {
+    fn cap_of(b: &saman::Blocking, hex: &str) -> Cap {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("hub-x.cap");
-        crate::testfs::write(&f, hex).unwrap();
+        crate::testfs::write(b, &f, hex).unwrap();
         Cap::read(&f).unwrap()
     }
 
@@ -160,26 +160,29 @@ mod tests {
 
     #[test]
     fn proofs_bind_both_nonces() {
-        let cap = Cap::generate().unwrap();
-        let (h, c) = (nonce().unwrap(), nonce().unwrap());
-        let (h2, c2) = (nonce().unwrap(), nonce().unwrap());
-        let cp = client_proof(&cap, &h, &c);
-        let hp = hub_proof(&cap, &c, &h);
-        assert_eq!(cp.len(), 64);
-        assert_ne!(cp, hp);
-        assert_ne!(client_proof(&cap, &h2, &c), cp);
-        assert_ne!(client_proof(&cap, &h, &c2), cp);
-        assert_ne!(hub_proof(&cap, &c2, &h), hp);
-        assert_ne!(hub_proof(&cap, &c, &h2), hp);
-        // the same inputs give the same proof; another cap another one
-        assert_eq!(client_proof(&cap, &h, &c), cp);
-        assert_ne!(client_proof(&Cap::generate().unwrap(), &h, &c), cp);
-        // the key is the cap's hex as ASCII (the Lisp hub's rule)
-        let k = "ab".repeat(32);
-        assert_eq!(
-            client_proof(&cap_of(&k), "n1", "n2"),
-            hmac_hex(k.as_bytes(), "drgnx-hub client n1 n2")
-        );
+        saman::entry(|b| {
+            let cap = Cap::generate().unwrap();
+            let (h, c) = (nonce().unwrap(), nonce().unwrap());
+            let (h2, c2) = (nonce().unwrap(), nonce().unwrap());
+            let cp = client_proof(&cap, &h, &c);
+            let hp = hub_proof(&cap, &c, &h);
+            assert_eq!(cp.len(), 64);
+            assert_ne!(cp, hp);
+            assert_ne!(client_proof(&cap, &h2, &c), cp);
+            assert_ne!(client_proof(&cap, &h, &c2), cp);
+            assert_ne!(hub_proof(&cap, &c2, &h), hp);
+            assert_ne!(hub_proof(&cap, &c, &h2), hp);
+            // the same inputs give the same proof; another cap another one
+            assert_eq!(client_proof(&cap, &h, &c), cp);
+            assert_ne!(client_proof(&Cap::generate().unwrap(), &h, &c), cp);
+            // the key is the cap's hex as ASCII (the Lisp hub's rule)
+            let k = "ab".repeat(32);
+            assert_eq!(
+                client_proof(&cap_of(b, &k), "n1", "n2"),
+                hmac_hex(k.as_bytes(), "drgnx-hub client n1 n2")
+            );
+        })
+        .unwrap();
     }
 
     #[test]
@@ -225,23 +228,26 @@ mod tests {
 
     #[test]
     fn cap_read_refuses_what_is_not_a_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join("hub-x.cap");
-        let good = "0123456789abcdef".repeat(4);
-        crate::testfs::write(&f, &good).unwrap();
-        assert_eq!(Cap::read(&f).unwrap().expose(), good);
-        for bad in [
-            good.to_uppercase(),
-            good[..63].to_string(),
-            format!("{good}0"),
-            format!("{good}\n"),
-            format!("{}g", &good[..63]),
-            String::new(),
-            "a".repeat(257),
-        ] {
-            crate::testfs::write(&f, &bad).unwrap();
-            assert!(Cap::read(&f).is_err(), "{bad:?}");
-        }
-        assert!(Cap::read(&dir.path().join("missing")).is_err());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("hub-x.cap");
+            let good = "0123456789abcdef".repeat(4);
+            crate::testfs::write(b, &f, &good).unwrap();
+            assert_eq!(Cap::read(&f).unwrap().expose(), good);
+            for bad in [
+                good.to_uppercase(),
+                good[..63].to_string(),
+                format!("{good}0"),
+                format!("{good}\n"),
+                format!("{}g", &good[..63]),
+                String::new(),
+                "a".repeat(257),
+            ] {
+                crate::testfs::write(b, &f, &bad).unwrap();
+                assert!(Cap::read(&f).is_err(), "{bad:?}");
+            }
+            assert!(Cap::read(&dir.path().join("missing")).is_err());
+        })
+        .unwrap();
     }
 }

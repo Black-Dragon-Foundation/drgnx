@@ -80,6 +80,7 @@ fn ours(c: &UnixStream) -> bool {
 /// replaces the last: a restarted hub adopts the worker, `docs/develop/terminal.md`, "Lifetime"). The hub going away
 /// never ends the program.
 pub fn run(
+    b2: &saman::Blocking,
     mut worker: Worker,
     mut pty: Pty,
     ctl: Option<UnixStream>,
@@ -257,7 +258,7 @@ pub fn run(
                                 Err(e) => tracing::warn!(error = %e, "resizing the pty"),
                             }
                         }
-                        worker.handle(msg, now())
+                        worker.handle(b2, msg, now())
                     }
                     // the error's position only: never the message, which may hold typed text
                     Err(e) => tracing::warn!(

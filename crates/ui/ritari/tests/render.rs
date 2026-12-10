@@ -68,25 +68,30 @@ fn subsurface_composited_at_pos() {
 /// pixels: one image, no copies of it).  NH_RECORDER_BIN=<release binary> with `--nocapture` prints the number.
 #[test]
 fn snapshot_peak_memory_stays_under_50_mb() {
-    let mut env = Env::new("sway", &["--output", "2880x1800@120"]);
-    let (_surface, _xs, _top) = env.toplevel(640, 480);
-    let (w, h, _) = snapshot(&env);
-    assert_eq!((w, h), (2880, 1800));
-    let png = env.rec.dir.join("snap.png");
-    let reply = env
-        .rec
-        .control(json!({"cmd": "snapshot", "path": png, "format": "png"}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    let status = eitri::read_string(
-        std::path::Path::new(&format!("/proc/{}/status", env.rec.pid())),
-        1 << 16,
-    )
+    saman::entry(|b| {
+        let mut env = Env::new("sway", &["--output", "2880x1800@120"]);
+        let (_surface, _xs, _top) = env.toplevel(640, 480);
+        let (w, h, _) = snapshot(&env);
+        assert_eq!((w, h), (2880, 1800));
+        let png = env.rec.dir.join("snap.png");
+        let reply = env
+            .rec
+            .control(json!({"cmd": "snapshot", "path": png, "format": "png"}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let status = eitri::read_string(
+            b,
+            std::path::Path::new(&format!("/proc/{}/status", env.rec.pid())),
+            1 << 16,
+        )
+        .unwrap();
+        let kb: u64 = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmHWM:"))
+            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+            .expect("VmHWM");
+        annall::cli_err(&format!("nh-recorder VmHWM after two snapshots: {kb} kB"))
+            .unwrap_or_default();
+        assert!(kb <= 50 * 1024, "VmHWM {kb} kB");
+    })
     .unwrap();
-    let kb: u64 = status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmHWM:"))
-        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
-        .expect("VmHWM");
-    annall::cli_err(&format!("nh-recorder VmHWM after two snapshots: {kb} kB")).unwrap_or_default();
-    assert!(kb <= 50 * 1024, "VmHWM {kb} kB");
 }

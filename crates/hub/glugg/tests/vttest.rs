@@ -53,16 +53,19 @@ impl Vt {
         ];
         let size = winsize(COLS, ROWS as u16, (8, 16));
         let pty = Pty::spawn(&vttest_bin(), &[], "/", &env, size).unwrap();
-        let t = saman::spawn_thread("vttest-loop", move |_b| {
-            let w = Worker::new(&Opts {
-                cols: COLS,
-                rows: ROWS as u16,
-                cell_px: (8, 16),
-                window: 0,
-                ..Opts::default()
-            })
+        let t = saman::spawn_thread("vttest-loop", move |b| {
+            let w = Worker::new(
+                b,
+                &Opts {
+                    cols: COLS,
+                    rows: ROWS as u16,
+                    cell_px: (8, 16),
+                    window: 0,
+                    ..Opts::default()
+                },
+            )
             .expect("engine");
-            run(w, pty, Some(ctl), None)
+            run(b, w, pty, Some(ctl), None)
         })
         .unwrap();
         hub.set_read_timeout(Some(Duration::from_millis(200)))
@@ -227,7 +230,7 @@ fn golden_path(name: &str) -> PathBuf {
 
 /// Start vttest, wait for its menu, then walk STEPS: each `(KEYS, MARK)` types KEYS ("\r" is Return) and waits for
 /// the screen that shows MARK. The screen the last step leaves is checked against golden NAME.
-fn golden(name: &str, steps: &[(&str, &str)]) {
+fn golden(b: &saman::Blocking, name: &str, steps: &[(&str, &str)]) {
     let mut vt = Vt::start();
     vt.settle("the start", "Enter choice number");
     for (keys, mark) in steps {
@@ -238,11 +241,11 @@ fn golden(name: &str, steps: &[(&str, &str)]) {
     let path = golden_path(name);
     if std::env::var_os("UPDATE_VTTEST_GOLDENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        eitri::replace_file(&path, got.as_bytes()).unwrap();
+        eitri::replace_file(b, &path, got.as_bytes()).unwrap();
         annall::cli_out(&format!("=== {name}\n{got}")).unwrap();
         return;
     }
-    let want = eitri::read_string(&path, 1 << 20)
+    let want = eitri::read_string(b, &path, 1 << 20)
         .unwrap_or_else(|e| panic!("no golden {}: {e}", path.display()));
     assert!(
         got == want,
@@ -253,103 +256,134 @@ fn golden(name: &str, steps: &[(&str, &str)]) {
 
 #[test]
 fn cursor_movement() {
-    // menu 1, its first screen: the border of *'s and +'s and the frame of E's (CUP, CUU/CUD/CUF/CUB, IND, RI, NEL)
-    golden("cursor-movement", &[("1\r", "free position around it")]);
+    saman::entry(|b| {
+        // menu 1, its first screen: the border of *'s and +'s and the frame of E's (CUP, CUU/CUD/CUF/CUB, IND, RI, NEL)
+        golden(b, "cursor-movement", &[("1\r", "free position around it")]);
+    })
+    .unwrap();
 }
 
 #[test]
 fn scroll_regions() {
-    // menu 2 up to its first scroll test: a region of rows 12-13 scrolled down (DECSTBM, RI); the column-mode
-    // screens on the way are checked only for their marks
-    golden(
-        "scroll-regions",
-        &[
-            ("2\r", "WRAP AROUND"),
-            ("\r", "TAB setting"),
-            ("\r", "132 column mode, light"),
-            ("\r", "80 column mode, light"),
-            ("\r", "132 column mode, dark"),
-            ("\r", "80 column mode, dark"),
-            ("\r", "Soft scroll down region [12..13]"),
-        ],
-    );
+    saman::entry(|b| {
+        // menu 2 up to its first scroll test: a region of rows 12-13 scrolled down (DECSTBM, RI); the column-mode
+        // screens on the way are checked only for their marks
+        golden(
+            b,
+            "scroll-regions",
+            &[
+                ("2\r", "WRAP AROUND"),
+                ("\r", "TAB setting"),
+                ("\r", "132 column mode, light"),
+                ("\r", "80 column mode, light"),
+                ("\r", "132 column mode, dark"),
+                ("\r", "80 column mode, dark"),
+                ("\r", "Soft scroll down region [12..13]"),
+            ],
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn character_sets() {
-    // menu 3, item 8: the VT100 character sets in G0 (SI) and G1 (SO), DEC line drawing among them
-    golden(
-        "character-sets",
-        &[
-            ("3\r", "Menu 3: Character-Set Tests"),
-            ("8\r", "These are the installed character sets"),
-        ],
-    );
+    saman::entry(|b| {
+        // menu 3, item 8: the VT100 character sets in G0 (SI) and G1 (SO), DEC line drawing among them
+        golden(
+            b,
+            "character-sets",
+            &[
+                ("3\r", "Menu 3: Character-Set Tests"),
+                ("8\r", "These are the installed character sets"),
+            ],
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn reports() {
-    // menu 6, item 3: the device status reports (DSR 5, the terminal's status; DSR 6, the cursor's position)
-    golden(
-        "reports",
-        &[
-            ("6\r", "Menu 6: Terminal Reports"),
-            ("3\r", "Push <RETURN>"),
-        ],
-    );
+    saman::entry(|b| {
+        // menu 6, item 3: the device status reports (DSR 5, the terminal's status; DSR 6, the cursor's position)
+        golden(
+            b,
+            "reports",
+            &[
+                ("6\r", "Menu 6: Terminal Reports"),
+                ("3\r", "Push <RETURN>"),
+            ],
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn insert_delete() {
-    // menu 8 up to the staggered right column: insert and delete line (IL, DL), insert mode (IRM), delete
-    // character (DCH)
-    golden(
-        "insert-delete",
-        &[
-            ("8\r", "Screen accordion"),
-            ("\r", "Top line: A's"),
-            ("\r", "Insert Mode"),
-            ("\r", "Delete Character"),
-            ("\r", "staggered"),
-        ],
-    );
+    saman::entry(|b| {
+        // menu 8 up to the staggered right column: insert and delete line (IL, DL), insert mode (IRM), delete
+        // character (DCH)
+        golden(
+            b,
+            "insert-delete",
+            &[
+                ("8\r", "Screen accordion"),
+                ("\r", "Top line: A's"),
+                ("\r", "Insert Mode"),
+                ("\r", "Delete Character"),
+                ("\r", "staggered"),
+            ],
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn double_width() {
-    // menu 4, its first screen: double-width and double-height lines (DECDWL, DECDHL) in 80 columns
-    golden(
-        "double-width",
-        &[("4\r", "This is not a double-width line")],
-    );
+    saman::entry(|b| {
+        // menu 4, its first screen: double-width and double-height lines (DECDWL, DECDHL) in 80 columns
+        golden(
+            b,
+            "double-width",
+            &[("4\r", "This is not a double-width line")],
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn colours() {
-    // menu 11.6, item 2: the ISO 6429 colour test pattern (SGR 30-37, 40-47)
-    golden(
-        "colours",
-        &[
-            ("11\r", "Menu 11: Non-VT100"),
-            ("6\r", "Menu 11.6: ISO 6429 colors"),
-            ("2\r", "Push <RETURN>"),
-        ],
-    );
+    saman::entry(|b| {
+        // menu 11.6, item 2: the ISO 6429 colour test pattern (SGR 30-37, 40-47)
+        golden(
+            b,
+            "colours",
+            &[
+                ("11\r", "Menu 11: Non-VT100"),
+                ("6\r", "Menu 11.6: ISO 6429 colors"),
+                ("2\r", "Push <RETURN>"),
+            ],
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn vt52_exit() {
-    // menu 7 through to the screen after VT52 mode is left (ESC <): the identify reply and the cursor report in ANSI
-    // mode again. vttest reads each reply up to a Return, which the script types once the reply is in (the `<13>`
-    // on those lines)
-    golden(
-        "vt52-exit",
-        &[
-            ("7\r", "Only this, and,/Push"),
-            ("\r", "ics character set"),
-            ("\r", "IDENTIFY command"),
-            ("\r", "restoring ANSI mode"),
-            ("\r", "Response to CUP(1,1)/DSR(6)"),
-        ],
-    );
+    saman::entry(|b| {
+        // menu 7 through to the screen after VT52 mode is left (ESC <): the identify reply and the cursor report in ANSI
+        // mode again. vttest reads each reply up to a Return, which the script types once the reply is in (the `<13>`
+        // on those lines)
+        golden(
+            b,
+            "vt52-exit",
+            &[
+                ("7\r", "Only this, and,/Push"),
+                ("\r", "ics character set"),
+                ("\r", "IDENTIFY command"),
+                ("\r", "restoring ANSI mode"),
+                ("\r", "Response to CUP(1,1)/DSR(6)"),
+            ],
+        );
+    })
+    .unwrap();
 }

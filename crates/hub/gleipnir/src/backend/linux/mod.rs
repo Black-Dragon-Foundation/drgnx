@@ -19,6 +19,7 @@ use std::path::PathBuf;
 /// hook, is still held to that); without it the full tier is refused, never run in the reduced tier instead. Both
 /// need a seccomp filter for this architecture. Landlock's ABI is the helper's to check, when it runs.
 pub(super) fn detect(
+    b: &saman::Blocking,
     tier: Tier,
     helper: InnerCommand,
     bwrap_override: Option<PathBuf>,
@@ -41,8 +42,8 @@ pub(super) fn detect(
     let (kind, program) = match tier {
         Tier::Full => {
             let (program, _version) = match &bwrap_override {
-                Some(p) => bwrap::find_in(&[p.as_path()]),
-                None => bwrap::find(),
+                Some(p) => bwrap::find_in(b, &[p.as_path()]),
+                None => bwrap::find(b),
             }?;
             (BackendKind::Bwrap, Some(program))
         }

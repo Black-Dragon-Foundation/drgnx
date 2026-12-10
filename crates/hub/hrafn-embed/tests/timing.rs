@@ -36,7 +36,7 @@ fn load(tuning: Tuning) -> LocalEmbedder {
     load_on(Device::Gpu { adapter: adapter() }, tuning)
 }
 
-fn corpus() -> Vec<String> {
+fn corpus(b: &saman::Blocking) -> Vec<String> {
     let mut files: Vec<_> = std::fs::read_dir("../../../core")
         .unwrap()
         .map(|e| std::fs::canonicalize(e.unwrap().path()).unwrap())
@@ -45,7 +45,7 @@ fn corpus() -> Vec<String> {
     files.sort();
     let mut all = Vec::new();
     for file in files {
-        let text = eitri::read_string(&file, 1 << 28).unwrap_or_default();
+        let text = eitri::read_string(b, &file, 1 << 28).unwrap_or_default();
         let (mut held, mut n) = (String::new(), 0);
         for line in text.lines() {
             held.push_str(line);
@@ -77,13 +77,14 @@ fn in_batches(ids: &[Vec<u32>], budget: usize) -> Vec<Vec<Vec<u32>>> {
     out
 }
 
-fn vram_mb() -> u64 {
+fn vram_mb(b: &saman::Blocking) -> u64 {
     let Ok(cards) = std::fs::read_dir("/sys/class/drm") else {
         return 0;
     };
     let used = cards.flatten().filter_map(|c| {
         // `class/drm/cardN/device` is a link the kernel owns
         eitri::read_under_string(
+            b,
             std::path::Path::new("/sys"),
             &c.path().join("device/mem_info_vram_used"),
             1 << 28,
@@ -95,8 +96,8 @@ fn vram_mb() -> u64 {
         >> 20
 }
 
-fn peak_rss() -> String {
-    let status = eitri::read_string(std::path::Path::new("/proc/self/status"), 1 << 28).unwrap();
+fn peak_rss(b: &saman::Blocking) -> String {
+    let status = eitri::read_string(b, std::path::Path::new("/proc/self/status"), 1 << 28).unwrap();
     status
         .lines()
         .find(|l| l.starts_with("VmHWM"))
@@ -106,13 +107,13 @@ fn peak_rss() -> String {
         .join(" ")
 }
 
-fn row(name: &str, budget: usize, tuning: Tuning) {
-    let before = vram_mb();
+fn row(b: &saman::Blocking, name: &str, budget: usize, tuning: Tuning) {
+    let before = vram_mb(b);
     let start = stund::real::instant();
     let mut model = load(tuning);
     let loaded = start.elapsed();
-    let after_load = vram_mb().saturating_sub(before);
-    let texts = corpus();
+    let after_load = vram_mb(b).saturating_sub(before);
+    let texts = corpus(b);
     let start = stund::real::instant();
     let ids: Vec<Vec<u32>> = texts.iter().map(|t| model.encode_doc(t)).collect();
     let tokenise = start.elapsed();
@@ -123,7 +124,7 @@ fn row(name: &str, budget: usize, tuning: Tuning) {
     let start = stund::real::instant();
     for batch in &batches {
         worst = worst.max(model.embed_ids(batch).unwrap().worst_submit);
-        peak = peak.max(vram_mb());
+        peak = peak.max(vram_mb(b));
     }
     let s = start.elapsed().as_secs_f64();
     annall::cli_out(&format!(
@@ -134,7 +135,7 @@ fn row(name: &str, budget: usize, tuning: Tuning) {
         ids.len() as f64 / s,
         tokens as f64 / s,
         peak.saturating_sub(before),
-        peak_rss(),
+        peak_rss(b),
     )).unwrap();
     if name == "default" && budget == TOKEN_CAP {
         let rate = tokens as f64 / s;
@@ -150,54 +151,62 @@ fn row(name: &str, budget: usize, tuning: Tuning) {
 #[test]
 #[ignore = "a real GPU's row"]
 fn bench_tokens_per_s() {
-    row("default", TOKEN_CAP, Tuning::default());
-    row("default", 2048, Tuning::default());
-    row(
-        "checked",
-        TOKEN_CAP,
-        Tuning {
-            checked: true,
-            ..Default::default()
-        },
-    );
-    row(
-        "f32-weights",
-        4096,
-        Tuning {
-            f32_weights: true,
-            ..Default::default()
-        },
-    );
+    saman::entry(|b| {
+        row(b, "default", TOKEN_CAP, Tuning::default());
+        row(b, "default", 2048, Tuning::default());
+        row(
+            b,
+            "checked",
+            TOKEN_CAP,
+            Tuning {
+                checked: true,
+                ..Default::default()
+            },
+        );
+        row(
+            b,
+            "f32-weights",
+            4096,
+            Tuning {
+                f32_weights: true,
+                ..Default::default()
+            },
+        );
+    })
+    .unwrap();
 }
 
 /// Four threads, the spike's figures: 64 of the corpus's chunks, in single-chunk batches as the worker's CPU mode would.
 #[test]
 #[ignore = "a long row"]
 fn bench_cpu() {
-    let mut model = load_on(Device::Cpu { threads: 4 }, Tuning::default());
-    let texts = corpus();
-    let ids: Vec<Vec<u32>> = texts.iter().take(64).map(|t| model.encode_doc(t)).collect();
-    let tokens: usize = ids.iter().map(Vec::len).sum();
-    let start = stund::real::instant();
-    for batch in in_batches(&ids, 1) {
-        model.embed_ids(&batch).unwrap();
-    }
-    let s = start.elapsed().as_secs_f64();
-    annall::cli_out(&format!(
+    saman::entry(|b| {
+        let mut model = load_on(Device::Cpu { threads: 4 }, Tuning::default());
+        let texts = corpus(b);
+        let ids: Vec<Vec<u32>> = texts.iter().take(64).map(|t| model.encode_doc(t)).collect();
+        let tokens: usize = ids.iter().map(Vec::len).sum();
+        let start = stund::real::instant();
+        for batch in in_batches(&ids, 1) {
+            model.embed_ids(&batch).unwrap();
+        }
+        let s = start.elapsed().as_secs_f64();
+        annall::cli_out(&format!(
         "BENCH cpu threads=4 chunks={} tokens={tokens} chunks_per_s={:.2} tokens_per_s={:.0} {}",
         ids.len(),
         ids.len() as f64 / s,
         tokens as f64 / s,
-        peak_rss(),
+        peak_rss(b),
     ))
     .unwrap();
-    let rate = tokens as f64 / s;
-    query_times(&mut model, "cpu");
-    annall::cli_out(&format!("after queries {}", peak_rss())).unwrap();
-    assert!(
-        rate >= CPU_TOKENS_PER_S,
-        "{rate:.0} tokens/s under {CPU_TOKENS_PER_S}"
-    );
+        let rate = tokens as f64 / s;
+        query_times(&mut model, "cpu");
+        annall::cli_out(&format!("after queries {}", peak_rss(b))).unwrap();
+        assert!(
+            rate >= CPU_TOKENS_PER_S,
+            "{rate:.0} tokens/s under {CPU_TOKENS_PER_S}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -300,69 +309,72 @@ fn probe_client() {
 #[test]
 #[ignore = "a real GPU's row"]
 fn stall_probe() {
-    let client = || {
-        saman::spawn_thread("probe-client", |b| {
-            let spec = draugr::Spec {
-                program: std::env::current_exe().unwrap(),
-                args: ["--ignored", "--exact", "probe_client", "--nocapture"]
-                    .map(Into::into)
-                    .to_vec(),
-                env: draugr::env::build(
-                    &["PATH", "LANG", "LD_LIBRARY_PATH", stig::HOME_VAR],
-                    &["WGPU_", "MESA_", "VK_", "DRI_"],
-                    &[("HRAFN_PROBE_S", std::ffi::OsStr::new("20"))],
-                ),
-                cwd: None,
-                stdin_null: true,
-                pass_fds: Vec::new(),
-                new_session: false,
-            };
-            draugr::run(b, spec, Duration::from_secs(120)).unwrap()
-        })
-        .unwrap()
-    };
-    // The client alone, then against the embedder at each budget. The child's exit ends each round.
-    let idle = client().join().unwrap();
-    annall::cli_out(&format!(
-        "idle: {}",
-        String::from_utf8_lossy(&idle.stdout)
-            .lines()
-            .find(|l| l.starts_with("PROBE"))
-            .unwrap_or("?")
-    ))
-    .unwrap();
-    let mut model = load(Tuning::default());
-    let ids: Vec<Vec<u32>> = corpus().iter().map(|t| model.encode_doc(t)).collect();
-    for budget in [2048, 4096] {
-        let batches = in_batches(&ids, budget);
-        let child = client();
-        let mut worst = Duration::ZERO;
-        'run: loop {
-            for batch in &batches {
-                worst = worst.max(model.embed_ids(batch).unwrap().worst_submit);
-                if child.is_finished() {
-                    break 'run;
+    saman::entry(|b2| {
+        let client = || {
+            saman::spawn_thread("probe-client", |b| {
+                let spec = draugr::Spec {
+                    program: std::env::current_exe().unwrap(),
+                    args: ["--ignored", "--exact", "probe_client", "--nocapture"]
+                        .map(Into::into)
+                        .to_vec(),
+                    env: draugr::env::build(
+                        &["PATH", "LANG", "LD_LIBRARY_PATH", stig::HOME_VAR],
+                        &["WGPU_", "MESA_", "VK_", "DRI_"],
+                        &[("HRAFN_PROBE_S", std::ffi::OsStr::new("20"))],
+                    ),
+                    cwd: None,
+                    stdin_null: true,
+                    pass_fds: Vec::new(),
+                    new_session: false,
+                };
+                draugr::run(b, spec, Duration::from_secs(120)).unwrap()
+            })
+            .unwrap()
+        };
+        // The client alone, then against the embedder at each budget. The child's exit ends each round.
+        let idle = client().join().unwrap();
+        annall::cli_out(&format!(
+            "idle: {}",
+            String::from_utf8_lossy(&idle.stdout)
+                .lines()
+                .find(|l| l.starts_with("PROBE"))
+                .unwrap_or("?")
+        ))
+        .unwrap();
+        let mut model = load(Tuning::default());
+        let ids: Vec<Vec<u32>> = corpus(b2).iter().map(|t| model.encode_doc(t)).collect();
+        for budget in [2048, 4096] {
+            let batches = in_batches(&ids, budget);
+            let child = client();
+            let mut worst = Duration::ZERO;
+            'run: loop {
+                for batch in &batches {
+                    worst = worst.max(model.embed_ids(batch).unwrap().worst_submit);
+                    if child.is_finished() {
+                        break 'run;
+                    }
                 }
             }
+            let output = child.join().unwrap();
+            let line = String::from_utf8_lossy(&output.stdout);
+            let probe = line.lines().find(|l| l.starts_with("PROBE")).unwrap_or("?");
+            annall::cli_out(&format!("budget {budget}: worst submit {worst:?}; {probe}")).unwrap();
+            if budget == TOKEN_CAP {
+                let over: usize = probe
+                    .rsplit("over 16.6 ms: ")
+                    .next()
+                    .and_then(|n| n.trim().parse().ok())
+                    .expect("the probe's count of stalls over a frame");
+                let max: f64 = probe
+                    .split("max=")
+                    .nth(1)
+                    .and_then(|n| n.split_whitespace().next())
+                    .and_then(|n| n.parse().ok())
+                    .expect("the probe's worst stall");
+                assert_eq!(over, 0, "{probe} (frame {FRAME_MS} ms)");
+                assert!(max <= WORST_STALL_MS, "{probe}");
+            }
         }
-        let output = child.join().unwrap();
-        let line = String::from_utf8_lossy(&output.stdout);
-        let probe = line.lines().find(|l| l.starts_with("PROBE")).unwrap_or("?");
-        annall::cli_out(&format!("budget {budget}: worst submit {worst:?}; {probe}")).unwrap();
-        if budget == TOKEN_CAP {
-            let over: usize = probe
-                .rsplit("over 16.6 ms: ")
-                .next()
-                .and_then(|n| n.trim().parse().ok())
-                .expect("the probe's count of stalls over a frame");
-            let max: f64 = probe
-                .split("max=")
-                .nth(1)
-                .and_then(|n| n.split_whitespace().next())
-                .and_then(|n| n.parse().ok())
-                .expect("the probe's worst stall");
-            assert_eq!(over, 0, "{probe} (frame {FRAME_MS} ms)");
-            assert!(max <= WORST_STALL_MS, "{probe}");
-        }
-    }
+    })
+    .unwrap();
 }

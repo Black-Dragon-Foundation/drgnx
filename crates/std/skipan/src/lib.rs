@@ -993,7 +993,7 @@ impl Settings {
                 key,
                 &value,
             )?;
-            eitri::replace_file(&spec.path, text.as_bytes())
+            eitri::replace_file(b, &spec.path, text.as_bytes())
                 .map_err(|e| fs_error(&spec.path, e))?;
             let parsed = file::read(
                 &next.defs,

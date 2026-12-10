@@ -480,8 +480,8 @@ impl Mock {
     }
 
     /// The values of KEY in LOG, in order.
-    fn logged(&self, log: &str, key: &str) -> Vec<Value> {
-        eitri::read_string(&self.dir.join(log), 1 << 24)
+    fn logged(&self, b: &saman::Blocking, log: &str, key: &str) -> Vec<Value> {
+        eitri::read_string(b, &self.dir.join(log), 1 << 24)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())

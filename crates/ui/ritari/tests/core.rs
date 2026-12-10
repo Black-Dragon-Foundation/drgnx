@@ -17,14 +17,14 @@ struct Recorder {
 }
 
 impl Recorder {
-    fn start(profile: &Value) -> Recorder {
+    fn start(b: &saman::Blocking, profile: &Value) -> Recorder {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let socket = format!("nh-test-{}-{n}", std::process::id());
         let dir = std::env::temp_dir().join(&socket);
         std::fs::create_dir_all(&dir).unwrap();
         let profile_path = dir.join("profile.json");
-        eitri::replace_file(&profile_path, profile.to_string().as_bytes()).unwrap();
+        eitri::replace_file(b, &profile_path, profile.to_string().as_bytes()).unwrap();
         let control = dir.join("control");
         let mut child = raun::proc::TestChild::start(
             std::path::Path::new(env!("CARGO_BIN_EXE_nh-recorder")),
@@ -113,105 +113,120 @@ ignore_events!(
 
 #[test]
 fn core_ready_line_then_both_sockets() {
-    let r = Recorder::start(&six());
-    assert!(r.dir.join(&r.socket).exists());
-    assert!(r.dir.join("control").exists());
+    saman::entry(|b| {
+        let r = Recorder::start(b, &six());
+        assert!(r.dir.join(&r.socket).exists());
+        assert!(r.dir.join("control").exists());
+    })
+    .unwrap();
 }
 
 #[test]
 fn core_globals_follow_profile() {
-    let r = Recorder::start(&six());
-    let conn = r.connect();
-    let mut queue = conn.new_event_queue::<Client>();
-    let qh = queue.handle();
-    let _registry = conn.display().get_registry(&qh, ());
-    let mut client = Client::default();
-    queue.roundtrip(&mut client).unwrap();
-    let want: BTreeMap<String, u32> = [
-        ("wl_compositor", 5),
-        ("wl_shm", 1),
-        ("wl_subcompositor", 1),
-        ("wl_seat", 7),
-        ("wl_output", 4),
-        ("xdg_wm_base", 5),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v))
-    .collect();
-    assert_eq!(client.globals, want);
-    let reply = r.control(json!({"cmd": "globals"}));
-    assert_eq!(reply["ok"], true);
-    assert_eq!(reply["globals"], serde_json::to_value(&want).unwrap());
+    saman::entry(|b| {
+        let r = Recorder::start(b, &six());
+        let conn = r.connect();
+        let mut queue = conn.new_event_queue::<Client>();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let mut client = Client::default();
+        queue.roundtrip(&mut client).unwrap();
+        let want: BTreeMap<String, u32> = [
+            ("wl_compositor", 5),
+            ("wl_shm", 1),
+            ("wl_subcompositor", 1),
+            ("wl_seat", 7),
+            ("wl_output", 4),
+            ("xdg_wm_base", 5),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        assert_eq!(client.globals, want);
+        let reply = r.control(json!({"cmd": "globals"}));
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["globals"], serde_json::to_value(&want).unwrap());
+    })
+    .unwrap();
 }
 
 #[test]
 fn core_profiles_serve_a_data_device_manager() {
-    // GTK 3 adds no seat until a wl_data_device_manager is bound, and then dies on its first seat lookup
-    for p in ["sway", "mutter", "kwin"] {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("profiles/{p}.json"));
-        let profile: Value =
-            serde_json::from_str(&eitri::read_string(&path, 1 << 20).unwrap()).unwrap();
-        let r = Recorder::start(&profile);
-        let conn = r.connect();
-        let mut queue = conn.new_event_queue::<Client>();
-        let _registry = conn.display().get_registry(&queue.handle(), ());
-        let mut client = Client::default();
-        queue.roundtrip(&mut client).unwrap();
-        assert_eq!(
-            client.globals.get("wl_data_device_manager"),
-            Some(&3),
-            "{p}"
-        );
-    }
+    saman::entry(|b| {
+        // GTK 3 adds no seat until a wl_data_device_manager is bound, and then dies on its first seat lookup
+        for p in ["sway", "mutter", "kwin"] {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("profiles/{p}.json"));
+            let profile: Value =
+                serde_json::from_str(&eitri::read_string(b, &path, 1 << 20).unwrap()).unwrap();
+            let r = Recorder::start(b, &profile);
+            let conn = r.connect();
+            let mut queue = conn.new_event_queue::<Client>();
+            let _registry = conn.display().get_registry(&queue.handle(), ());
+            let mut client = Client::default();
+            queue.roundtrip(&mut client).unwrap();
+            assert_eq!(
+                client.globals.get("wl_data_device_manager"),
+                Some(&3),
+                "{p}"
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn core_commit_is_logged() {
-    let r = Recorder::start(&six());
-    let conn = r.connect();
-    let mut queue = conn.new_event_queue::<Client>();
-    let qh = queue.handle();
-    let registry = conn.display().get_registry(&qh, ());
-    let mut client = Client::default();
-    queue.roundtrip(&mut client).unwrap();
-    let compositor: wl_compositor::WlCompositor =
-        registry.bind(client.names["wl_compositor"], 5, &qh, ());
-    let shm: wl_shm::WlShm = registry.bind(client.names["wl_shm"], 1, &qh, ());
-    let file = tempfile::tempfile_in(&r.dir).unwrap();
-    file.set_len(64 * 32 * 4).unwrap();
-    let pool = shm.create_pool(file.as_fd(), 64 * 32 * 4, &qh, ());
-    let buffer = pool.create_buffer(0, 64, 32, 256, wl_shm::Format::Argb8888, &qh, ());
-    let surface = compositor.create_surface(&qh, ());
-    surface.attach(Some(&buffer), 0, 0);
-    surface.damage(0, 0, 64, 32);
-    surface.commit();
-    queue.roundtrip(&mut client).unwrap();
-    let reply = r.control(json!({"cmd": "log", "since": 0}));
-    assert_eq!(reply["ok"], true);
-    let commits = reply["commits"].as_array().unwrap();
-    assert_eq!(commits.len(), 1, "{reply}");
-    let c = &commits[0];
-    assert_eq!(c["buffer"]["w"], 64);
-    assert_eq!(c["buffer"]["h"], 32);
-    assert_eq!(c["buffer"]["stride"], 256);
-    assert_eq!(
-        c["damage"],
-        json!([{"kind": "surface", "rect": [0, 0, 64, 32]}])
-    );
-    assert_eq!(c["role"], "none");
-    assert_eq!(c["seq"], 1);
-    assert_eq!(reply["next"], 2);
-    let later = r.control(json!({"cmd": "log", "since": 2}));
-    assert_eq!(later["commits"], json!([]));
+    saman::entry(|b| {
+        let r = Recorder::start(b, &six());
+        let conn = r.connect();
+        let mut queue = conn.new_event_queue::<Client>();
+        let qh = queue.handle();
+        let registry = conn.display().get_registry(&qh, ());
+        let mut client = Client::default();
+        queue.roundtrip(&mut client).unwrap();
+        let compositor: wl_compositor::WlCompositor =
+            registry.bind(client.names["wl_compositor"], 5, &qh, ());
+        let shm: wl_shm::WlShm = registry.bind(client.names["wl_shm"], 1, &qh, ());
+        let file = tempfile::tempfile_in(&r.dir).unwrap();
+        file.set_len(64 * 32 * 4).unwrap();
+        let pool = shm.create_pool(file.as_fd(), 64 * 32 * 4, &qh, ());
+        let buffer = pool.create_buffer(0, 64, 32, 256, wl_shm::Format::Argb8888, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage(0, 0, 64, 32);
+        surface.commit();
+        queue.roundtrip(&mut client).unwrap();
+        let reply = r.control(json!({"cmd": "log", "since": 0}));
+        assert_eq!(reply["ok"], true);
+        let commits = reply["commits"].as_array().unwrap();
+        assert_eq!(commits.len(), 1, "{reply}");
+        let c = &commits[0];
+        assert_eq!(c["buffer"]["w"], 64);
+        assert_eq!(c["buffer"]["h"], 32);
+        assert_eq!(c["buffer"]["stride"], 256);
+        assert_eq!(
+            c["damage"],
+            json!([{"kind": "surface", "rect": [0, 0, 64, 32]}])
+        );
+        assert_eq!(c["role"], "none");
+        assert_eq!(c["seq"], 1);
+        assert_eq!(reply["next"], 2);
+        let later = r.control(json!({"cmd": "log", "since": 2}));
+        assert_eq!(later["commits"], json!([]));
+    })
+    .unwrap();
 }
 
 #[test]
 fn core_quit_exits_zero() {
-    let mut r = Recorder::start(&six());
-    let reply = r.control(json!({"cmd": "quit"}));
-    assert_eq!(reply["ok"], true);
-    let status = r.child.wait().unwrap();
-    assert_eq!(status.code(), Some(0));
-    assert!(!r.dir.join(&r.socket).exists());
-    assert!(!r.dir.join("control").exists());
+    saman::entry(|b| {
+        let mut r = Recorder::start(b, &six());
+        let reply = r.control(json!({"cmd": "quit"}));
+        assert_eq!(reply["ok"], true);
+        let status = r.child.wait().unwrap();
+        assert_eq!(status.code(), Some(0));
+        assert!(!r.dir.join(&r.socket).exists());
+        assert!(!r.dir.join("control").exists());
+    })
+    .unwrap();
 }

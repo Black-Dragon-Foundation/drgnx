@@ -31,9 +31,9 @@ impl Hub {
             winsize(40, 4, (0, 0)),
         )
         .unwrap();
-        let t = saman::spawn_thread("hub-loop", move |_b| {
-            let w = Worker::new(&Opts::default()).expect("engine");
-            run(w, pty, Some(ctl), None)
+        let t = saman::spawn_thread("hub-loop", move |b| {
+            let w = Worker::new(b, &Opts::default()).expect("engine");
+            run(b, w, pty, Some(ctl), None)
         })
         .unwrap();
         hub.set_read_timeout(Some(Duration::from_millis(200)))
@@ -176,9 +176,9 @@ fn the_socket_is_private_and_another_uid_is_dropped() {
         winsize(40, 4, (0, 0)),
     )
     .unwrap();
-    let t = saman::spawn_thread("path-loop", move |_b| {
-        let w = Worker::new(&Opts::default()).expect("engine");
-        run(w, pty, None, Some(l))
+    let t = saman::spawn_thread("path-loop", move |b| {
+        let w = Worker::new(b, &Opts::default()).expect("engine");
+        run(b, w, pty, None, Some(l))
     })
     .unwrap();
     let me = UnixStream::connect(&socket).unwrap();

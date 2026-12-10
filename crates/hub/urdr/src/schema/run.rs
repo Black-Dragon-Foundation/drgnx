@@ -42,10 +42,10 @@ fn settle(conn: &Connection, cfg: Cfg) -> Result<()> {
 
 /// The file at PATH made whole at the target. A file another opener made first is opened as it is (`Error::Refused` from
 /// the manager means "not empty").
-fn make_file(s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
+fn make_file(b: &saman::Blocking, s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
     if !path.exists() {
         // a taken name is fine: another opener made it first
-        eitri::create_new(path, cfg.file_mode)?;
+        eitri::create_new(b, path, cfg.file_mode)?;
     }
     let mut conn = rw_conn(path, cfg.busy)?;
     settle(&conn, cfg)?;
@@ -75,7 +75,7 @@ pub(super) fn open_with(
             cfg,
         };
         let done = match decision {
-            Decision::Make => match make_file(s, path, cfg) {
+            Decision::Make => match make_file(b, s, path, cfg) {
                 Ok(conn) => (Some(conn), Opened::Fresh),
                 Err(Error::Refused(_)) if attempt == 0 => continue,
                 Err(e) => return Err(e),
@@ -123,7 +123,7 @@ pub(super) fn reset(
     let probe = policy::probe(s, path)?;
     let (from, aside) = match &probe {
         Probe::Missing | Probe::Empty => {
-            let conn = make_file(s, path, cfg)?;
+            let conn = make_file(b, s, path, cfg)?;
             return Ok((conn, Opened::Fresh));
         }
         Probe::Found { number, .. } => (*number, false),
@@ -406,7 +406,7 @@ fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
             _ => {}
         }
     }
-    let conn = make_file(s, path, cfg)?;
+    let conn = make_file(b, s, path, cfg)?;
     let note = serde_json::json!({
         "from": from,
         "why": format!("{why:?}"),

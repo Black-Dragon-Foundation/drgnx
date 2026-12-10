@@ -70,7 +70,12 @@ pub fn write_reply(state: &State, stream: &UnixStream, reply: &Value) {
 }
 
 /// Run one command line; returns the reply, or None when the reply comes later (`ping`).
-pub fn handle(state: &mut State, line: &str, stream: &UnixStream) -> Option<Value> {
+pub fn handle(
+    b: &saman::Blocking,
+    state: &mut State,
+    line: &str,
+    stream: &UnixStream,
+) -> Option<Value> {
     let req: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => return Some(err(format!("bad JSON: {e}"))),
@@ -94,7 +99,7 @@ pub fn handle(state: &mut State, line: &str, stream: &UnixStream) -> Option<Valu
         return Some(reply);
     }
     Some(match cmd {
-        "snapshot" => crate::render::snapshot(state, &req),
+        "snapshot" => crate::render::snapshot(b, state, &req),
         "configure" => crate::shell::configure(state, &req),
         "close" => crate::shell::close(state, &req),
         "decoration" => crate::shell::decoration(state, &req),
@@ -128,7 +133,7 @@ pub fn handle(state: &mut State, line: &str, stream: &UnixStream) -> Option<Valu
             let commits: Vec<&crate::log::Commit> = state.log.since(since).collect();
             json!({"ok": true, "next": state.log.next_seq(), "commits": commits, "restarts": state.log.restarts()})
         }
-        "restart" | "restart_up" | "connections" => crate::restart::command(state, cmd, &req),
+        "restart" | "restart_up" | "connections" => crate::restart::command(b, state, cmd, &req),
         // buffers whose bytes changed between their attach and their release, released in commit `since` or later
         "held_buffer_writes" => {
             let since = req.get("since").and_then(Value::as_u64).unwrap_or(0);

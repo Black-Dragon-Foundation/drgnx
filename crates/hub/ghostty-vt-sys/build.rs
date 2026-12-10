@@ -21,7 +21,10 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
     if env::var_os("CARGO_FEATURE_GHOSTTY").is_none() {
         return Ok(());
     }
-    let pin = Pin::read(&PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("pin.toml"));
+    let pin = Pin::read(
+        b,
+        &PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("pin.toml"),
+    );
     annall::cli_out(&format!(
         "cargo:rustc-env=GHOSTTY_VT_PIN_VERSION={}",
         pin.version
@@ -55,7 +58,7 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
         zig_target()
     );
     if prefix.join("lib/libghostty-vt.a").is_file()
-        && eitri::read_string(&stamp, 4096).ok().as_deref() == Some(&want)
+        && eitri::read_string(b, &stamp, 4096).ok().as_deref() == Some(&want)
     {
         link(&prefix.join("lib"))?;
         return Ok(());
@@ -146,7 +149,7 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
         "zig build left no libghostty-vt.a in {}",
         prefix.display()
     );
-    eitri::replace_file(&stamp, want.as_bytes())?;
+    eitri::replace_file(b, &stamp, want.as_bytes())?;
     link(&prefix.join("lib"))
 }
 
@@ -235,8 +238,8 @@ struct Pin {
 }
 
 impl Pin {
-    fn read(path: &Path) -> Pin {
-        let text = eitri::read_string(path, 1 << 20).unwrap();
+    fn read(b: &saman::Blocking, path: &Path) -> Pin {
+        let text = eitri::read_string(b, path, 1 << 20).unwrap();
         let (mut section, mut version, mut zig) = (String::new(), String::new(), String::new());
         let (mut source, mut deps) = (
             (String::new(), String::new()),

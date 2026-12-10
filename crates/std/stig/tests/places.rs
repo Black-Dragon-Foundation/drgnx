@@ -49,25 +49,32 @@ fn os_release_parses_quotes_and_id_like() {
 
 #[test]
 fn os_release_follows_the_link() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    std::fs::create_dir_all(root.join("etc")).unwrap();
-    std::fs::create_dir_all(root.join("usr/lib")).unwrap();
-    eitri::replace_file(&root.join("usr/lib/os-release"), ARCH.as_bytes()).unwrap();
-    std::os::unix::fs::symlink("../usr/lib/os-release", root.join("etc/os-release")).unwrap();
-    assert_eq!(places::os_release_in(root).unwrap().id, "arch", "the link");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+        eitri::replace_file(b, &root.join("usr/lib/os-release"), ARCH.as_bytes()).unwrap();
+        std::os::unix::fs::symlink("../usr/lib/os-release", root.join("etc/os-release")).unwrap();
+        assert_eq!(
+            places::os_release_in(b, root).unwrap().id,
+            "arch",
+            "the link"
+        );
 
-    // with no `etc/os-release`, `usr/lib/os-release` answers
-    std::fs::remove_file(root.join("etc/os-release")).unwrap();
-    assert_eq!(places::os_release_in(root).unwrap().id, "arch");
+        // with no `etc/os-release`, `usr/lib/os-release` answers
+        std::fs::remove_file(root.join("etc/os-release")).unwrap();
+        assert_eq!(places::os_release_in(b, root).unwrap().id, "arch");
 
-    // a plain file in `etc` wins over `usr/lib`
-    eitri::replace_file(&root.join("etc/os-release"), NIXOS.as_bytes()).unwrap();
-    assert_eq!(places::os_release_in(root).unwrap().id, "nixos");
+        // a plain file in `etc` wins over `usr/lib`
+        eitri::replace_file(b, &root.join("etc/os-release"), NIXOS.as_bytes()).unwrap();
+        assert_eq!(places::os_release_in(b, root).unwrap().id, "nixos");
 
-    let empty = tempfile::tempdir().unwrap();
-    let e = places::os_release_in(empty.path()).unwrap_err();
-    assert_eq!(e.kind(), villa::Kind::NotFound);
+        let empty = tempfile::tempdir().unwrap();
+        let e = places::os_release_in(b, empty.path()).unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::NotFound);
+    })
+    .unwrap();
 }
 
 #[test]
