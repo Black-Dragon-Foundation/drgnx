@@ -450,7 +450,7 @@ mod tests {
             for found in [19_u32, 99] {
                 let dir = tempfile::tempdir().unwrap();
                 let file = dir.path().join("work.db");
-                make_file(&file).unwrap();
+                make_file(b, &file).unwrap();
                 let c = Connection::open(&file).unwrap();
                 c.execute("update kv set value = ?1 where key = 'schema'", [found])
                     .unwrap();
@@ -473,7 +473,7 @@ mod tests {
             }
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            make_file(&file).unwrap();
+            make_file(b, &file).unwrap();
             let before = urdr::meta(&Connection::open(&file).unwrap(), "instance").unwrap();
             let rule = open_rule(b, &file);
             let mut conn = Connection::open(&file).unwrap();

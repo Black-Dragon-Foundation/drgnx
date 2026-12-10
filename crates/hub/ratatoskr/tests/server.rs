@@ -170,11 +170,11 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
         // a stale lock file naming a live process nobody holds: not running, and the process lives
         let mut sleeper = Command::new("sleep")
             .arg("60")
-            .spawn(Io::Inherit, Io::Inherit, Io::Inherit)
+            .spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)
             .unwrap();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         // private, as a hub makes it (stop refuses a directory open to others)
-        paths::private_dir(socket.parent().unwrap()).unwrap();
+        paths::private_dir(b, socket.parent().unwrap()).unwrap();
         eitri::fs::write(
             b,
             paths::lock_path(&socket),

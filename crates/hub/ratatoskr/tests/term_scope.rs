@@ -79,8 +79,8 @@ fn a_hub_that_opens_one_terminal() {
     })
 }
 
-fn the_record(dir: &Path) -> Record {
-    let mut all = registry::read_all(&dir.join("term"));
+fn the_record(b: &saman::Blocking, dir: &Path) -> Record {
+    let mut all = registry::read_all(b, &dir.join("term"));
     assert_eq!(all.len(), 1, "one terminal recorded: {all:?}");
     all.remove(0)
 }

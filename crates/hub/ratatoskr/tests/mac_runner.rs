@@ -138,7 +138,7 @@ struct Hub {
 }
 
 impl Hub {
-    fn new(dir: &Path) -> Hub {
+    fn new(b: &saman::Blocking, dir: &Path) -> Hub {
         let bundle = std::env::var("DRGNX_TEST_MAC_BUNDLE")
             .expect("DRGNX_TEST_MAC_BUNDLE: the lane sets it");
         let bundles = dir.join("bundles");
@@ -149,7 +149,7 @@ impl Hub {
         let (q, events) = Queue::for_test(QueueCfg {
             hub_id: "hub-mac-ci".into(),
             exec_root: dir.join("exec"),
-            local: LocalRunner::new(Admission::Fixed(1), dir),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("runtime.db"),
         });
         let reg = Registry::new(Cfg {

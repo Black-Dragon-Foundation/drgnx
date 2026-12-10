@@ -82,7 +82,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(device: &str, extra: &[&str]) -> Worker {
+    fn start(b2: &saman::Blocking, device: &str, extra: &[&str]) -> Worker {
         let cache = tempfile::tempdir().unwrap();
         let mut child = Command::new(exe())
             .arg("embed-worker")
@@ -92,7 +92,7 @@ impl Worker {
             .arg("--device-cache")
             .arg(cache.path().join("device.json"))
             .args(extra)
-            .spawn(Io::Pipe, Io::Pipe, Io::Inherit)
+            .spawn(b2, Io::Pipe, Io::Pipe, Io::Inherit)
             .unwrap();
         let stdin = child.stdin.take();
         let out = child.stdout.take().unwrap();
@@ -1186,7 +1186,7 @@ fn a_commit_no_event_told_of_is_in_the_next_answer() {
             let v = p.view_for(&trees[0], false).await.unwrap();
             assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
             assert!(v.fresh.exact(), "{:?}", v.fresh);
-            assert_eq!(v.fresh.at, hrafn::stamp::of_root(&trees[0]).head);
+            assert_eq!(v.fresh.at, hrafn::stamp::of_root(b, &trees[0]).head);
         })
     })
     .unwrap()
@@ -1260,7 +1260,7 @@ fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
             let v = p.view_for(&f.root, false).await.unwrap();
             assert!(base_names(&p).await.contains(&"new-base-fn".to_string()));
             assert!(v.fresh.exact(), "{:?}", v.fresh);
-            assert_eq!(v.fresh.base, hrafn::stamp::of_root(&f.root).head);
+            assert_eq!(v.fresh.base, hrafn::stamp::of_root(b, &f.root).head);
         })
     })
     .unwrap()

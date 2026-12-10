@@ -36,10 +36,10 @@ fn block_workers(socket: &Path, ms: u64) {
 }
 
 /// The control socket's `status` once both canaries read as stale, and how long that answer took.
-fn stale_status(ctl: &Path) -> (Value, Duration) {
+fn stale_status(b2: &saman::Blocking, ctl: &Path) -> (Value, Duration) {
     skuld::wait_until("both canaries read as stale", 30, || {
         let began = stund::real::instant();
-        let s = ask(ctl, "status", Duration::from_secs(5)).ok()?;
+        let s = ask(b2, ctl, "status", Duration::from_secs(5)).ok()?;
         let took = began.elapsed();
         let stale = s["beats"]
             .as_array()?
@@ -62,10 +62,10 @@ fn status_answers_while_every_worker_is_blocked() {
         assert_eq!(status["stalled"], json!(true), "{status}");
         assert_eq!(status["ready"], json!(true));
         let ping_began = stund::real::instant();
-        let pong = ask(&ctl, "ping", Duration::from_secs(5)).unwrap();
+        let pong = ask(b, &ctl, "ping", Duration::from_secs(5)).unwrap();
         assert!(ping_began.elapsed() < ANSWER_WITHIN);
         assert_eq!(pong["pong"], json!(true));
-        let health = ask(&ctl, "health", Duration::from_secs(5)).unwrap();
+        let health = ask(b, &ctl, "health", Duration::from_secs(5)).unwrap();
         assert_eq!(health["ok"], json!(false), "{health}");
         hub.end(b);
     })
@@ -99,7 +99,7 @@ fn forced_restart_drains_stores_and_reaps_groups() {
         let group = answer["result"]["pid"].as_u64().expect("a pid") as u32;
         assert!(!gone(b, group), "the group runs");
         let asked = stund::real::instant();
-        ask(&ctl, "restart", Duration::from_secs(5)).unwrap();
+        ask(b, &ctl, "restart", Duration::from_secs(5)).unwrap();
         let status = hub.wait_exit();
         // 10 s for the orderly stop, 5 s for the drains, and the process groups
         assert_eq!(status.code(), Some(75), "{status:?}");
@@ -140,7 +140,7 @@ fn control_socket_accepts_at_the_fd_limit() {
         let limit = answer["result"]["limit"].as_u64().expect("a limit");
         // the control thread has read the new limit
         skuld::wait_until("status shows the new limit", 30, || {
-            let s = ask(&ctl, "status", Duration::from_secs(5)).ok()?;
+            let s = ask(b, &ctl, "status", Duration::from_secs(5)).ok()?;
             (s["fd_limit"] == json!(limit)).then_some(s)
         });
         // the hub opens every descriptor the limit allows: no `accept` can succeed any more
@@ -148,7 +148,7 @@ fn control_socket_accepts_at_the_fd_limit() {
         let (answer, _) = c.answer(2);
         assert!(answer["result"]["exhausted"].is_u64(), "{answer}");
         // and the control socket still answers: the reserve's descriptor is the client's
-        let status = ask(&ctl, "status", Duration::from_secs(5)).unwrap();
+        let status = ask(b, &ctl, "status", Duration::from_secs(5)).unwrap();
         assert_eq!(status["fd_limit"], json!(limit), "{status}");
         assert_eq!(status["ready"], json!(true), "{status}");
         hub.end(b);
@@ -175,13 +175,13 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn start(root: &Root) -> Bridge {
+    fn start(b2: &saman::Blocking, root: &Root) -> Bridge {
         let mut child = Command::new(BIN)
             .args(["mcp-bridge", "--outside", "--kind", "test"])
             .env_clear()
             .envs(root.vars())
             .current_dir(root.dir.path())
-            .spawn(Io::Pipe, Io::Pipe, Io::Inherit)
+            .spawn(b2, Io::Pipe, Io::Pipe, Io::Inherit)
             .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -334,11 +334,11 @@ fn a_task_dump_that_holds_the_runtime_is_the_hubs_own_work_and_no_stall() {
         c.send(json!({"id": 1, "method": "__test_dump_hold", "params": {"ms": 1500}}));
         let (answer, _) = c.answer(1);
         assert_eq!(answer["result"], json!(true), "{answer}");
-        let asked = ask(&ctl, "stacks", Duration::from_secs(5)).unwrap();
+        let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
         let path = asked["path"].as_str().expect("a path").to_owned();
         // while the dump holds the worker: the hold is shown, with its cause and age, and the hub is not stalled
         let during = skuld::wait_until("the hold is shown", 30, || {
-            let s = ask(&ctl, "status", Duration::from_secs(5)).ok()?;
+            let s = ask(b, &ctl, "status", Duration::from_secs(5)).ok()?;
             (s["own_work"]["now"]["cause"] == json!("task dump")).then_some(s)
         });
         assert!(during["own_work"]["now"]["age_ms"].is_u64(), "{during}");
@@ -346,7 +346,7 @@ fn a_task_dump_that_holds_the_runtime_is_the_hubs_own_work_and_no_stall() {
         let text = dump_text(b, &path);
         // the part shows the hold and its count too (the dump is written while the hold lasts or just after)
         assert!(text.contains("== own work =="), "{text}");
-        let after = ask(&ctl, "status", Duration::from_secs(5)).unwrap();
+        let after = ask(b, &ctl, "status", Duration::from_secs(5)).unwrap();
         assert_eq!(after["own_work"]["holds"]["task dump"], json!(1), "{after}");
         assert_eq!(after["stalled"], json!(false), "{after}");
         assert_eq!(after["hang_restarts_in_the_last_hour"], json!(0), "{after}");
@@ -364,13 +364,13 @@ fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
         let (hub, socket, ctl) = started(b, &root);
         block_workers(&socket, 6000);
         stale_status(&ctl);
-        let asked = ask(&ctl, "stacks", Duration::from_secs(5)).unwrap();
+        let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
         let text = dump_text(b, asked["path"].as_str().expect("a path"));
         if cfg!(target_os = "linux") {
             assert!(text.contains("== runtime tasks ==\nnot run:"), "{text}");
             assert!(text.contains("test:block"), "{text}");
         }
-        let status = ask(&ctl, "status", Duration::from_secs(5)).unwrap();
+        let status = ask(b, &ctl, "status", Duration::from_secs(5)).unwrap();
         assert_eq!(status["stalled"], json!(true), "{status}");
         assert_eq!(status["own_work"]["holds"], json!({}), "{status}");
         hub.end(b);

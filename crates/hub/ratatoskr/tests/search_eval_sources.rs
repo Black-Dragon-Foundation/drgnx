@@ -40,14 +40,14 @@ impl Drop for Server {
 }
 
 impl Server {
-    fn start(dir: &Path, name: &str) -> Server {
+    fn start(b: &saman::Blocking, dir: &Path, name: &str) -> Server {
         let log = dir.join(format!("{name}.log"));
         let mut child = Command::new(mock_bin())
             .args(["embed", "--dims", "8", "--log"])
             .arg(&log)
             .arg("--parent")
             .arg(std::process::id().to_string())
-            .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
+            .spawn(b, Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())

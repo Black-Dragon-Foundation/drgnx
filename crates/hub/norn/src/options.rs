@@ -650,12 +650,12 @@ mod tests {
         );
     }
 
-    fn table() -> Value {
+    fn table(b: &saman::Blocking) -> Value {
         // eitri refuses a link in any component of a path: the checkout's own are resolved first
         let path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
             .unwrap()
             .join("../../../test/fixtures/settings-deny.json");
-        serde_json::from_str(&eitri::read_string(&path, 1 << 20).unwrap()).unwrap()
+        serde_json::from_str(&eitri::read_string(b, &path, 1 << 20).unwrap()).unwrap()
     }
 
     fn strings(v: &Value) -> Vec<&str> {

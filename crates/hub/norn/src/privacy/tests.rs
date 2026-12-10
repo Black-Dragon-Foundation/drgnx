@@ -8,8 +8,8 @@ use crate::store::CoordDb;
 const CANARY: &str = "CANARY-9b-reading-4k2q";
 
 /// TEXT as the file at PATH, written through eitri.
-fn put_file(path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
-    eitri::replace_file(path.as_ref(), text.as_ref()).unwrap();
+fn put_file(b: &saman::Blocking, path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
+    eitri::replace_file(b, path.as_ref(), text.as_ref()).unwrap();
 }
 
 /// The test seam where [`apply`] reads what the list denies: a test learns that the revoke got there.
@@ -586,39 +586,42 @@ fn a_put_in_the_writer_during_a_revoke_is_excised() {
 
 #[test]
 fn the_applied_list_is_only_written_here() {
-    // no other source names the key
-    // eitri refuses a link in any component of a path: the checkout's own are resolved first
-    let manifest = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
-    let crates = manifest.parent().unwrap();
-    let here = manifest.join("src/privacy.rs");
-    let mut stack = vec![crates.to_path_buf()];
-    let mut others = Vec::new();
-    while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() && p.file_name().is_some_and(|n| n != "target") {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs")
-                && p != here
-                && eitri::read_string(&p, 16 << 20).is_ok_and(|t| t.contains(APPLIED_KEY))
-            {
-                others.push(p);
+    saman::entry(|b| {
+        // no other source names the key
+        // eitri refuses a link in any component of a path: the checkout's own are resolved first
+        let manifest = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let crates = manifest.parent().unwrap();
+        let here = manifest.join("src/privacy.rs");
+        let mut stack = vec![crates.to_path_buf()];
+        let mut others = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() && p.file_name().is_some_and(|n| n != "target") {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && p != here
+                    && eitri::read_string(b, &p, 16 << 20).is_ok_and(|t| t.contains(APPLIED_KEY))
+                {
+                    others.push(p);
+                }
             }
         }
-    }
-    assert!(others.is_empty(), "{others:?} name {APPLIED_KEY}");
-    // and the store's guard keeps every class but the user's from the key
-    let mut g = Guard::default();
-    crate::grants::register(&mut g);
-    for class in [Class::Agent, Class::Ext, Class::System] {
+        assert!(others.is_empty(), "{others:?} name {APPLIED_KEY}");
+        // and the store's guard keeps every class but the user's from the key
+        let mut g = Guard::default();
+        crate::grants::register(&mut g);
+        for class in [Class::Agent, Class::Ext, Class::System] {
+            assert_eq!(
+                guard::check_key(&g, &TxMeta::new("x", class, "t"), APPLIED_KEY),
+                Err(WriteError::Refused(PRIVACY_IS_THE_USERS.into()))
+            );
+        }
         assert_eq!(
-            guard::check_key(&g, &TxMeta::new("x", class, "t"), APPLIED_KEY),
-            Err(WriteError::Refused(PRIVACY_IS_THE_USERS.into()))
+            guard::check_key(&g, &meta(), APPLIED_KEY),
+            Ok(()),
+            "the user's"
         );
-    }
-    assert_eq!(
-        guard::check_key(&g, &meta(), APPLIED_KEY),
-        Ok(()),
-        "the user's"
-    );
+    })
+    .unwrap();
 }

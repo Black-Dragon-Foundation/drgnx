@@ -1067,6 +1067,7 @@ fn stdio_serves_the_same_tools() {
                 .arg(&proj)
                 .envs(root.vars())
                 .spawn(
+                    b,
                     ratatoskr::proc::Io::Pipe,
                     ratatoskr::proc::Io::Pipe,
                     ratatoskr::proc::Io::Inherit,

@@ -1163,7 +1163,7 @@ pub(crate) mod tests {
             let before = repo_of_ref(b, &alpha);
             assert_eq!(before.slug, "alpha");
             let beta = base.path().join("beta");
-            eitri::rename_dir(&alpha, &beta).unwrap();
+            eitri::rename_dir(b, &alpha, &beta).unwrap();
             let after = repo_of_ref(b, &beta);
             assert_eq!(after.slug, "beta");
             assert_eq!(after.look.roots, before.look.roots);
@@ -1406,7 +1406,7 @@ pub(crate) mod tests {
             let d = tempfile::tempdir().unwrap();
             let dir = repo(b, d.path(), "r", Some(1_000_000_000));
             let slow = d.path().join("slow-git");
-            hlaup::write(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
+            hlaup::write(b, &slow, "#!/bin/sh\nsleep 5\n").unwrap();
             // the error names the 300 ms bound it gave up at: the first call, not the sleep's 5 s
             let r = resolve_by(&dir, |d, a| {
                 git_at(b, &slow, d, a, Duration::from_millis(300))
@@ -1421,7 +1421,7 @@ pub(crate) mod tests {
             );
             // a git that answers "no" is a folder that is not a repository: no project here, a path-keyed one for the door
             let no = d.path().join("no-git");
-            hlaup::write(&no, "#!/bin/sh\nexit 128\n").unwrap();
+            hlaup::write(b, &no, "#!/bin/sh\nexit 128\n").unwrap();
             assert!(
                 resolve_by(&dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5)))
                     .unwrap()
@@ -1518,13 +1518,13 @@ pub(crate) mod tests {
                 assert!(a.id.starts_with('p') && a.id.len() == 13, "{}", a.id);
                 assert_eq!(door.identify(&dir).await.unwrap().id, a.id);
                 let moved = base.path().join("moved");
-                eitri::rename_dir(&dir, &moved).unwrap();
+                eitri::rename_dir_async(&dir, &moved).await.unwrap();
                 assert_eq!(
                     door.identify(&moved).await.unwrap().id,
                     a.id,
                     "a moved checkout keeps its project"
                 );
-                eitri::rename_dir(&moved, &dir).unwrap();
+                eitri::rename_dir_async(&moved, &dir).await.unwrap();
                 let p = door.identify(&plain).await.unwrap();
                 assert_eq!(p.state, State::Provisional(Why::NoGit));
                 assert_ne!(p.id, a.id);

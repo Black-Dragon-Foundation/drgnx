@@ -77,7 +77,7 @@ struct Outcome {
 
 /// Run the helper with `spec_fd` at 3 and a status pipe at 4, `cmd` after `--`. The process group (if the helper led
 /// one) is killed once the helper's process is gone, so a relay left behind does not outlive the test.
-fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
+fn run_fd(b2: &saman::Blocking, spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
     let (rd, wr) = inner::status_pipe().unwrap();
     let (program, args): (&str, Vec<&str>) = if o.bare {
         (cmd[0], cmd[1..].to_vec())
@@ -128,7 +128,7 @@ fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
         inherit_group: !o.pgroup && !o.setsid,
         ..draugr::Opts::default()
     };
-    let mut child = draugr::spawn_std(&spec, &opts).unwrap();
+    let mut child = draugr::spawn_std(b2, &spec, &opts).unwrap();
     drop(spec);
     let mut out = child.stdout.take().unwrap();
     let out = saman::spawn_thread("sandbox-inner-out", move |_b| {
@@ -165,8 +165,8 @@ fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
     }
 }
 
-fn run(spec: &InnerSpec, cmd: &[&str], o: Opts) -> Outcome {
-    run_fd(inner::spec_memfd(spec).unwrap(), cmd, o)
+fn run(b: &saman::Blocking, spec: &InnerSpec, cmd: &[&str], o: Opts) -> Outcome {
+    run_fd(inner::spec_memfd(b, spec).unwrap(), cmd, o)
 }
 
 fn refusal(o: &Outcome) -> &Refusal {
@@ -705,6 +705,7 @@ fn a_reduced_run_end_to_end() {
             p = listener.local_addr().unwrap().port()
         );
         let run = reduced::prepare(
+            b,
             &inner,
             Path::new(HELPER),
             &["sandbox-inner".into()],

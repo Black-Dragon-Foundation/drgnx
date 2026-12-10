@@ -48,14 +48,18 @@ fn every_test_file_is_a_module_here_or_a_declared_binary() {
 }
 
 /// TEXT as the file at PATH, written through eitri (the files standard); the test's failure otherwise.
-pub(crate) fn put_file(path: impl AsRef<std::path::Path>, text: impl AsRef<[u8]>) {
-    eitri::replace_file(path.as_ref(), text.as_ref()).unwrap();
+pub(crate) fn put_file(
+    b: &saman::Blocking,
+    path: impl AsRef<std::path::Path>,
+    text: impl AsRef<[u8]>,
+) {
+    eitri::replace_file(b, path.as_ref(), text.as_ref()).unwrap();
 }
 
 /// The text of the file at PATH, read through eitri (a regular file, no link in the path); the test's failure
 /// otherwise.
-pub(crate) fn read_file(path: impl AsRef<std::path::Path>) -> String {
-    eitri::read_string(path.as_ref(), 16 << 20).unwrap()
+pub(crate) fn read_file(b: &saman::Blocking, path: impl AsRef<std::path::Path>) -> String {
+    eitri::read_string(b, path.as_ref(), 16 << 20).unwrap()
 }
 
 /// The repository's `test/fixtures`, its checkout's own links resolved first (eitri refuses a link in any component).

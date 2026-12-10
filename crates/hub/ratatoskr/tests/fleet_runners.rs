@@ -173,6 +173,7 @@ fn serve(runner: &str, root: &str, prefix: &str, hub: &str) -> (Channels, ratato
 
 /// [`serve`] with EXTRA options after the usual ones.
 fn serve_with(
+    b: &saman::Blocking,
     runner: &str,
     root: &str,
     prefix: &str,
@@ -184,7 +185,7 @@ fn serve_with(
             .arg(format!(
                 "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated {extra}"
             ))
-            .spawn_piped()
+            .spawn_piped(b)
             .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
@@ -297,6 +298,7 @@ async fn drive_at<T>(
 /// A queue on a temporary folder whose one local slot JOB holds, and runner r1 (serve in ROOT) added with IMAGE for its
 /// health check's canary.
 fn queue_with_r1(
+    b: &saman::Blocking,
     dir: &std::path::Path,
     root: &str,
     prefix: &str,
@@ -310,7 +312,7 @@ fn queue_with_r1(
     let (q, events) = Queue::for_test(QueueCfg {
         hub_id: hub.into(),
         exec_root: dir.to_path_buf(),
-        local: LocalRunner::new(Admission::Fixed(1), dir),
+        local: LocalRunner::new(b, Admission::Fixed(1), dir),
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -517,7 +519,7 @@ mod queue {
                 let (q, mut events) = Queue::for_test(QueueCfg {
                     hub_id: hub.into(),
                     exec_root: dir.path().to_path_buf(),
-                    local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                     store: dir.path().join("runtime.db"),
                 });
                 q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -652,7 +654,7 @@ mod drill {
                 let (q, mut events) = Queue::for_test(QueueCfg {
                     hub_id: hub.into(),
                     exec_root: dir.path().to_path_buf(),
-                    local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                     store: dir.path().join("runtime.db"),
                 });
                 q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -968,7 +970,7 @@ mod watchdog {
             let (q, mut events) = Queue::for_test(QueueCfg {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
-                local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+                local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
             });
             // this machine's one slot is taken, so the requeued job has nowhere to go

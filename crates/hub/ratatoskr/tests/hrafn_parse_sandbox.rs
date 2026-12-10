@@ -58,9 +58,9 @@ impl Fx {
     }
 }
 
-fn launcher(fx: &Fx) -> Sandboxed {
+fn launcher(b: &saman::Blocking, fx: &Fx) -> Sandboxed {
     let bin = PathBuf::from(BIN);
-    let sb = Sandbox::detect(Tier::Full, ratatoskr::sandbox::helper_at(&bin), None)
+    let sb = Sandbox::detect(b, Tier::Full, ratatoskr::sandbox::helper_at(&bin), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
     Sandboxed::new(sb, ratatoskr::sandbox::context(&fx.env()), bin)
 }
@@ -303,7 +303,7 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
     saman::entry(|b| {
         let fx = Fx::new();
         let bin = PathBuf::from(BIN);
-        let Ok(sb) = Sandbox::detect(Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None)
+        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None)
         else {
             annall::err_line("SKIP: no reduced tier here");
             return;

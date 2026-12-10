@@ -90,8 +90,8 @@ impl Fx {
     }
 
     /// An empty `work.db`, made whole.
-    fn fresh(&self) {
-        norn::schema::make_file(&self.db()).unwrap();
+    fn fresh(&self, b: &saman::Blocking) {
+        norn::schema::make_file(b, &self.db()).unwrap();
     }
 
     /// Every file under `HOME/org` with its bytes and time: the hub writes none of them.

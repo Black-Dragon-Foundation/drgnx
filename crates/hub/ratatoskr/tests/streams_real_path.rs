@@ -94,7 +94,7 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
             // the editor, the journal's one writer, types
             let w = WriterId([7; 16]);
             let doc = DocId(1);
-            let j = EditorJournal::open(&folder, doc).unwrap();
+            let j = EditorJournal::open(b, &folder, doc).unwrap();
             let create = Event {
                 id: EventId { writer: w, seq: 0 },
                 parents: Version::of(Vec::new()),
@@ -117,8 +117,8 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
                     text: "fn a() {}\n".into(),
                 },
             };
-            j.append(&create).unwrap();
-            j.append(&insert).unwrap();
+            j.append(b, &create).unwrap();
+            j.append(b, &insert).unwrap();
             j.sync().unwrap();
             match next(&changes, "the change of the take").await {
                 Delivery::Change(c) => {

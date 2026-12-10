@@ -303,6 +303,7 @@ impl Drill {
     }
 
     fn queue(
+        b: &saman::Blocking,
         dir: &Path,
         hub: &str,
     ) -> (
@@ -312,7 +313,7 @@ impl Drill {
         let (q, events) = Queue::for_test(QueueCfg {
             hub_id: hub.into(),
             exec_root: dir.join("exec"),
-            local: LocalRunner::new(Admission::Fixed(1), dir),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("jobs.db"),
         });
         q.adopt_on_owner("xbusy", Priority::P1, now());

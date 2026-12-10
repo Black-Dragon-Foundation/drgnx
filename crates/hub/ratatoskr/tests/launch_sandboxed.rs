@@ -123,8 +123,8 @@ impl Fx {
 }
 
 /// The sandbox of `tier` here; a tier that is not usable fails the test.
-fn sandbox(tier: Tier) -> Sandbox {
-    Sandbox::detect(tier, helper_at(Path::new(RATATOSKR)), None)
+fn sandbox(b: &saman::Blocking, tier: Tier) -> Sandbox {
+    Sandbox::detect(b, tier, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the {tier:?} tier is not usable here: {r}"))
 }
 
@@ -224,7 +224,7 @@ const BODY: &str =
 
 /// `ratatoskr-mock llm` (domr's, built beside this binary: `cargo build -p domr`) on the conformance fixture's script,
 /// logging to the fixture's `llm.log`: the child, its port and the log.
-fn mock_llm(fx: &Fx) -> (std::process::Child, u16, PathBuf) {
+fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (std::process::Child, u16, PathBuf) {
     use std::io::BufRead;
     let mock = Path::new(RATATOSKR).with_file_name("ratatoskr-mock");
     assert!(
@@ -241,6 +241,7 @@ fn mock_llm(fx: &Fx) -> (std::process::Child, u16, PathBuf) {
         .arg("--log")
         .arg(&log)
         .spawn(
+            b,
             ratatoskr::proc::Io::Inherit,
             ratatoskr::proc::Io::Pipe,
             ratatoskr::proc::Io::Inherit,
@@ -289,10 +290,10 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
             ("RATATOSKR_SUPERVISOR", PathBuf::from("none")),
         ])
         .current_dir(fx.p(""))
-        .spawn(
+        .spawn(b,
             ratatoskr::proc::Io::Null,
             ratatoskr::proc::Io::Null,
-            ratatoskr::proc::Io::file(eitri::create_exclusive(&fx.p("hub.err"), 0o666).unwrap()),
+            ratatoskr::proc::Io::file(eitri::create_exclusive(b, &fx.p("hub.err"), 0o666).unwrap()),
         )
         .expect("the hub");
     let within = Duration::from_secs(10);
@@ -300,7 +301,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     let mut c = skuld::wait_until(
         "the hub answers a client (its stderr is hub.err)",
         30,
-        || Client::user(&env, Duration::from_secs(2)).ok(),
+        || Client::user(b, &env, Duration::from_secs(2)).ok(),
     );
     let provider = json!({"a": {"kind": "anthropic", "url": format!("http://127.0.0.1:{port}"),
                                 "caps": ["chat"], "messages": true}});
@@ -411,10 +412,11 @@ fn hub_socket_identifies_its_session() {
             ])
             .current_dir(fx.p(""))
             .spawn(
+                b,
                 ratatoskr::proc::Io::Null,
                 ratatoskr::proc::Io::Null,
                 ratatoskr::proc::Io::file(
-                    eitri::create_exclusive(&fx.p("hub.err"), 0o666).unwrap(),
+                    eitri::create_exclusive(b, &fx.p("hub.err"), 0o666).unwrap(),
                 ),
             )
             .expect("the hub");
@@ -423,7 +425,7 @@ fn hub_socket_identifies_its_session() {
         let mut c = skuld::wait_until(
             "the hub answers a client (its stderr is hub.err)",
             30,
-            || Client::user(&env, Duration::from_secs(2)).ok(),
+            || Client::user(b, &env, Duration::from_secs(2)).ok(),
         );
         let mut sockets = Vec::new();
         for (agent, sid) in [("agent-one", "S1"), ("agent-two", "S2")] {
@@ -438,7 +440,7 @@ fn hub_socket_identifies_its_session() {
         }
         // the bridge is this build's binary, copied where the child may run it
         let bridge = fx.p("wt/ratatoskr");
-        hlaup::copy(RATATOSKR.as_ref(), &bridge).unwrap();
+        hlaup::copy(b, RATATOSKR.as_ref(), &bridge).unwrap();
         let out = fx.p("wt/child.out");
         let script = format!("exec >{}\n{IDENTIFY}", out.display())
             .replace("$OWN", &sockets[0])
@@ -713,7 +715,7 @@ fn a_project_chat_has_a_claude_project_folder_of_its_own() {
         );
         assert!(!yours.join("chat.jsonl").exists());
         assert!(
-            scratch_dir(&env, "C1")
+            scratch_dir(b, &env, "C1")
                 .unwrap()
                 .join("claude-project/chat.jsonl")
                 .exists()
@@ -728,7 +730,7 @@ fn plain_chat_cannot_read_home() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let env = fx.env();
-        let scratch = scratch_dir(&env, "C1").unwrap();
+        let scratch = scratch_dir(b, &env, "C1").unwrap();
         let shape = SessionShape {
             sid: "C1".into(),
             cwd: scratch.clone(),
@@ -765,7 +767,7 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     std::fs::create_dir_all(project.join(".git/hooks")).unwrap();
     eitri::fs::write(b, project.join(".git/config"), "[core]\n").unwrap();
     eitri::fs::write(b, project.join("README"), "readme").unwrap();
-    let scratch = scratch_dir(&env, "C1").unwrap();
+    let scratch = scratch_dir(b, &env, "C1").unwrap();
     let script = format!(
         "[ \"$(pwd)\" = {p} ] || exit 11; grep -q readme README || exit 12; echo n > {s}/note || exit 13; \
          for f in new .envrc .git/hooks/post-checkout .git/config; do echo x >> {p}/$f 2>/dev/null && exit 14; done; \
@@ -910,7 +912,7 @@ fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
     );
     assert!(!s.join("2026/11").exists());
     assert!(
-        scratch_dir(&env, "S1")
+        scratch_dir(b, &env, "S1")
             .unwrap()
             .join("login/sessions/2026/11/new.jsonl")
             .exists()

@@ -76,7 +76,7 @@ struct Hub {
 
 /// A registry over the real transport, a queue and records in memory; its bundle folder holds the shared `sleipnir`
 /// (a `test-hooks` build) for this machine's architecture. HUB_BOOT is the boot id the hub says is its machine's.
-fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
+fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let dir = tempfile::tempdir().unwrap();
@@ -87,7 +87,7 @@ fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
     let (queue, events) = Queue::for_test(QueueCfg {
         hub_id: "hub".into(),
         exec_root: dir.path().to_path_buf(),
-        local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
         store: dir.path().join("runtime.db"),
     });
     let run = dir.path().join("run");

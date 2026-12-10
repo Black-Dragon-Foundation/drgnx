@@ -294,24 +294,27 @@ mod tests {
     /// schema round-trips: the same set as `EventKind`.
     #[test]
     fn kinds_are_the_records_fixtures() {
-        // eitri refuses a link in any component of a path: the checkout's own are resolved first
-        let path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
-            .unwrap()
-            .join("../../../test/fixtures/records/events.eld");
-        let src = eitri::read_string(&path, 1 << 20).unwrap();
-        let mut fixture: Vec<&str> = src
-            .lines()
-            .filter(|l| !l.trim_start().starts_with(';'))
-            .filter_map(|l| {
-                let row = l.trim_start_matches([' ', '(']);
-                let kind = row.strip_prefix('"')?;
-                kind.split('"').next()
-            })
-            .collect();
-        fixture.sort_unstable();
-        let mut rust: Vec<&str> = EventKind::ALL.iter().map(|k| k.as_str()).collect();
-        rust.sort_unstable();
-        assert_eq!(rust, fixture);
-        assert_eq!(rust.len(), 18);
+        saman::entry(|b| {
+            // eitri refuses a link in any component of a path: the checkout's own are resolved first
+            let path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+                .unwrap()
+                .join("../../../test/fixtures/records/events.eld");
+            let src = eitri::read_string(b, &path, 1 << 20).unwrap();
+            let mut fixture: Vec<&str> = src
+                .lines()
+                .filter(|l| !l.trim_start().starts_with(';'))
+                .filter_map(|l| {
+                    let row = l.trim_start_matches([' ', '(']);
+                    let kind = row.strip_prefix('"')?;
+                    kind.split('"').next()
+                })
+                .collect();
+            fixture.sort_unstable();
+            let mut rust: Vec<&str> = EventKind::ALL.iter().map(|k| k.as_str()).collect();
+            rust.sort_unstable();
+            assert_eq!(rust, fixture);
+            assert_eq!(rust.len(), 18);
+        })
+        .unwrap();
     }
 }

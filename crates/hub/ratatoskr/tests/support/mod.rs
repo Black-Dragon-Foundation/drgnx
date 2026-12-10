@@ -157,9 +157,12 @@ pub struct ExecHandshake {
 
 impl ExecHandshake {
     /// Spawn CMD; the handshake ends when the child has exec'd.
-    pub fn spawn(cmd: &mut Command) -> std::io::Result<(std::process::Child, ExecHandshake)> {
+    pub fn spawn(
+        b: &saman::Blocking,
+        cmd: &mut Command,
+    ) -> std::io::Result<(std::process::Child, ExecHandshake)> {
         let (reader, writer) = std::io::pipe()?;
-        let child = cmd.spawn(Io::Inherit, Io::Inherit, Io::Inherit)?;
+        let child = cmd.spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)?;
         drop(writer);
         let handshake = ExecHandshake {
             pipe: reader,

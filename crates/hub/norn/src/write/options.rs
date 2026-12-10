@@ -479,13 +479,14 @@ mod tests {
     /// store; any other value is kept as it is. A redacted value set again in the clear drops the flag.
     #[test]
     fn a_secret_is_never_stored() {
+        saman::entry(|b| {
         let (_d, _p, mut conn) = db();
         // eitri refuses a link in any component of a path: the checkout's own are resolved first
         let path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
             .unwrap()
             .join("../../../test/fixtures/secret-cases.json");
         let table: Value =
-            serde_json::from_str(&eitri::read_string(&path, 1 << 20).unwrap()).unwrap();
+            serde_json::from_str(&eitri::read_string(b, &path, 1 << 20).unwrap()).unwrap();
         let cases = table["cases"].as_array().unwrap();
         assert!(cases.len() > 30);
         let id = "option:global:my-key";
@@ -543,6 +544,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }).unwrap();
     }
 
     #[test]

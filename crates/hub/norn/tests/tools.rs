@@ -574,8 +574,8 @@ fn hello_cwd_must_be_inside_home() {
     .unwrap()
 }
 
-fn script(path: &Path, body: &str) {
-    hlaup::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+fn script(b: &saman::Blocking, path: &Path, body: &str) {
+    hlaup::write(b, path, format!("#!/bin/sh\n{body}\n")).unwrap();
 }
 
 /// git for the fixture itself: no overrides, `HOME` in the temporary root.
@@ -652,7 +652,7 @@ fn hello_git_read_runs_no_hook_or_fsmonitor() {
             assert!(
                 !canary.exists(),
                 "a hook or the fsmonitor ran: {:?}",
-                eitri::read_string(&canary, 1 << 20)
+                eitri::read_string_async(&canary, 1 << 20).await
             );
             // the control: plain git runs the planted fsmonitor
             plain_git(&root, &repo, &["status", "--porcelain"]);

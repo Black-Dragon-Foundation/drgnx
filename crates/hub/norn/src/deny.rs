@@ -818,10 +818,10 @@ mod tests {
             PathBuf::from(self.sub(s))
         }
 
-        fn file(&self, rel: &str) {
+        fn file(&self, b: &saman::Blocking, rel: &str) {
             let path = self.home.join(rel);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            eitri::replace_file(&path, b"fixture\n").unwrap();
+            eitri::replace_file(b, &path, b"fixture\n").unwrap();
         }
 
         fn dir(&self, rel: &str) {
@@ -834,9 +834,9 @@ mod tests {
             symlink(self.sub(to), path).unwrap();
         }
 
-        fn config_file(&self, name: &str, text: &str, mode: u32) {
+        fn config_file(&self, b: &saman::Blocking, name: &str, text: &str, mode: u32) {
             let path = self.config.join(name);
-            eitri::replace_file(&path, self.sub(text).as_bytes()).unwrap();
+            eitri::replace_file(b, &path, self.sub(text).as_bytes()).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         }
 
@@ -967,23 +967,26 @@ mod tests {
 
     #[test]
     fn every_case_in_the_shared_table() {
-        let text = eitri::read_string(&fixtures().join("deny-cases.json"), 1 << 20).unwrap();
-        let table: Value = serde_json::from_str(&text).unwrap();
-        let mut wrong = Vec::new();
-        let mut ran = 0;
-        for case in table["cases"].as_array().unwrap() {
-            if let Some(os) = case.get("os").and_then(Value::as_str)
-                && os != std::env::consts::OS
-            {
-                continue;
+        saman::entry(|b| {
+            let text = eitri::read_string(b, &fixtures().join("deny-cases.json"), 1 << 20).unwrap();
+            let table: Value = serde_json::from_str(&text).unwrap();
+            let mut wrong = Vec::new();
+            let mut ran = 0;
+            for case in table["cases"].as_array().unwrap() {
+                if let Some(os) = case.get("os").and_then(Value::as_str)
+                    && os != std::env::consts::OS
+                {
+                    continue;
+                }
+                ran += 1;
+                if let Err(why) = run_case(case) {
+                    wrong.push(format!("{}: {why}", case["name"]));
+                }
             }
-            ran += 1;
-            if let Err(why) = run_case(case) {
-                wrong.push(format!("{}: {why}", case["name"]));
-            }
-        }
-        assert!(ran > 40, "only {ran} cases ran");
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+            assert!(ran > 40, "only {ran} cases ran");
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        })
+        .unwrap();
     }
 
     #[test]

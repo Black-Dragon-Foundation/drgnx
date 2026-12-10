@@ -93,13 +93,19 @@ fn image(b: &saman::Blocking, runner: &str) -> String {
 }
 
 /// `serve` in ROOT on RUNNER over one `ssh`: its stdin and stdout are the control channel.
-fn serve(runner: &str, root: &str, prefix: &str, hub: &str) -> (Channels, ratatoskr::proc::Piped) {
+fn serve(
+    b: &saman::Blocking,
+    runner: &str,
+    root: &str,
+    prefix: &str,
+    hub: &str,
+) -> (Channels, ratatoskr::proc::Piped) {
     let mut child = ratatoskr::proc::Command::new("ssh")
             .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
             .arg(format!(
                 "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
             ))
-            .spawn_piped()
+            .spawn_piped(b)
             .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
@@ -238,6 +244,7 @@ fn queue_r1(
 
 /// [`queue_r1`], with the `key` frames the hub sends held back on the way when DROP_KEYS.
 fn queue_r1_with(
+    b: &saman::Blocking,
     dir: &Path,
     root: &str,
     prefix: &str,
@@ -253,7 +260,7 @@ fn queue_r1_with(
     let (q, events) = Queue::for_test(QueueCfg {
         hub_id: hub.into(),
         exec_root: dir.join("exec"),
-        local: LocalRunner::new(Admission::Fixed(1), dir),
+        local: LocalRunner::new(b, Admission::Fixed(1), dir),
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());

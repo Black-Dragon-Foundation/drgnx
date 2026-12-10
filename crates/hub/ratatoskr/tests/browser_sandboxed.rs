@@ -119,18 +119,18 @@ fn the_host_starts_under_its_layer() {
             browser: None,
             resume: None,
         };
-        let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
+        let sb = Sandbox::detect(b2, Tier::Full, helper_at(Path::new(RATATOSKR)), None)
             .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
         let target = sb.target().unwrap();
         let ctx = sandbox::context(&env);
-        let scratch = scratch_dir(&env, "S1").unwrap();
+        let scratch = scratch_dir(b2, &env, "S1").unwrap();
         let built = saman::entry(|t| {
             let on = sandbox::On {
                 b: t,
                 tier: sb.tier(),
                 target,
             };
-            sandbox::session_spec(on, &env, &ctx, &plan, &shape, &scratch)
+            sandbox::session_spec(b2, on, &env, &ctx, &plan, &shape, &scratch)
         })
         .unwrap()
         .unwrap_or_else(|r| panic!("refused: {r}"));
@@ -273,7 +273,7 @@ fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
             built.display()
         );
         std::fs::create_dir_all(b.join("bin")).unwrap();
-        hlaup::copy(&built, &b.join("bin/gleipnir-probe")).unwrap();
+        hlaup::copy(b2, &built, &b.join("bin/gleipnir-probe")).unwrap();
         read.push(b.join("bin"));
     }
     let shape = SessionShape {
@@ -294,7 +294,7 @@ fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
         }),
         resume: None,
     };
-    let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
+    let sb = Sandbox::detect(b2, Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
     let launch = ratatoskr::agents::launch::launch_on(b2, &env, &sb, &plan, &shape)
         .unwrap_or_else(|r| panic!("refused: {r}"));
@@ -535,10 +535,11 @@ fn the_check_takes_a_screenshot() {
             ])
             .current_dir(&b)
             .spawn(
+                b2,
                 ratatoskr::proc::Io::Null,
                 ratatoskr::proc::Io::Null,
                 ratatoskr::proc::Io::file(
-                    eitri::create_exclusive(&b.join("hub.err"), 0o666).unwrap(),
+                    eitri::create_exclusive(b2, &b.join("hub.err"), 0o666).unwrap(),
                 ),
             )
             .expect("the hub");
@@ -546,7 +547,7 @@ fn the_check_takes_a_screenshot() {
         let mut c = skuld::wait_until(
             &format!("the hub: {}", b.join("hub.err").display()),
             30,
-            || Client::user(&env, Duration::from_secs(2)).ok(),
+            || Client::user(b2, &env, Duration::from_secs(2)).ok(),
         );
         let program = data_dir().join("fake-chromium-png.sh");
         c.call(
