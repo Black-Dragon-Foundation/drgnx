@@ -22,33 +22,45 @@ fn must_say(want: bool, probe: &Path) -> Option<bool> {
     eitri::nocow_of(probe).unwrap().map(|_| want)
 }
 
-#[test]
-fn a_derived_store_is_made_nocow_with_its_side_files_and_a_source_store_is_not() {
+/// A store of CLASS made new and written to (so that its WAL and shared-memory file are there while it is open): each
+/// file of EXTS (`""` is the database) must say NOCOW when WANT.
+fn made_new(class: Class, exts: &[&str], want: bool) {
     saman::entry(|b| {
         let dir = dir();
         let probe = dir.path().join("probe");
         eitri::create_new(&probe, 0o600).unwrap();
-        for (class, nocow) in [(Class::Derived, true), (Class::Source, false)] {
-            let folder = dir.path().join(format!("{class:?}"));
-            std::fs::create_dir(&folder).unwrap();
-            let s = t(class);
-            let path = path_in(&folder);
-            let (conn, opened) = open(b, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
-            let conn = conn.unwrap_or_else(|| panic!("{opened:?}"));
-            // a write, so that the WAL and the shared-memory file are there while the store is open
-            conn.execute("insert into a(x) values (1)", []).unwrap();
-            for file in [path.clone(), side(&path, "-wal"), side(&path, "-shm")] {
-                assert!(file.exists(), "{}", file.display());
-                assert_eq!(
-                    eitri::nocow_of(&file).unwrap(),
-                    must_say(nocow, &probe),
-                    "{class:?}: {}",
-                    file.display()
-                );
-            }
+        let path = path_in(dir.path());
+        let (conn, opened) = open(b, &t(class), &path, &install(dir.path(), By::HubStart)).unwrap();
+        let conn = conn.unwrap_or_else(|| panic!("{opened:?}"));
+        conn.execute("insert into a(x) values (1)", []).unwrap();
+        for ext in exts {
+            let file = side(&path, ext);
+            assert!(file.exists(), "{}", file.display());
+            assert_eq!(
+                eitri::nocow_of(&file).unwrap(),
+                must_say(want, &probe),
+                "{class:?}: {}",
+                file.display()
+            );
         }
     })
     .unwrap();
+}
+
+#[test]
+fn a_new_derived_store_file_is_nocow() {
+    made_new(Class::Derived, &[""], true);
+}
+
+#[test]
+fn a_new_derived_stores_wal_and_shm_are_nocow() {
+    made_new(Class::Derived, &["-wal", "-shm"], true);
+}
+
+#[test]
+fn a_new_source_or_live_store_is_copy_on_write_in_all_its_files() {
+    made_new(Class::Source, &["", "-wal", "-shm"], false);
+    made_new(Class::Live, &["", "-wal", "-shm"], false);
 }
 
 #[test]
