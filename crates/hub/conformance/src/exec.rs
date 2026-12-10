@@ -2020,7 +2020,10 @@ impl Runner<'_> {
             return if meta.is_err() {
                 Ok(())
             } else {
-                Err(format!("{path} exists"))
+                // what it holds says why it is there (a file of misses, say)
+                let held = eitri::fs::read_to_string(b, &path).unwrap_or_default();
+                let held: String = held.chars().take(600).collect();
+                Err(format!("{path} exists, holding {held:?}"))
             };
         }
         let meta = meta.map_err(|e| format!("{path}: {e}"))?;
