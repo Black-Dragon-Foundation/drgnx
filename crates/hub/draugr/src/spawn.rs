@@ -162,12 +162,34 @@ pub struct Child {
 /// The child gets 0–2 and each [`PassFd`] at its target, nothing else (`move_above_targets`, `child_fds`). The spec
 /// is consumed: its `PassFd`s are dropped once the child is started.
 pub async fn spawn(spec: Spec) -> io::Result<Child> {
-    start(spec)
+    registered(start(spec)?, &Opts::default()).await
 }
 
 /// [`spawn`] with OPTS: redirected streams, a controlling terminal, niceness, all of stderr.
 pub async fn spawn_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
-    start_with(spec, opts, |_| {})
+    registered(start_with(spec, opts, |_| {})?, opts).await
+}
+
+/// CHILD registered as a live group of OPTS's owner (the forced end of the hub kills the live groups, `groups`), unless
+/// it stays in its parent's group. The registration reads the child's start time in `/proc`, on saman's `FS` class. A
+/// child that cannot be registered is killed: nothing would end it with the hub.
+async fn registered(child: Child, opts: &Opts) -> io::Result<Child> {
+    if opts.inherit_group {
+        return Ok(child);
+    }
+    let (pid, owner) = (child.pid, opts.owner);
+    match saman::blocking::FS
+        .run("draugr-register", move |b| {
+            crate::groups::register(b, pid, owner)
+        })
+        .await
+    {
+        Ok(()) => Ok(child),
+        Err(e) => {
+            kill_cancelled(-pid);
+            Err(io::Error::other(e))
+        }
+    }
 }
 
 /// [`spawn_with`] for a caller with no runtime: the child is a `std::process::Child` (its pipes the std ones, nothing
@@ -245,14 +267,21 @@ fn spawner() -> io::Result<mpsc::Sender<Job>> {
     SPAWNER
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<Job>();
-            saman::spawn_thread("draugr-spawner", move |_| {
+            saman::spawn_thread("draugr-spawner", move |b| {
                 for job in rx {
                     // a test holds this to keep the spawner from starting a job it has queued
                     #[cfg(test)]
                     drop(saman::lock(&SPAWNER_STALL));
                     let _rt = job.runtime.enter();
-                    if let Err(Ok(child)) = job.reply.send(start_with(job.spec, &job.opts, |_| {}))
+                    let started = start_with(job.spec, &job.opts, |_| {});
+                    // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not
+                    // one of them
+                    if let Ok(child) = &started
+                        && !job.opts.inherit_group
                     {
+                        crate::groups::register(b, child.pid, job.opts.owner);
+                    }
+                    if let Err(Ok(child)) = job.reply.send(started) {
                         // The caller stopped waiting: nobody owns this child, so its group ends now.
                         kill_cancelled(-child.pid);
                     }
@@ -314,10 +343,7 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
             }
         })
     });
-    // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not one of them
-    if !opts.inherit_group {
-        crate::groups::register(pid, opts.owner);
-    }
+    // its caller registers it as a live group (`registered`, or the spawner thread)
     Ok(Child {
         inner,
         pid,

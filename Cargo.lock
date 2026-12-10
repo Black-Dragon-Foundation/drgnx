@@ -6388,6 +6388,7 @@ dependencies = [
  "proptest",
  "rodd",
  "rustix",
+ "saman",
  "schemars 1.2.3",
  "secrecy",
  "serde",
@@ -7590,6 +7591,7 @@ version = "0.1.0"
 dependencies = [
  "eitri",
  "rustix",
+ "saman",
  "tempfile",
  "villa",
 ]

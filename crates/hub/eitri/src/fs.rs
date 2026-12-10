@@ -51,7 +51,7 @@ fn io_of(e: crate::FsError) -> io::Error {
 pub fn write(_b: &Blocking, path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    crate::replace_file(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
+    crate::write::replace_file(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
 }
 
 /// [`write`] for an async caller.
@@ -69,7 +69,7 @@ pub fn write_mode(
 ) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    crate::replace_file_mode(&absolute(path.as_ref())?, bytes.as_ref(), mode).map_err(io_of)
+    crate::write::replace_file_mode(&absolute(path.as_ref())?, bytes.as_ref(), mode).map_err(io_of)
 }
 
 /// [`write_mode`] for an async caller.
@@ -89,7 +89,7 @@ pub async fn write_mode_async(
 pub fn read_to_string(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<String> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    crate::read_string(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
+    crate::read::read_string(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
 }
 
 /// [`read_to_string`] for an async caller.
@@ -108,7 +108,7 @@ pub fn read_sys_to_string(
 ) -> io::Result<String> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    crate::read_under_string(root.as_ref(), path.as_ref(), MAX_TEXT).map_err(io_of)
+    crate::read::read_under_string(root.as_ref(), path.as_ref(), MAX_TEXT).map_err(io_of)
 }
 
 /// [`read_sys_to_string`] for an async caller.
@@ -124,14 +124,14 @@ pub async fn read_sys_to_string_async(
 pub fn read(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    crate::read_file(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
+    crate::read::read_file(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
 }
 
 /// The file at PATH as bytes, at most CAP (more is an error).
 pub fn read_capped(_b: &Blocking, path: impl AsRef<Path>, cap: u64) -> io::Result<Vec<u8>> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    crate::read_file(&absolute(path.as_ref())?, cap).map_err(io_of)
+    crate::read::read_file(&absolute(path.as_ref())?, cap).map_err(io_of)
 }
 
 /// [`read`] for an async caller.
@@ -154,11 +154,11 @@ pub fn rename(_b: &Blocking, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io
     let (from, to) = (absolute(from.as_ref())?, absolute(to.as_ref())?);
     let kind = std::fs::symlink_metadata(&from)?.file_type();
     let done = if kind.is_dir() {
-        crate::rename_dir(&from, &to)
+        crate::write::rename_dir(&from, &to)
     } else if kind.is_socket() {
-        crate::rename_socket(&from, &to)
+        crate::write::rename_socket(&from, &to)
     } else {
-        crate::rename_file(&from, &to)
+        crate::write::rename_file(&from, &to)
     };
     done.map_err(io_of)
 }
@@ -172,7 +172,7 @@ pub fn write_in_place(
 ) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    crate::write_in_place(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
+    crate::write::write_in_place(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
 }
 
 /// [`write_in_place`] for an async caller.
@@ -225,7 +225,7 @@ pub fn write_via(
 ) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(dest.as_ref());
-    crate::replace_via(
+    crate::write::replace_via(
         &std::path::absolute(tmp.as_ref())?,
         &std::path::absolute(dest.as_ref())?,
         bytes.as_ref(),
@@ -271,7 +271,7 @@ pub async fn append_async(
     on_fs("eitri-append", move |_b| {
         let abs = std::path::absolute(&path)?;
         let mut file =
-            crate::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)?;
+            crate::write::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)?;
         // a test's slow disk holds the writes here: they wait on this class's thread, never on the caller's
         #[cfg(any(test, feature = "test-support"))]
         disk::gate(&path);
@@ -287,7 +287,7 @@ pub fn append(_b: &Blocking, path: impl AsRef<Path>, create: bool) -> io::Result
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     let abs = std::path::absolute(path.as_ref())?;
-    crate::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)
+    crate::write::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)
 }
 
 /// A slow disk for a test: while a [`disk::slow`] gate holds a path, every call of this module on it waits, so a test can

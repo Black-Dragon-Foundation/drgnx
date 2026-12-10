@@ -89,8 +89,8 @@ pub fn developer_dir(b: &saman::Blocking) -> Result<PathBuf, FsError> {
 
 // Linux: the distribution's git. Android: no git at a root-owned path, so the refusal at the end of the chain.
 #[cfg(target_os = "linux")]
-fn platform_git(_b: &saman::Blocking) -> Result<TrustedProgram, FsError> {
-    eitri::trusted_program(&[Path::new("/usr/bin/git")])
+fn platform_git(b: &saman::Blocking) -> Result<TrustedProgram, FsError> {
+    eitri::trusted_program(b, &[Path::new("/usr/bin/git")])
 }
 
 // macOS only (Android: the refusal below).
@@ -430,8 +430,8 @@ pub fn check_trusted_repo(
     let repo = normal(repo);
     let repo_fd = open_path(b, &repo, Kind::Dir).map_err(fs_err(&repo))?;
     let dotgit = repo.join(".git");
-    let pinned =
-        open_beneath(repo_fd.fd.as_fd(), Path::new(".git"), Kind::Any).map_err(fs_err(&dotgit))?;
+    let pinned = open_beneath(b, repo_fd.fd.as_fd(), Path::new(".git"), Kind::Any)
+        .map_err(fs_err(&dotgit))?;
     let git_dir = if pinned.is_dir {
         dotgit
     } else {
@@ -469,11 +469,11 @@ pub fn check_trusted_repo(
 
     for (dir, fd) in [(&git_dir, &git_fd), (&common, &common_fd)] {
         for file in ["config", "config.worktree"] {
-            config_file(dir, fd.fd.as_fd(), Path::new(file), in_ledger)?;
+            config_file(b, dir, fd.fd.as_fd(), Path::new(file), in_ledger)?;
         }
     }
     let worktrees = common.join("worktrees");
-    match open_beneath(common_fd.fd.as_fd(), Path::new("worktrees"), Kind::Dir) {
+    match open_beneath(b, common_fd.fd.as_fd(), Path::new("worktrees"), Kind::Dir) {
         Err(e) if not_found(&e) => {}
         Err(e) => return Err(fs_err(&worktrees)(e)),
         // Listed by path: the directory was just opened without a link, and each entry is opened beneath the
@@ -484,7 +484,7 @@ pub fn check_trusted_repo(
             for entry in entries {
                 let entry = entry.map_err(|e| fs_err(&worktrees)(e.into()))?;
                 let rel = Path::new(&entry.file_name()).join("config.worktree");
-                config_file(&worktrees, wt_fd.fd.as_fd(), &rel, in_ledger)?;
+                config_file(b, &worktrees, wt_fd.fd.as_fd(), &rel, in_ledger)?;
             }
         }
     }
@@ -494,13 +494,14 @@ pub fn check_trusted_repo(
 /// A config file git may read, `rel` beneath `dir`: absent, or a regular file reached without a link, outside every
 /// ledger folder.
 fn config_file(
+    b: &saman::Blocking,
     dir: &Path,
     dir_fd: BorrowedFd<'_>,
     rel: &Path,
     in_ledger: &dyn Fn(&Path) -> bool,
 ) -> Result<(), GitRefusal> {
     let path = dir.join(rel);
-    match open_beneath(dir_fd, rel, Kind::File) {
+    match open_beneath(b, dir_fd, rel, Kind::File) {
         Ok(_) => outside(&path, in_ledger),
         Err(e) if not_found(&e) || matches!(e, FsError::NotDir) => Ok(()),
         Err(e) => Err(fs_err(&path)(e)),

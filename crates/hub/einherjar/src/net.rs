@@ -260,7 +260,7 @@ pub async fn start_browser_with(
     let web = crate::web::start_web(sid, &dir, ctx.clone(), who.clone(), front).await?;
     net.set_web(web);
     let cdp = dir.join(runstav::paths::SESSION_CDP_SOCKET);
-    let listener = stofn::socket::bind_socket(&cdp)?;
+    let listener = stofn::socket::bind_socket_async(&cdp).await?;
     let at = cdp.clone();
     let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&at))
         .await
@@ -368,7 +368,7 @@ impl SessionNet {
         writer: Option<Writer>,
     ) -> io::Result<SessionNet> {
         let (tx, rx) = mpsc::channel(16);
-        let provider = bind_provider(dir, allow, pinned, tx)?;
+        let provider = bind_provider(dir, allow, pinned, tx).await?;
         let socket = dir.join(runstav::paths::SESSION_PROXY_SOCKET);
         let at = socket.clone();
         let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&at))
@@ -466,13 +466,14 @@ pub(crate) fn remove_ours(files: &[(PathBuf, (u64, u64))]) {
 /// A provider proxy on `DIR/proxy.sock` (a stale file removed first, then 0600; the dir is the session's, 0700),
 /// allowing ALLOW with PINNED resolved to fixed addresses; what it refuses goes to EVENTS.  The caller removes the
 /// socket ([`SessionNet`] does).
-pub fn bind_provider(
+pub async fn bind_provider(
     dir: &Path,
     allow: Vec<Target>,
     pinned: Vec<(String, IpAddr)>,
     events: mpsc::Sender<ProxyEvent>,
 ) -> io::Result<ProxyHandle> {
-    let listener = stofn::socket::bind_socket(&dir.join(runstav::paths::SESSION_PROXY_SOCKET))?;
+    let listener =
+        stofn::socket::bind_socket_async(&dir.join(runstav::paths::SESSION_PROXY_SOCKET)).await?;
     let handle = proxy::start(
         proxy::ProxyConfig {
             allow,

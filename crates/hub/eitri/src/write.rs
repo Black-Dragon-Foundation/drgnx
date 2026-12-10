@@ -14,9 +14,8 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use crate::open::open_path;
-use crate::open::{checked_rel, invalid};
-use crate::{FsError, Kind, open_beneath};
+use crate::open::{checked_rel, invalid, open_beneath, open_path};
+use crate::{FsError, Kind};
 
 /// Writes `bytes` to `rel` beneath `dir` through a temporary file and a rename.
 ///

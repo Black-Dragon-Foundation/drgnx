@@ -171,6 +171,7 @@ impl Traces {
     /// `trace.sock` in RUN (the session dir) at once, before the agent starts: call it inside the runtime.
     pub fn open(
         &self,
+        b: &saman::Blocking,
         front: &dyn Host,
         sid: &str,
         dir: &Path,
@@ -199,7 +200,8 @@ impl Traces {
             server: Mutex::new(None),
         });
         if let Some(sock) = &socket {
-            let listener = stofn::socket::bind_socket(sock)?;
+            let listener =
+                tokio::net::UnixListener::from_std(stofn::socket::bind_socket(b, sock)?)?;
             let me = st.clone();
             *lock(&st.server) = Some(crate::clock::spawn_untracked(
                 module_path!(),

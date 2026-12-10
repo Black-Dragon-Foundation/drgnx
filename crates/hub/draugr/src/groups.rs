@@ -81,8 +81,8 @@ static TABLE: [Slot; SLOTS] = [const {
 
 /// The child PID, which leads its own process group, is live from now on. A pid whose start time cannot be read is not
 /// recorded: it could not be told from a reused one.
-pub fn register(pid: i32, owner: Owner) {
-    let Ok(start) = crate::starttime::start_time(pid) else {
+pub fn register(b: &saman::Blocking, pid: i32, owner: Owner) {
+    let Ok(start) = crate::starttime::start_time(b, pid) else {
         return;
     };
     forget(pid);
@@ -120,13 +120,13 @@ pub fn forget(pid: i32) {
 }
 
 /// The groups that are live now, of every owner, as records for [`crate::reap::reap_blocking`].
-pub fn live() -> Vec<Record> {
-    live_all().into_iter().map(|(_, r)| r).collect()
+pub fn live(b: &saman::Blocking) -> Vec<Record> {
+    live_all(b).into_iter().map(|(_, r)| r).collect()
 }
 
 /// The groups that are live now with their owners, for the `proc` rows' writer.
-pub fn live_all() -> Vec<(Owner, Record)> {
-    let boot_id = crate::starttime::boot_id().ok();
+pub fn live_all(b: &saman::Blocking) -> Vec<(Owner, Record)> {
+    let boot_id = crate::starttime::boot_id(b).ok();
     TABLE
         .iter()
         .filter_map(|slot| {
@@ -139,7 +139,7 @@ pub fn live_all() -> Vec<(Owner, Record)> {
                 1 => Owner::JobStore,
                 _ => Owner::Hub,
             };
-            let start_time = crate::starttime::start_time(pid).ok()?;
+            let start_time = crate::starttime::start_time(b, pid).ok()?;
             (start_time == start).then(|| {
                 (
                     owner,
@@ -156,8 +156,8 @@ pub fn live_all() -> Vec<(Owner, Record)> {
 }
 
 /// The groups of OWNER that are live now.
-pub fn live_of(owner: Owner) -> Vec<Record> {
-    live_all()
+pub fn live_of(b: &saman::Blocking, owner: Owner) -> Vec<Record> {
+    live_all(b)
         .into_iter()
         .filter(|(o, _)| *o == owner)
         .map(|(_, r)| r)

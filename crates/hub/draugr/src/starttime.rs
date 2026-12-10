@@ -18,14 +18,14 @@ pub(crate) struct Stat {
 
 /// The start time of `pid`. Linux: field 22 of `/proc/PID/stat` (ticks since boot). macOS: `proc_pidinfo`'s
 /// `pbi_start_tvsec * 1_000_000 + pbi_start_tvusec`.
-pub fn start_time(pid: i32) -> io::Result<u64> {
-    stat(pid).map(|s| s.start_time)
+pub fn start_time(b: &saman::Blocking, pid: i32) -> io::Result<u64> {
+    stat(b, pid).map(|s| s.start_time)
 }
 
 /// This boot's identity. Linux: `/proc/sys/kernel/random/boot_id`. macOS: `kern.bootsessionuuid` (not
 /// `kern.boottime`, which moves when the clock is set).
-pub fn boot_id() -> io::Result<String> {
-    let id = os::boot_id()?;
+pub fn boot_id(b: &saman::Blocking) -> io::Result<String> {
+    let id = os::boot_id(b)?;
     if id.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "empty boot id"));
     }
@@ -33,14 +33,14 @@ pub fn boot_id() -> io::Result<String> {
 }
 
 /// `pid`'s start time and whether it is a zombie. A process that is gone is `ErrorKind::NotFound`.
-pub(crate) fn stat(pid: i32) -> io::Result<Stat> {
+pub(crate) fn stat(b: &saman::Blocking, pid: i32) -> io::Result<Stat> {
     if pid <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a process id",
         ));
     }
-    os::stat(pid)
+    os::stat(b, pid)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -49,15 +49,15 @@ mod os {
     use std::io;
 
     /// The text of a procfs file (an `io::Error` as `std::fs::read_to_string` would give).
-    pub(super) fn proc_text(path: &str) -> io::Result<String> {
-        eitri::read_string(std::path::Path::new(path), 1 << 20).map_err(|e| match e {
+    pub(super) fn proc_text(b: &saman::Blocking, path: &str) -> io::Result<String> {
+        eitri::read_string(b, std::path::Path::new(path), 1 << 20).map_err(|e| match e {
             eitri::FsError::Io(e) => e,
             other => io::Error::other(other.to_string()),
         })
     }
 
-    pub(super) fn stat(pid: i32) -> io::Result<Stat> {
-        match proc_text(&format!("/proc/{pid}/stat")) {
+    pub(super) fn stat(b: &saman::Blocking, pid: i32) -> io::Result<Stat> {
+        match proc_text(b, &format!("/proc/{pid}/stat")) {
             Ok(line) => parse_linux_stat(&line),
             // A read that races the exit fails with ESRCH.
             Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Err(io::ErrorKind::NotFound.into()),
@@ -65,8 +65,8 @@ mod os {
         }
     }
 
-    pub(super) fn boot_id() -> io::Result<String> {
-        Ok(proc_text("/proc/sys/kernel/random/boot_id")?
+    pub(super) fn boot_id(b: &saman::Blocking) -> io::Result<String> {
+        Ok(proc_text(b, "/proc/sys/kernel/random/boot_id")?
             .trim()
             .to_owned())
     }
@@ -77,11 +77,11 @@ mod os {
     use super::Stat;
     use std::io;
 
-    pub(super) fn stat(_pid: i32) -> io::Result<Stat> {
+    pub(super) fn stat(_b: &saman::Blocking, _pid: i32) -> io::Result<Stat> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn boot_id() -> io::Result<String> {
+    pub(super) fn boot_id(_b: &saman::Blocking) -> io::Result<String> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -110,7 +110,7 @@ mod os {
     use super::Stat;
     use std::io;
 
-    pub(super) fn stat(pid: i32) -> io::Result<Stat> {
+    pub(super) fn stat(_b: &saman::Blocking, pid: i32) -> io::Result<Stat> {
         let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: the buffer is a proc_bsdinfo of `size` bytes, as PROC_PIDTBSDINFO expects.
@@ -147,7 +147,7 @@ mod os {
     }
 
     /// `kern.bootsessionuuid`, as the Lisp hub's boot check uses (`kern.boottime` moves when the clock is set).
-    pub(super) fn boot_id() -> io::Result<String> {
+    pub(super) fn boot_id(_b: &saman::Blocking) -> io::Result<String> {
         let mut buf = [0u8; 64];
         let mut len = buf.len();
         // SAFETY: a NUL-terminated name; `buf` holds `len` bytes and sysctlbyname writes at most that.

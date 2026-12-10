@@ -146,7 +146,12 @@ impl Hlaup {
     }
 
     /// PATH made (or replaced) with CONTENTS, mode 0755, its write descriptor never in a table another fork copies.
-    pub fn write(&self, path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    pub fn write(
+        &self,
+        b: &saman::Blocking,
+        path: &Path,
+        contents: impl AsRef<[u8]>,
+    ) -> std::io::Result<()> {
         let contents = contents.as_ref();
         let made = self.private_fds(|| {
             if let Err(e) = std::fs::remove_file(path)
@@ -163,18 +168,18 @@ impl Hlaup {
         })?;
         made?;
         if self.mode == Mode::Lock {
-            wait_unshared(path)?;
+            wait_unshared(b, path)?;
         }
         Ok(())
     }
 
     /// FROM copied to TO as `std::fs::copy` does (mode included), TO's write descriptor never in a table another fork
     /// copies.
-    pub fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+    pub fn copy(&self, b: &saman::Blocking, from: &Path, to: &Path) -> std::io::Result<u64> {
         let made = self.private_fds(|| std::fs::copy(from, to))?;
         let n = made?;
         if self.mode == Mode::Lock {
-            wait_unshared(to)?;
+            wait_unshared(b, to)?;
         }
         Ok(n)
     }
@@ -191,30 +196,34 @@ pub fn spawn<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// [`Hlaup::write`] of this process's owner.
-pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    process().write(path, contents)
+pub fn write(b: &saman::Blocking, path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    process().write(b, path, contents)
 }
 
 /// [`Hlaup::copy`] of this process's owner.
-pub fn copy(from: &Path, to: &Path) -> std::io::Result<u64> {
-    process().copy(from, to)
+pub fn copy(b: &saman::Blocking, from: &Path, to: &Path) -> std::io::Result<u64> {
+    process().copy(b, from, to)
 }
 
 /// Until no process holds PATH open for writing (at most a few seconds): the copies of a descriptor of ours that
 /// a fork made on another thread keeps until its own `exec`.  Our own is closed by now, so nothing new can take one;
 /// the lock keeps out the forks that go through [`spawn`], this waits out the rest (the forks of any other code).
-fn wait_unshared(path: &Path) -> std::io::Result<()> {
-    wait_unshared_within(path, std::time::Duration::from_secs(5))
+fn wait_unshared(b: &saman::Blocking, path: &Path) -> std::io::Result<()> {
+    wait_unshared_within(b, path, std::time::Duration::from_secs(5))
 }
 
-fn wait_unshared_within(path: &Path, within: std::time::Duration) -> std::io::Result<()> {
+fn wait_unshared_within(
+    b: &saman::Blocking,
+    path: &Path,
+    within: std::time::Duration,
+) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let id = {
         let m = std::fs::metadata(path)?;
         (m.dev(), m.ino())
     };
     let deadline = stund::real::instant() + within;
-    while held_for_writing(id) {
+    while held_for_writing(b, id) {
         if stund::real::instant() >= deadline {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -232,7 +241,7 @@ fn wait_unshared_within(path: &Path, within: std::time::Duration) -> std::io::Re
 /// Whether some process holds the file ID (device, inode) open with write access: `/proc/PID/fd/N` naming it, and
 /// `/proc/PID/fdinfo/N` an access mode other than read-only.  A process whose descriptors cannot be read is not one
 /// of ours (a fork of this process has our uid).
-fn held_for_writing(id: (u64, u64)) -> bool {
+fn held_for_writing(b: &saman::Blocking, id: (u64, u64)) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(procs) = std::fs::read_dir("/proc") else {
         return false;
@@ -253,8 +262,9 @@ fn held_for_writing(id: (u64, u64)) -> bool {
             if (m.dev(), m.ino()) != id {
                 continue;
             }
-            let info = eitri::read_string(&p.path().join("fdinfo").join(fd.file_name()), 1 << 16)
-                .unwrap_or_default();
+            let info =
+                eitri::read_string(b, &p.path().join("fdinfo").join(fd.file_name()), 1 << 16)
+                    .unwrap_or_default();
             let flags = info
                 .lines()
                 .find_map(|l| l.strip_prefix("flags:"))

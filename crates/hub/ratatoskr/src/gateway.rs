@@ -512,7 +512,7 @@ impl Gate {
                 continue;
             }
             if let ListenerId::Session(sid) = &kept.reg.listener
-                && let Err(e) = self.session_socket(sessions, sid)
+                && let Err(e) = self.session_socket(sessions, sid).await
             {
                 tracing::warn!(sid, "dropped a registration: {}", e.message);
                 delete(db, &hash).await;
@@ -621,7 +621,7 @@ impl Gate {
         let (listener, url, socket) = match sid {
             Some(sid) => {
                 let sid = sid.as_str().to_owned();
-                let path = self.session_socket(sessions, &sid)?;
+                let path = self.session_socket(sessions, &sid).await?;
                 (ListenerId::Session(sid), None, Some(path))
             }
             None => (
@@ -657,17 +657,19 @@ impl Gate {
     }
 
     /// Session SID's `gateway.sock`, served by the engine until the session closes.
-    fn session_socket(&self, sessions: &Sessions, sid: &str) -> Result<PathBuf, Error> {
+    async fn session_socket(&self, sessions: &Sessions, sid: &str) -> Result<PathBuf, Error> {
         let gw = self.engine()?.0.clone();
         let id = ListenerId::Session(sid.to_owned());
-        sessions.gateway_socket(sid, move |l: UnixListener, cancel: CancellationToken| {
-            sessions.serve(module_path!(), async move {
-                tokio::select! {
-                    () = cancel.cancelled() => {}
-                    () = bifrost::listen::serve_unix(gw, l, id) => {}
-                }
-            });
-        })
+        sessions
+            .gateway_socket(sid, move |l: UnixListener, cancel: CancellationToken| {
+                sessions.serve(module_path!(), async move {
+                    tokio::select! {
+                        () = cancel.cancelled() => {}
+                        () = bifrost::listen::serve_unix(gw, l, id) => {}
+                    }
+                });
+            })
+            .await
     }
 
     /// The registration's chain, judged: at least one step usable now, else every step's reason.

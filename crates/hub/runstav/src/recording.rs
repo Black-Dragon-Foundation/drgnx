@@ -83,9 +83,9 @@ pub fn check_manifest(m: &Value) -> villa::Result<()> {
 const MAX_MANIFEST: u64 = 16 << 20;
 
 /// DIR's `manifest.json`, checked.
-pub fn read_manifest(dir: &Path) -> villa::Result<Value> {
+pub fn read_manifest(b: &saman::Blocking, dir: &Path) -> villa::Result<Value> {
     let path = dir.join("manifest.json");
-    let text = eitri::read_string(&path, MAX_MANIFEST).map_err(|e| {
+    let text = eitri::read_string(b, &path, MAX_MANIFEST).map_err(|e| {
         let e = villa::Error::from(e);
         villa::Error::new(e.kind(), format!("no recording at {}", dir.display()))
             .with_detail(e.to_string())
@@ -1263,7 +1263,7 @@ fn lint_json(file: &str, text: &str, at: usize, v: &Value, out: &mut Vec<Finding
 
 /// Every file under DIR linted: rules 1, 2 and 4, secret-looking values under secret-named fields, the size of the
 /// run, and, for a recording under a repository's `test/fixtures/recordings/`, that the mocks made it.
-pub fn lint_run(dir: &Path) -> villa::Result<Vec<Finding>> {
+pub fn lint_run(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Finding>> {
     let mut files = Vec::new();
     collect(dir, dir, &mut files).map_err(|e| {
         let e = villa::Error::from(e);
@@ -1317,7 +1317,7 @@ pub fn lint_run(dir: &Path) -> villa::Result<Vec<Finding>> {
         });
     }
     if under_fixtures(dir) {
-        let provenance = eitri::read_string(&dir.join("manifest.json"), MAX_MANIFEST)
+        let provenance = eitri::read_string(b, &dir.join("manifest.json"), MAX_MANIFEST)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|m| {

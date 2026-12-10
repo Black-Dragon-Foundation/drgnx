@@ -46,8 +46,8 @@ fn targets(level: &str) -> io::Result<tracing_subscriber::filter::Targets> {
 }
 
 /// Start logging into DIR (made 0700 by the caller): the hub's log, `hub-YYYY-MM-DD.jsonl`.
-pub fn init(dir: &Path) -> io::Result<Guard> {
-    init_named(dir, "hub")
+pub fn init(b: &saman::Blocking, dir: &Path) -> io::Result<Guard> {
+    init_named(b, dir, "hub")
 }
 
 /// From now on, [`crate::err_line`]'s lines (`eline!`) go into this process's daily log as warnings, and so to stderr
@@ -59,11 +59,11 @@ pub fn route_lines() {
 
 /// [`init`] for another process than the hub (a runner's `serve`): its files are `<dir>/NAME-YYYY-MM-DD.jsonl`, the
 /// newest [`KEEP`] kept.
-pub fn init_named(dir: &Path, name: &str) -> io::Result<Guard> {
+pub fn init_named(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<Guard> {
     use tracing_subscriber::Layer;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
-    let (file, guard) = tracing_appender::non_blocking(Daily::open(dir, name)?);
+    let (file, guard) = tracing_appender::non_blocking(Daily::open(b, dir, name)?);
     let targets = targets(&std::env::var("DRGNX_RATATOSKR_LOG").unwrap_or_default())?;
     let journal = std::env::var_os("JOURNAL_STREAM").is_some();
     let (stderr, stderr_flush) = to_stderr(crate::raw_err(), journal, STDERR_LINES);
@@ -238,9 +238,9 @@ struct Daily {
 
 impl Daily {
     /// Today's file opened now, so a log that cannot be written stops the start.
-    fn open(dir: &Path, name: &str) -> io::Result<Daily> {
+    fn open(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<Daily> {
         let day = today();
-        let file = open_day(dir, name, &day)?;
+        let file = open_day(b, dir, name, &day)?;
         prune(dir, name);
         Ok(Daily {
             dir: dir.to_path_buf(),
@@ -251,8 +251,8 @@ impl Daily {
     }
 }
 
-fn open_day(dir: &Path, name: &str, day: &str) -> io::Result<File> {
-    eitri::open_append(&dir.join(format!("{name}-{day}.jsonl")), Some(0o600))
+fn open_day(b: &saman::Blocking, dir: &Path, name: &str, day: &str) -> io::Result<File> {
+    eitri::open_append(b, &dir.join(format!("{name}-{day}.jsonl")), Some(0o600))
         .map_err(io::Error::from)
 }
 
@@ -283,8 +283,9 @@ impl Write for Daily {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let day = today();
         if day != self.day {
-            // a file that cannot be opened keeps the old one in use rather than losing the line
-            if let Ok(f) = open_day(&self.dir, &self.name, &day) {
+            // a file that cannot be opened keeps the old one in use rather than losing the line; this runs on the
+            // log's own worker thread (`tracing_appender::non_blocking`), which no runtime owns: it may block
+            if let Ok(Ok(f)) = saman::entry(|b| open_day(b, &self.dir, &self.name, &day)) {
                 self.file = f;
                 self.day = day;
                 prune(&self.dir, &self.name);

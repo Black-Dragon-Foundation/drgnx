@@ -45,7 +45,7 @@ impl Listener {
 }
 
 /// The process listening on SOCKET, for `stop` (above).
-pub fn listener_of(socket: &Path) -> villa::Result<Listener> {
+pub fn listener_of(b: &saman::Blocking, socket: &Path) -> villa::Result<Listener> {
     let dir = socket.parent().unwrap_or(Path::new("/"));
     let name = Path::new(socket.file_name().unwrap_or_default());
     let fd = runstav::paths::trusted_dir(dir)?;
@@ -55,7 +55,7 @@ pub fn listener_of(socket: &Path) -> villa::Result<Listener> {
             _ => e.to_string(),
         })
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let l = listen::listener(socket).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let l = listen::listener(b, socket).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let me = rustix::process::geteuid().as_raw();
     if l.uid != me {
         return Err(villa::Error::invalid(format!(
@@ -83,7 +83,7 @@ mod listen {
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     const SO_PEERPIDFD: Option<libc::c_int> = None;
 
-    pub(super) fn listener(socket: &Path) -> Result<Listener, String> {
+    pub(super) fn listener(b: &saman::Blocking, socket: &Path) -> Result<Listener, String> {
         let sock = rustix::net::socket_with(
             AddressFamily::UNIX,
             SocketType::STREAM,
@@ -110,7 +110,7 @@ mod listen {
             }
             Some(Err(e)) => return Err(format!("the listener's pidfd does not read: {e}")),
         };
-        let pid = pid_of(&pidfd)?;
+        let pid = pid_of(b, &pidfd)?;
         Ok(Listener { pid, uid, pidfd })
     }
 
@@ -158,9 +158,9 @@ mod listen {
     }
 
     /// The pid FD names: the `Pid:` line of `/proc/self/fdinfo/FD` (-1 or 0: the process is gone).
-    fn pid_of(fd: &OwnedFd) -> Result<u32, String> {
-        // a /proc read never waits on a disk, so it takes no blocking token
+    fn pid_of(b: &saman::Blocking, fd: &OwnedFd) -> Result<u32, String> {
         let info = eitri::read_under_string(
+            b,
             std::path::Path::new("/proc"),
             std::path::Path::new(&format!("/proc/self/fdinfo/{}", fd.as_raw_fd())),
             1 << 16,
@@ -200,7 +200,7 @@ mod listen {
     use std::os::fd::AsRawFd;
     use std::path::Path;
 
-    pub(super) fn listener(socket: &Path) -> Result<Listener, String> {
+    pub(super) fn listener(_b: &saman::Blocking, socket: &Path) -> Result<Listener, String> {
         let sock = std::os::unix::net::UnixStream::connect(socket)
             .map_err(|e| format!("nothing listens on {} ({e})", socket.display()))?;
         let mut pid: libc::pid_t = 0;
@@ -252,7 +252,7 @@ mod listen {
     use std::io;
     use std::path::Path;
 
-    pub(super) fn listener(_socket: &Path) -> Result<Listener, String> {
+    pub(super) fn listener(_b: &saman::Blocking, _socket: &Path) -> Result<Listener, String> {
         Err("this platform cannot tell which process listens on the hub's socket".into())
     }
 
@@ -269,35 +269,35 @@ pub struct Parent {
 }
 
 /// The parent of PID, with that parent's start time.
-pub fn parent_of(pid: i32) -> io::Result<Parent> {
+pub fn parent_of(b: &saman::Blocking, pid: i32) -> io::Result<Parent> {
     if pid <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a process id",
         ));
     }
-    let ppid = os::ppid(pid)?;
+    let ppid = os::ppid(b, pid)?;
     Ok(Parent {
         pid: u32::try_from(ppid).unwrap_or(0),
-        start: os::start_secs(ppid).ok(),
+        start: os::start_secs(b, ppid).ok(),
     })
 }
 
 /// Whether PID is a zombie (it ended and its parent has not reaped it): gone, though `kill(pid, 0)` still succeeds.
-pub fn zombie(pid: i32) -> bool {
-    pid > 0 && os::zombie(pid).unwrap_or(false)
+pub fn zombie(b: &saman::Blocking, pid: i32) -> bool {
+    pid > 0 && os::zombie(b, pid).unwrap_or(false)
 }
 
 /// The working directory of PID as the kernel holds it (an outside bridge's real folder, `outside::attach`):
 /// `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS; `Unsupported` elsewhere.
-pub fn cwd_of(pid: i32) -> io::Result<std::path::PathBuf> {
+pub fn cwd_of(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
     if pid <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a process id",
         ));
     }
-    os::cwd(pid)
+    os::cwd(b, pid)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -306,14 +306,15 @@ mod os {
 
     /// The fields of `/proc/PID/stat` from field 3 (the state) on: comm, field 2, may hold spaces and parens, so they
     /// are counted from after the last `)`.
-    /// A file of /proc as text. A /proc read never waits on a disk, so it takes no blocking token.
-    fn proc_text(path: &str) -> io::Result<String> {
+    /// A file of /proc as text.
+    fn proc_text(b: &saman::Blocking, path: &str) -> io::Result<String> {
         let root = std::path::Path::new("/proc");
-        eitri::read_under_string(root, std::path::Path::new(path), 1 << 16).map_err(io::Error::from)
+        eitri::read_under_string(b, root, std::path::Path::new(path), 1 << 16)
+            .map_err(io::Error::from)
     }
 
-    fn fields(pid: i32) -> io::Result<Vec<String>> {
-        let line = proc_text(&format!("/proc/{pid}/stat"))?;
+    fn fields(b: &saman::Blocking, pid: i32) -> io::Result<Vec<String>> {
+        let line = proc_text(b, &format!("/proc/{pid}/stat"))?;
         Ok(after_comm(&line)?.map(str::to_owned).collect())
     }
 
@@ -337,23 +338,23 @@ mod os {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "unreadable /proc/PID/stat"))
     }
 
-    pub(super) fn ppid(pid: i32) -> io::Result<i32> {
-        number(field(&fields(pid)?, 4)?)
+    pub(super) fn ppid(b: &saman::Blocking, pid: i32) -> io::Result<i32> {
+        number(field(&fields(b, pid)?, 4)?)
     }
 
-    pub(super) fn cwd(pid: i32) -> io::Result<std::path::PathBuf> {
+    pub(super) fn cwd(_b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/cwd"))
     }
 
-    pub(super) fn zombie(pid: i32) -> io::Result<bool> {
-        Ok(matches!(field(&fields(pid)?, 3)?, "Z" | "X"))
+    pub(super) fn zombie(b: &saman::Blocking, pid: i32) -> io::Result<bool> {
+        Ok(matches!(field(&fields(b, pid)?, 3)?, "Z" | "X"))
     }
 
     /// The boot time (`btime` of `/proc/stat`, whole seconds since the epoch) plus field 22, the start in clock ticks
     /// since boot: the same every time it is read, so the identity's hash never moves.
-    pub(super) fn start_secs(pid: i32) -> io::Result<f64> {
-        let ticks: u64 = number(field(&fields(pid)?, 22)?)?;
-        let stat = proc_text("/proc/stat")?;
+    pub(super) fn start_secs(b: &saman::Blocking, pid: i32) -> io::Result<f64> {
+        let ticks: u64 = number(field(&fields(b, pid)?, 22)?)?;
+        let stat = proc_text(b, "/proc/stat")?;
         let btime: u64 = stat
             .lines()
             .find_map(|l| l.strip_prefix("btime "))
@@ -397,12 +398,12 @@ mod os {
         Ok(unsafe { info.assume_init() })
     }
 
-    pub(super) fn ppid(pid: i32) -> io::Result<i32> {
+    pub(super) fn ppid(_b: &saman::Blocking, pid: i32) -> io::Result<i32> {
         Ok(info(pid)?.pbi_ppid as i32)
     }
 
     /// `pvi_cdir.vip_path` of PROC_PIDVNODEPATHINFO: the current directory's path, NUL-terminated.
-    pub(super) fn cwd(pid: i32) -> io::Result<std::path::PathBuf> {
+    pub(super) fn cwd(_b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
         use std::os::unix::ffi::OsStrExt;
         let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
         let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
@@ -443,11 +444,11 @@ mod os {
         Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&raw)))
     }
 
-    pub(super) fn zombie(pid: i32) -> io::Result<bool> {
+    pub(super) fn zombie(_b: &saman::Blocking, pid: i32) -> io::Result<bool> {
         Ok(info(pid)?.pbi_status == libc::SZOMB)
     }
 
-    pub(super) fn start_secs(pid: i32) -> io::Result<f64> {
+    pub(super) fn start_secs(_b: &saman::Blocking, pid: i32) -> io::Result<f64> {
         let i = info(pid)?;
         Ok(i.pbi_start_tvsec as f64 + i.pbi_start_tvusec as f64 / 1e6)
     }
@@ -457,19 +458,19 @@ mod os {
 mod os {
     use std::io;
 
-    pub(super) fn ppid(_pid: i32) -> io::Result<i32> {
+    pub(super) fn ppid(_b: &saman::Blocking, _pid: i32) -> io::Result<i32> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn cwd(_pid: i32) -> io::Result<std::path::PathBuf> {
+    pub(super) fn cwd(_b: &saman::Blocking, _pid: i32) -> io::Result<std::path::PathBuf> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn zombie(_pid: i32) -> io::Result<bool> {
+    pub(super) fn zombie(_b: &saman::Blocking, _pid: i32) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn start_secs(_pid: i32) -> io::Result<f64> {
+    pub(super) fn start_secs(_b: &saman::Blocking, _pid: i32) -> io::Result<f64> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

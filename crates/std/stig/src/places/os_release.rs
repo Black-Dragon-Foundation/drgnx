@@ -46,13 +46,13 @@ pub fn os_release_from(text: &str) -> OsRelease {
 }
 
 /// The `os-release` under ROOT: `etc/os-release` (a link on most systems: it is followed), else `usr/lib/os-release`.
-pub fn os_release_in(root: &Path) -> villa::Result<OsRelease> {
+pub fn os_release_in(b: &saman::Blocking, root: &Path) -> villa::Result<OsRelease> {
     for rel in ["etc/os-release", "usr/lib/os-release"] {
         // the link is followed here, once; the file is then read by its real name, which holds no link
         let Ok(real) = std::fs::canonicalize(root.join(rel)) else {
             continue;
         };
-        let text = eitri::read_string(&real, eitri::SMALL_FILE)?;
+        let text = eitri::read_string(b, &real, eitri::SMALL_FILE)?;
         return Ok(os_release_from(&text));
     }
     Err(villa::Error::not_found(
@@ -61,8 +61,8 @@ pub fn os_release_in(root: &Path) -> villa::Result<OsRelease> {
 }
 
 /// This machine's `os-release`.
-pub fn os_release() -> villa::Result<OsRelease> {
-    os_release_in(Path::new("/"))
+pub fn os_release(b: &saman::Blocking) -> villa::Result<OsRelease> {
+    os_release_in(b, Path::new("/"))
 }
 
 /// The system a single `os-release` word names.
@@ -94,7 +94,7 @@ pub fn system_for(target_os: &str, arch: &str, os: &OsRelease) -> System {
 }
 
 /// This machine's system.
-pub fn system() -> System {
-    let os = os_release().unwrap_or_default();
+pub fn system(b: &saman::Blocking) -> System {
+    let os = os_release(b).unwrap_or_default();
     system_for(std::env::consts::OS, std::env::consts::ARCH, &os)
 }

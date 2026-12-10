@@ -142,7 +142,7 @@ fn records_org_scale(b: &saman::Blocking, args: &[String]) -> villa::Result<Exit
         metrics,
     };
     report
-        .write_json(&out)
+        .write_json(b, &out)
         .map_err(|e| villa::Error::io(e.to_string()))?;
     out_line(&format!("{}: {:?}", report.name, report.metrics));
     Ok(ExitCode::SUCCESS)
@@ -194,7 +194,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             pid
         }
     };
-    let measured = measure(pid);
+    let measured = measure(b, pid);
     if let Some(mut c) = child {
         // the measured child is ours to end; one that already exited is no failure of the measurement
         annall::done(c.kill(), "end the measured child");
@@ -215,7 +215,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         ]),
     };
     report
-        .write_json(&args.out)
+        .write_json(b, &args.out)
         .map_err(|e| villa::Error::io(e.to_string()))?;
     out_line(&format!("{}: {:?}", report.name, report.metrics));
     for (comm, n) in w.per_thread.iter().filter(|(_, n)| *n > 0) {
@@ -225,7 +225,8 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let Some(base_path) = args.base else {
         return Ok(ExitCode::SUCCESS);
     };
-    let base = Report::read_json(&base_path).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let base =
+        Report::read_json(b, &base_path).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let regressions = report.compare(&base, TOLERANCE);
     for r in &regressions {
         err_line(&format!("regression: {r}"));
@@ -237,9 +238,9 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     })
 }
 
-fn measure(pid: u32) -> villa::Result<(u64, vag::ThreadWakeups)> {
-    let pss = pss_kib(pid).map_err(|e| villa::Error::io(e.to_string()))?;
-    let w = wakeups(pid, WINDOW).map_err(|e| villa::Error::io(e.to_string()))?;
+fn measure(b: &saman::Blocking, pid: u32) -> villa::Result<(u64, vag::ThreadWakeups)> {
+    let pss = pss_kib(b, pid).map_err(|e| villa::Error::io(e.to_string()))?;
+    let w = wakeups(b, pid, WINDOW).map_err(|e| villa::Error::io(e.to_string()))?;
     Ok((pss, w))
 }
 

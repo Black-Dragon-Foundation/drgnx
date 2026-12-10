@@ -421,7 +421,7 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
         );
         let sock = dir.path().join("job.sock");
         handle.listen(
-            proxy::Listener::Unix(crate::sessions::bind_socket(&sock).unwrap()),
+            proxy::Listener::Unix(crate::sessions::bind_socket_async(&sock).await.unwrap()),
             1,
         );
         let (_task, mut s, mut seen) = start(hub(&f, true), "j1", "s1", web, prx).await;

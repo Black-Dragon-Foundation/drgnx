@@ -429,7 +429,7 @@ mod tests {
                 assert!(matches!(r, Err(FsError::Escapes)), "{rel}: {r:?}");
                 let r = crate::read::read_regular(fd.as_fd(), Path::new(rel), 16);
                 assert!(matches!(r, Err(FsError::Escapes)), "read {rel}: {r:?}");
-                let r = crate::write_regular(fd.as_fd(), Path::new(rel), b"x", 0o644);
+                let r = crate::write::write_regular(fd.as_fd(), Path::new(rel), b"x", 0o644);
                 assert!(matches!(r, Err(FsError::Escapes)), "write {rel}: {r:?}");
             }
             assert_eq!(seam::calls(), 1, "a refused path made a syscall");
@@ -464,11 +464,11 @@ mod tests {
                     "read_regular",
                 );
                 unsupported(
-                    crate::write_regular(fd.as_fd(), Path::new("b/g"), b"x", 0o644),
+                    crate::write::write_regular(fd.as_fd(), Path::new("b/g"), b"x", 0o644),
                     "write_regular",
                 );
                 unsupported(
-                    crate::trusted_program(&[Path::new("/usr/bin/env")]).map(drop),
+                    crate::trusted::trusted_program(&[Path::new("/usr/bin/env")]).map(drop),
                     "trusted_program",
                 );
                 assert!(
