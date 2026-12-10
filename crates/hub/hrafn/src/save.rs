@@ -40,7 +40,7 @@ pub struct SaveCtx<'a> {
     pub git: Arc<dyn Git + Send + Sync>,
     pub door: Arc<dyn TreeGit + Send + Sync>,
     pub config: &'a Config,
-    pub allow: Arc<Allow>,
+    pub allow: Arc<Allow<'static>>,
     /// Now, in milliseconds, on the owner's clock.
     pub now_ms: i64,
 }
@@ -94,7 +94,7 @@ struct Fates {
     door: Arc<dyn TreeGit + Send + Sync>,
     root: PathBuf,
     config: Config,
-    allow: Arc<Allow>,
+    allow: Arc<Allow<'static>>,
     files: Vec<(String, Vec<u8>, bool)>,
 }
 

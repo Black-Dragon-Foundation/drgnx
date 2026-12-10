@@ -14,7 +14,7 @@ use crate::files::{Tok, dot_path, sensitive_name, tok_match, tokens};
 
 /// The hub's deny-list as Hrafn gets it: whether PATH may be listed at all. It runs on a blocking thread (the token),
 /// because the deny-list reads files.
-pub type Allow = dyn Fn(&saman::Blocking, &str) -> bool + Send + Sync;
+pub type Allow<'a> = dyn Fn(&saman::Blocking, &str) -> bool + Send + Sync + 'a;
 
 /// What the rules say of one path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,7 +280,7 @@ impl Rules {
     }
 
     /// The refusal no layer can lift, as the rule text `why` shows.
-    fn refused(&self, b: &saman::Blocking, path: &str, allow: &Allow) -> Option<&'static str> {
+    fn refused(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> Option<&'static str> {
         if path.contains('\n') {
             // `hash-object --stdin-paths` is line-based
             Some("a newline in the name")
@@ -300,7 +300,7 @@ impl Rules {
     /// The part of [`Rules::admit`] nothing lifts, not even `include_ignored` (one-engine design §3a rule 2): a newline in
     /// PATH's name, inside a nested repository, or on the hub's deny-list (ALLOW). The files git ignores pass it too
     /// ([`crate::files::ignored_admitted`]).
-    pub fn out_whatever(&self, b: &saman::Blocking, path: &str, allow: &Allow) -> bool {
+    pub fn out_whatever(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> bool {
         path.contains('\n') || self.nested.iter().any(|p| path.starts_with(p)) || !allow(b, path)
     }
 
@@ -308,7 +308,7 @@ impl Rules {
     /// repository, on the deny-list, or out by the rules' layers), listed unparsed (a dot path, a secret-looking name:
     /// for the exact modes alone, which [`crate::files::visible_name`] shows per caller), or parsed. Size, binary and
     /// `.gitattributes` are the listing's: they need the file.
-    pub fn admit(&self, b: &saman::Blocking, path: &str, allow: &Allow) -> Admit {
+    pub fn admit(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> Admit {
         if self.out_whatever(b, path, allow) {
             return Admit::Out;
         }
@@ -323,7 +323,7 @@ impl Rules {
         }
     }
 
-    pub fn decide(&self, b: &saman::Blocking, path: &str, allow: &Allow) -> Decision {
+    pub fn decide(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> Decision {
         if let Some(why) = self.refused(b, path, allow) {
             return Decision {
                 verdict: Verdict::Ignored,

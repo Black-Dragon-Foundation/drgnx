@@ -69,7 +69,7 @@ pub async fn read(
     store: &CodeStore,
     view: View,
     root: &Path,
-    allow: Arc<Allow>,
+    allow: Arc<Allow<'static>>,
 ) -> Result<Live, StoreError> {
     let v = view.tree();
     // the view's owed rows: its own row of a path, else the base's (a tombstone has no blob and is owed nothing)

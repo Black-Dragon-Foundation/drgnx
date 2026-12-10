@@ -1534,7 +1534,7 @@ impl Project {
     pub async fn history_sync(&self) -> Result<SyncReport, ProjectError> {
         let h = self.inner.history().await?;
         let inner = self.inner.clone();
-        let allow: Arc<hrafn::rules::Allow> =
+        let allow: Arc<hrafn::rules::Allow<'static>> =
             Arc::new(move |b: &saman::Blocking, p: &str| inner.allowed(b, p));
         let (base, user) = (self.inner.base.clone(), self.inner.config.user.clone());
         let filter = clock::blocking(move |b| Filter::read(b, &base, &user, allow))

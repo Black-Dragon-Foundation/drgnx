@@ -981,7 +981,7 @@ pub fn why(
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &Allow,
+    allow: &Allow<'_>,
     path: &str,
 ) -> io::Result<Decision> {
     let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
@@ -1073,7 +1073,7 @@ pub(crate) fn judge(
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &Allow,
+    allow: &Allow<'_>,
     files: &[(&str, &[u8])],
 ) -> io::Result<Vec<Option<Listed>>> {
     let mut out: Vec<Option<Listed>> = files.iter().map(|_| None).collect();
@@ -1195,7 +1195,7 @@ pub fn ignored_admitted(
     b: &saman::Blocking,
     root: &Path,
     git: &dyn Git,
-    allow: &Allow,
+    allow: &Allow<'_>,
 ) -> io::Result<Vec<String>> {
     let none = RuleSet::default();
     let rules = Rules::new(&none, &none, &none, &git.nested(b, root)?);
@@ -1214,7 +1214,7 @@ pub fn list(
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &Allow,
+    allow: &Allow<'_>,
 ) -> io::Result<Vec<Listed>> {
     list_with(b, root, git, config, allow, &mut Snapshot::default())
 }
@@ -1228,7 +1228,7 @@ pub fn list_with(
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &Allow,
+    allow: &Allow<'_>,
     snap: &mut Snapshot,
 ) -> io::Result<Vec<Listed>> {
     let began = stund::wall()

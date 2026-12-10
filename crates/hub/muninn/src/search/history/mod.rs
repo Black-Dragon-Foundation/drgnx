@@ -85,7 +85,7 @@ impl Treat {
 #[derive(Clone)]
 pub struct Filter {
     rules: Arc<Rules>,
-    allow: Arc<Allow>,
+    allow: Arc<Allow<'static>>,
 }
 
 impl Filter {
@@ -94,7 +94,7 @@ impl Filter {
         b: &saman::Blocking,
         repo: &Path,
         user: &RuleSet,
-        allow: Arc<Allow>,
+        allow: Arc<Allow<'static>>,
     ) -> std::io::Result<Filter> {
         use hrafn::Git;
         let repo_layer = hrafn::files::read_repo(b, repo)?;

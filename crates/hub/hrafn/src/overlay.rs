@@ -60,7 +60,7 @@ pub struct Cx<'a> {
     pub config: &'a Config,
     /// The base's `.drgnx/search.toml` ([`crate::files::read_repo`]), read for this run.
     pub repo: &'a RuleSet,
-    pub allow: Arc<Allow>,
+    pub allow: Arc<Allow<'static>>,
 }
 
 /// What one seed, re-diff or re-check did.
@@ -212,7 +212,7 @@ struct Settle {
     root: std::path::PathBuf,
     config: Config,
     repo: RuleSet,
-    allow: Arc<Allow>,
+    allow: Arc<Allow<'static>>,
     root_fd: eitri::Pinned,
     base: HashMap<String, String>,
     rows: HashMap<String, Option<String>>,

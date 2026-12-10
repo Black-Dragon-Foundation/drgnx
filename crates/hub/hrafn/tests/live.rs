@@ -19,7 +19,7 @@ const BEFORE: &str = "pub fn old_name() {}\n";
 /// on line 5.
 const AFTER: &str = "\n\npub fn fresh_name() {}\n\npub fn another() { fresh_name(); }\n";
 
-fn allow_all() -> Arc<hrafn::rules::Allow> {
+fn allow_all() -> Arc<hrafn::rules::Allow<'static>> {
     Arc::new(|_: &saman::Blocking, _: &str| true)
 }
 
