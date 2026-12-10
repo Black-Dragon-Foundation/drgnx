@@ -541,6 +541,7 @@ impl CodeStore {
         if let Some(s) = taken {
             s.shutdown();
         }
+        self.shared().close_pool();
     }
 
     /// What ends this store's thread, whoever else holds the store: [`Closer::close`] queues the stop behind the writes
@@ -548,7 +549,7 @@ impl CodeStore {
     /// blocking pool and never on an async worker. After it every call on the store (any clone of its `Arc`) is
     /// `Closed`, and [`CodeStore::is_closed`] is true.
     pub fn closer(&self) -> Closer {
-        Closer(saman::lock(&self.store).take())
+        Closer(saman::lock(&self.store).take(), self.shared())
     }
 
     /// Whether the store's thread has ended (or is ending): a closed store answers no call, and its file is free for
@@ -559,14 +560,16 @@ impl CodeStore {
 }
 
 /// The end of one store's thread ([`CodeStore::closer`]).
-pub struct Closer(Option<Store>);
+pub struct Closer(Option<Store>, Arc<crate::reads::Shared>);
 
 impl Closer {
-    /// Queue the stop and wait for the thread to end. Blocking.
+    /// Queue the stop and wait for the thread to end, then end the read pool (a read in flight ends first, a read that
+    /// begins after is refused): when this returns the store holds no connection on its file. Blocking.
     pub fn close(self) {
         if let Some(s) = self.0 {
             s.shutdown();
         }
+        self.1.close_pool();
     }
 }
 
