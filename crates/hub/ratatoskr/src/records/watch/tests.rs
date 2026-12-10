@@ -71,6 +71,45 @@ fn a_mirror_edit_is_seen_without_a_poll() {
     })
 }
 
+/// The OS tells only of changes after a folder's watch begins: a mirror edited between its last read and the start of
+/// its folder's watch (an edit saved in place right after `records/adopt`, while the follower's pass read it half
+/// written) is looked at once the watch begins, so its edit is never lost.
+#[test]
+fn an_edit_made_before_the_folders_watch_began_is_seen_when_it_begins() {
+    saman::block_on_current(async move {
+        let f = fix().await;
+        let p = f.root.join("docs/plans/x/w.md");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::write_async(&p, PLAN).await.unwrap();
+        stjorn::records::adopt::adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let worker = Worker::start(
+            f.mirrors.clone(),
+            f.db.clone(),
+            f.hub.clone(),
+            Arc::new(|_: &str, _| {}),
+        );
+        // the edit lands before any watch: the OS will never tell of it
+        eitri::fs::write_async(&p, PLAN.replace("Task 1: a", "Task 1: renamed"))
+            .await
+            .unwrap();
+        let mut watch = Watch::start().unwrap();
+        watch.follow(&worker).await;
+        assert!(
+            title(&f.db).await.contains("renamed"),
+            "the edit made before the watch began was not seen"
+        );
+    })
+}
+
 /// The hooks' list follows the mirror rows: a mirror adopted outside the worker (`records/adopt`) is listed at the next
 /// follow, and gone from it once it is forgotten.
 #[test]
