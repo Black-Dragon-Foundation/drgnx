@@ -1049,7 +1049,12 @@ fn the_mock_child_ends_when_the_mock_drops() {
         let port = mock.port;
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
         drop(mock);
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        // the keeper thread is asked to end and not waited for: the port closes when it has ended the child's group
+        skuld::wait_until("the mock's port closing", 20, || {
+            std::net::TcpStream::connect(("127.0.0.1", port))
+                .is_err()
+                .then_some(())
+        });
     })
     .unwrap();
 }
