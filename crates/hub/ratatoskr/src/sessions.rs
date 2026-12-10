@@ -1474,17 +1474,22 @@ impl Sessions {
     /// At the stop, under the lock: every socket unbound and its connections ended.  Rows and directories stay: the
     /// next start binds them again.
     pub fn unbind_all(&self) {
+        self.unbind_all_with(remove_socket);
+    }
+
+    /// [`Sessions::unbind_all`] with each socket removed by REMOVE (the tests look at the table during a removal).
+    fn unbind_all_with(&self, remove: impl Fn(&Path)) {
         for live in saman::lock(&self.live).values() {
             live.cancel.cancel();
-            remove_socket(&live.path);
+            remove(&live.path);
             if let Some(g) = &live.gateway {
-                remove_socket(g);
+                remove(g);
             }
             if let Some(s) = &live.search {
-                remove_socket(s);
+                remove(s);
             }
             if let Some(s) = &live.plugins {
-                remove_socket(s);
+                remove(s);
             }
         }
     }
@@ -2080,6 +2085,39 @@ mod tests {
             assert_eq!(one, two, "the second ask got another socket");
             assert_eq!(served_again.load(Ordering::Acquire), 0, "served twice");
             assert!(h.front.mcp.is_live(&a.sid));
+            h.front.end_now().await;
+        })
+    }
+
+    // the stop removes each socket outside the session table's lock: the stop runs on the main thread, where the stall
+    // watchdog sees no poll, and a removal that waits on the disk must never hold a worker that reads the table (the
+    // prune, the status). Each removal looks at the table with a try, so a held table answers none and never waits.
+    #[test]
+    fn the_stop_removes_the_sockets_outside_the_session_table() {
+        saman::block_on_current(async move {
+            let h = hub_on().await;
+            let a = h
+                .front
+                .mcp
+                .open(params(json!({"agent": "s-1", "owner": me()})))
+                .await
+                .unwrap();
+            let seen = std::cell::RefCell::new(Vec::new());
+            h.front.mcp.unbind_all_with(|p| {
+                seen.borrow_mut()
+                    .push((p.to_owned(), h.front.mcp.sessions_now()));
+                remove_socket(p);
+            });
+            let seen = seen.into_inner();
+            assert!(
+                seen.iter().any(|(p, _)| p.to_string_lossy() == a.socket),
+                "the session's socket was not removed: {seen:?}"
+            );
+            assert!(
+                seen.iter().all(|(_, n)| *n == Some(1)),
+                "a socket was removed while the table was held: {seen:?}"
+            );
+            assert!(!Path::new(&a.socket).exists());
             h.front.end_now().await;
         })
     }
