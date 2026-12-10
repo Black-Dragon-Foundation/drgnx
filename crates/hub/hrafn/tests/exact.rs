@@ -19,10 +19,16 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
-    let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(b, &p, bytes).unwrap();
+/// REL under ROOT with BYTES, written on saman's `FS` class (the tests are async).
+async fn write(root: &Path, rel: &str, bytes: &[u8]) {
+    let (p, bytes) = (root.join(rel), bytes.to_vec());
+    saman::blocking::FS
+        .run("exact-test-write", move |b| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::replace_file(b, &p, &bytes).unwrap();
+        })
+        .await
+        .unwrap();
 }
 
 const ALLOW_ALL: fn(&str) -> bool = |_| true;
@@ -41,7 +47,7 @@ impl Repo {
         std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         for (p, b) in files {
-            write(&root, p, b);
+            write(&root, p, b).await;
         }
         git(&root, &["add", "-A", "-f"]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "one"]);
@@ -244,7 +250,7 @@ fn visibility_rows_per_caller() {
             ("id_rsa.pem", b"needle\n"),
         ])
         .await;
-        write(&r.root, "build/out.txt", b"needle\n");
+        write(&r.root, "build/out.txt", b"needle\n").await;
         let paths = |a: &ExactAnswer| a.hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>();
         let ask = |caller, include_ignored| ExactQuery {
             caller,
@@ -271,8 +277,8 @@ fn visibility_rows_per_caller() {
 fn an_ignored_file_on_the_deny_list_never_answers() {
     saman::block_on_current(async {
         let r = Repo::new(&[(".gitignore", b"build/\n"), ("a.rs", b"needle\n")]).await;
-        write(&r.root, "build/out.txt", b"needle\n");
-        write(&r.root, "build/private/notes.txt", b"needle\n");
+        write(&r.root, "build/out.txt", b"needle\n").await;
+        write(&r.root, "build/private/notes.txt", b"needle\n").await;
         let deny = |p: &str| !p.starts_with("build/private/");
         let snap = r.snap().await;
         for caller in [Caller::Agent, Caller::User] {
@@ -299,7 +305,7 @@ fn a_file_changed_since_the_snapshot_is_searched_in_its_newer_bytes() {
     saman::block_on_current(async {
         let r = Repo::new(&[("a.txt", b"needle\n"), ("b.txt", b"needle\n")]).await;
         let snap = r.snap().await;
-        write(&r.root, "b.txt", b"other\nneedle now\n");
+        write(&r.root, "b.txt", b"other\nneedle now\n").await;
         let a = crate::scan_on(&snap, &r.root, ALLOW_ALL, &text("needle"), None)
             .await
             .unwrap();
@@ -331,7 +337,7 @@ fn past_the_newer_bound_the_changed_files_are_named_not_searched() {
         .await;
         let snap = r.snap().await;
         for f in ["b.txt", "c.txt", "d.txt"] {
-            write(&r.root, f, b"other\nneedle now\n");
+            write(&r.root, f, b"other\nneedle now\n").await;
         }
         let q = ExactQuery {
             newer_max: 0,
@@ -398,7 +404,7 @@ fn edit_set_and_its_conflicts() {
                 .all(|e| e.path != "a.rs" || e.blob == old_a)
         );
         assert!(check(&set, &*r.snap().await).is_empty(), "nothing moved");
-        write(&r.root, "a.rs", b"let foo_1 = 2;\n");
+        write(&r.root, "a.rs", b"let foo_1 = 2;\n").await;
         std::fs::remove_file(r.root.join("c.rs")).unwrap();
         r.index().await;
         let newer = r.snap().await;

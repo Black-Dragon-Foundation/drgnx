@@ -5,7 +5,7 @@
 //! test-pattern: pure (D): the merge is driven one step at a time by the test.
 
 use crate::exact::Repo;
-use crate::saves::{both, git, put, q, save};
+use crate::saves::{both, git, put_async, q, save};
 use hrafn::CodeStore;
 use hrafn::ngram::merge::{MergeStep, SegState, step};
 
@@ -19,11 +19,12 @@ fn files() -> Vec<(&'static str, &'static [u8])> {
 /// Nine more passes, a file each: with the first, ten level-0 segments (a pass no longer merges).
 async fn nine_passes(r: &Repo) {
     for i in 0..9 {
-        put(
+        put_async(
             &r.root,
             &format!("m/g{i}.txt"),
             format!("merge file {i} unique{i} with a few more words to make grams\n").as_bytes(),
-        );
+        )
+        .await;
         git(&r.root, &["add", "-A", "-f"]);
         git(&r.root, &["commit", "-q", "-m", "more"]);
         r.index().await;
@@ -110,7 +111,7 @@ fn a_query_and_a_save_during_a_chunked_merge_are_answered() {
         nine_passes(&r).await;
         begun(&r).await;
         assert_eq!(both(&r, &q("unique4")).await.hits.len(), 1);
-        put(&r.root, "m/g4.txt", b"merge file 4 changed4 words\n");
+        put_async(&r.root, "m/g4.txt", b"merge file 4 changed4 words\n").await;
         let s = save(&r, &[("m/g4.txt", 1)]).await;
         assert_eq!(s.fast, ["m/g4.txt"], "{s:?}");
         assert_eq!(both(&r, &q("changed4")).await.hits.len(), 1);
@@ -130,10 +131,10 @@ fn a_revert_during_a_chunked_merge_is_found_after_it() {
         let r = Repo::new(&files()).await;
         nine_passes(&r).await;
         let original = std::fs::read(r.root.join("m/g0.txt")).unwrap();
-        put(&r.root, "m/g0.txt", b"merge file 0 changedzero\n");
+        put_async(&r.root, "m/g0.txt", b"merge file 0 changedzero\n").await;
         assert_eq!(save(&r, &[("m/g0.txt", 1)]).await.fast, ["m/g0.txt"]);
         begun(&r).await;
-        put(&r.root, "m/g0.txt", &original);
+        put_async(&r.root, "m/g0.txt", &original).await;
         assert_eq!(save(&r, &[("m/g0.txt", 2)]).await.fast, ["m/g0.txt"]);
         let steps = to_idle(&r.store).await;
         assert!(steps.contains(&MergeStep::Swapped), "{steps:?}");

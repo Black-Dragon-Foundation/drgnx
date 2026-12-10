@@ -5,7 +5,7 @@
 //! test-pattern: pure (D): files are written and backdated by the test; the clock the restamp reads is an argument.
 
 use crate::exact::Repo;
-use crate::saves::{put, q};
+use crate::saves::{put_async, q};
 use hrafn::exact::{ExactQuery, RUN};
 use hrafn::save::restamp;
 use hrafn::state::Cause;
@@ -22,8 +22,8 @@ fn files() -> Vec<(&'static str, &'static [u8])> {
 }
 
 /// REL's modification time set to that long ago.
-fn backdate(b: &saman::Blocking, root: &Path, rel: &str, ago: Duration) {
-    let f = eitri::open_existing(b, &root.join(rel)).unwrap();
+async fn backdate(root: &Path, rel: &str, ago: Duration) {
+    let f = eitri::open_existing_async(&root.join(rel)).await.unwrap();
     f.set_modified(stund::wall() - ago).unwrap();
 }
 
@@ -83,7 +83,7 @@ fn a_clean_row_is_not_hashed_and_a_racy_one_is_until_it_is_restamped() {
         let r = Repo::new(&files()).await;
         // the rows were written moments after their files: racy. Their files now look an hour old
         for (p, _) in files() {
-            backdate(&r.root, p, Duration::from_secs(3600));
+            backdate(&r.root, p, Duration::from_secs(3600)).await;
         }
         let racy = r.scan(&q("needle")).await;
         assert!(racy.cost.files_read > 0);
@@ -125,7 +125,7 @@ fn a_clean_row_is_not_hashed_and_a_racy_one_is_until_it_is_restamped() {
 fn a_restamp_marks_a_changed_file_dirty_and_stamps_nothing_for_it() {
     saman::block_on_current(async {
         let r = Repo::new(&files()).await;
-        put(&r.root, "c/other.md", b"quietly changed\n");
+        put_async(&r.root, "c/other.md", b"quietly changed\n").await;
         let stamped = restamp(&r.store, &r.root, now_ns(Duration::from_secs(10)))
             .await
             .unwrap();

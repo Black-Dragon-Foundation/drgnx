@@ -221,6 +221,22 @@ fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
+/// [`repo`] for an async test, on [`crate::on_class`].
+async fn repo_async(manifest: &[(&str, &str)]) -> tempfile::TempDir {
+    let manifest: Vec<(String, String)> = manifest
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.to_string()))
+        .collect();
+    crate::on_class(move |b| {
+        let manifest: Vec<(&str, &str)> = manifest
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        repo(b, &manifest)
+    })
+    .await
+}
+
 fn run(b: &saman::Blocking, dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
     list(b, dir, &GitCli, cfg, &allow_all)
 }
@@ -314,13 +330,14 @@ async fn chunk_counts(s: &CodeStore, path: &str) -> (i64, i64) {
 #[test]
 fn no_embed_is_listed_without_vectors() {
     saman::block_on_current(async {
-        let d = repo(&[
+        let d = repo_async(&[
             ("a.rs", "fn alpha_thing() {}\n"),
             (
                 "data/table.json",
                 "{\"words\": \"several words of plain text for one chunk\"}\n",
             ),
-        ]);
+        ])
+        .await;
         let cfg = user(set(&[], &[], &["*.json"]));
         let l = run_on(d.path(), &cfg).await.unwrap();
         assert_eq!(
@@ -354,10 +371,11 @@ fn no_embed_is_listed_without_vectors() {
 #[test]
 fn a_no_embed_rule_added_later_rewrites_the_chunks() {
     saman::block_on_current(async {
-        let d = repo(&[(
+        let d = repo_async(&[(
             "data/table.json",
             "{\"words\": \"several words of plain text for one chunk\"}\n",
-        )]);
+        )])
+        .await;
         let s = store_of(d.path()).await;
         let l = run_on(d.path(), &Config::default()).await.unwrap();
         index(&s, d.path(), &l).await;

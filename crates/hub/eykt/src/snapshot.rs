@@ -780,13 +780,13 @@ pub fn restore_into(
         };
         let done = match c.to_mode {
             0 => eitri::remove_beneath(b2, dir, &c.path),
-            0o100644 | 0o100755 => bytes().and_then(|b| {
-                make_parents(dir, &c.path)?;
-                eitri::write_regular(b, dir, &c.path, &b, c.to_mode & 0o777)
+            0o100644 | 0o100755 => bytes().and_then(|body| {
+                make_parents(b2, dir, &c.path)?;
+                eitri::write_regular(b2, dir, &c.path, &body, c.to_mode & 0o777)
             }),
-            0o120000 => bytes().and_then(|b| {
-                make_parents(dir, &c.path)?;
-                eitri::symlink_beneath(b, dir, &c.path, &b)
+            0o120000 => bytes().and_then(|body| {
+                make_parents(b2, dir, &c.path)?;
+                eitri::symlink_beneath(b2, dir, &c.path, &body)
             }),
             0o160000 => {
                 r.skipped.push((c.path, "gitlink".into()));

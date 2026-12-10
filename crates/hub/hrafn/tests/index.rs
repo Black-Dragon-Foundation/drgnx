@@ -809,6 +809,22 @@ mod fresh {
         dir
     }
 
+    /// [`repo`] for an async test, on [`crate::on_class`].
+    async fn repo_async(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let files: Vec<(String, String)> = files
+            .iter()
+            .map(|(p, c)| (p.to_string(), c.to_string()))
+            .collect();
+        crate::on_class(move |b| {
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, c)| (p.as_str(), c.as_str()))
+                .collect();
+            repo(b, &files)
+        })
+        .await
+    }
+
     /// The listing of DIR, on the blocking class.
     async fn listed(dir: &Path, config: &Config) -> Vec<Listed> {
         let (dir, config) = (dir.to_path_buf(), config.clone());
@@ -827,7 +843,7 @@ mod fresh {
     #[test]
     fn uncommitted_edit_counts() {
         saman::block_on_current(async {
-            let d = repo(&[("a.el", A)]);
+            let d = repo_async(&[("a.el", A)]).await;
             let s = store().await;
             let first = listed(d.path(), &Config::default()).await;
             index(&s, d.path(), &first).await;
@@ -941,7 +957,7 @@ mod fresh {
     #[test]
     fn excluded_only_commit_is_not_stale() {
         saman::block_on_current(async {
-            let d = repo(&[("a.el", A), ("notes.txt", "one\n")]);
+            let d = repo_async(&[("a.el", A), ("notes.txt", "one\n")]).await;
             let config = Config {
                 user: hrafn::rules::RuleSet {
                     ignore: vec!["*.txt".into()],
@@ -966,7 +982,7 @@ mod fresh {
     #[test]
     fn no_watches_falls_back_to_the_hash_diff() {
         saman::block_on_current(async {
-            let d = repo(&[("a.el", A), ("b.el", B)]);
+            let d = repo_async(&[("a.el", A), ("b.el", B)]).await;
             let s = store().await;
             index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
             assert!(

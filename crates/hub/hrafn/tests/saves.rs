@@ -23,6 +23,15 @@ pub(crate) fn put(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 
+/// [`put`] from async code: on saman's `FS` class.
+pub(crate) async fn put_async(root: &Path, rel: &str, bytes: &[u8]) {
+    let (root, rel, bytes) = (root.to_path_buf(), rel.to_string(), bytes.to_vec());
+    saman::blocking::FS
+        .run("saves-test-put", move |b| put(b, &root, &rel, &bytes))
+        .await
+        .unwrap();
+}
+
 pub(crate) fn git(root: &Path, args: &[&str]) {
     let o = crate::gitfx::out(root, args);
     assert!(
@@ -97,7 +106,7 @@ fn files() -> Vec<(&'static str, &'static [u8])> {
 fn a_save_is_found_by_the_next_query_with_no_pass() {
     saman::block_on_current(async {
         let r = Repo::new(&files()).await;
-        put(&r.root, "c/needle.md", b"a zanzibar needle\n");
+        put_async(&r.root, "c/needle.md", b"a zanzibar needle\n").await;
         let s = save(&r, &[("c/needle.md", 1)]).await;
         assert_eq!(s.fast, ["c/needle.md"], "{s:?}");
         assert!(
@@ -136,7 +145,7 @@ fn a_save_is_found_by_the_next_query_with_no_pass() {
 fn a_new_tracked_file_and_a_deleted_one_are_saves_too() {
     saman::block_on_current(async {
         let r = Repo::new(&files()).await;
-        put(&r.root, "n/new.txt", b"a freshword arrives\n");
+        put_async(&r.root, "n/new.txt", b"a freshword arrives\n").await;
         git(&r.root, &["add", "n/new.txt"]);
         std::fs::remove_file(r.root.join("a/one.txt")).unwrap();
         let s = save(&r, &[("n/new.txt", 1), ("a/one.txt", 2)]).await;
@@ -235,7 +244,7 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
         let r = Repo::new(&files()).await;
         let listed = r.listed().await;
         let old = std::fs::read(r.root.join("c/needle.md")).unwrap();
-        put(&r.root, "c/needle.md", b"saved after the listing\n");
+        put_async(&r.root, "c/needle.md", b"saved after the listing\n").await;
         let s = save(&r, &[("c/needle.md", 7)]).await;
         assert_eq!(s.fast, ["c/needle.md"]);
         let saved_blob = blob_of(&r.root, "c/needle.md");
@@ -273,7 +282,7 @@ fn converting_paths_big_files_and_attribute_changes_wait_for_the_pass() {
         // core.autocrlf: every text path converts
         let r = Repo::new(&files()).await;
         git(&r.root, &["config", "core.autocrlf", "true"]);
-        put(&r.root, "c/needle.md", b"a crlf zanzibar\r\n");
+        put_async(&r.root, "c/needle.md", b"a crlf zanzibar\r\n").await;
         let s = save(&r, &[("c/needle.md", 1)]).await;
         assert_eq!(s.to_pass, ["c/needle.md"], "{s:?}");
         assert!(s.fast.is_empty(), "{s:?}");
@@ -287,13 +296,13 @@ fn converting_paths_big_files_and_attribute_changes_wait_for_the_pass() {
             .map(|i| format!("line {i} of a big file\n"))
             .collect();
         assert!(big.len() > 256 * 1024);
-        put(&r.root, "a/two.txt", big.as_bytes());
+        put_async(&r.root, "a/two.txt", big.as_bytes()).await;
         let s = save(&r, &[("a/two.txt", 1)]).await;
         assert_eq!(s.to_pass, ["a/two.txt"], "{s:?}");
 
         // a `.gitattributes` change moves every path's answers: a pass over everything is due
         let r = Repo::new(&files()).await;
-        put(&r.root, ".gitattributes", b"*.md text\n");
+        put_async(&r.root, ".gitattributes", b"*.md text\n").await;
         let s = save(&r, &[(".gitattributes", 1)]).await;
         assert!(s.full_pass, "{s:?}");
         assert!(s.fast.is_empty(), "{s:?}");
@@ -305,7 +314,7 @@ fn converting_paths_big_files_and_attribute_changes_wait_for_the_pass() {
 fn a_saved_file_owes_its_parse_until_the_pass() {
     saman::block_on_current(async {
         let r = Repo::new(&files()).await;
-        put(&r.root, "c/needle.md", b"# heading\n\nsome new text\n");
+        put_async(&r.root, "c/needle.md", b"# heading\n\nsome new text\n").await;
         save(&r, &[("c/needle.md", 1)]).await;
         let e = r.snap().await.get("c/needle.md").unwrap().clone();
         assert!(e.owed, "{e:?}");
@@ -329,13 +338,12 @@ fn a_burst_over_the_cap_goes_to_the_pass() {
             .map(|(p, b)| (p.as_str(), b.as_slice()))
             .collect();
         let r = Repo::new(&refs).await;
-        let paths: Vec<(String, u64)> = (0..300)
-            .map(|i| {
-                let p = format!("b/f{i:03}.txt");
-                put(&r.root, &p, format!("changed {i}\n").as_bytes());
-                (p, i + 1)
-            })
-            .collect();
+        let mut paths: Vec<(String, u64)> = Vec::new();
+        for i in 0..300 {
+            let p = format!("b/f{i:03}.txt");
+            put_async(&r.root, &p, format!("changed {i}\n").as_bytes()).await;
+            paths.push((p, i + 1));
+        }
         let refs: Vec<(&str, u64)> = paths.iter().map(|(p, s)| (p.as_str(), *s)).collect();
         let s = save(&r, &refs).await;
         assert_eq!(BURST, 256);
@@ -449,7 +457,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                     let p = format!("d/f{i}.txt");
                     if model.contains_key(&p) {
                         let t = text(&mut rng);
-                        put(&r.root, &p, t.as_bytes());
+                        put_async(&r.root, &p, t.as_bytes()).await;
                         model.insert(p.clone(), t);
                         seq += 1;
                         let s = save(&r, &[(&p, seq)]).await;
@@ -472,7 +480,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                     let p = format!("n/new{next_new}.txt");
                     next_new += 1;
                     let t = text(&mut rng);
-                    put(&r.root, &p, t.as_bytes());
+                    put_async(&r.root, &p, t.as_bytes()).await;
                     git(&r.root, &["add", &p]);
                     model.insert(p.clone(), t);
                     seq += 1;

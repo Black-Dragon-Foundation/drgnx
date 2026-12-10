@@ -18,6 +18,15 @@ fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 
+/// [`write`] from async code: on saman's `FS` class.
+async fn write_async(root: &Path, rel: &str, bytes: &[u8]) {
+    let (root, rel, bytes) = (root.to_path_buf(), rel.to_string(), bytes.to_vec());
+    saman::blocking::FS
+        .run("ngram-test-write", move |b| write(b, &root, &rel, &bytes))
+        .await
+        .unwrap();
+}
+
 fn commit(root: &Path, msg: &str) {
     for args in [&["add", "-A", "-f"][..], &["commit", "-q", "-m", msg][..]] {
         let o = crate::gitfx::out(root, args);
@@ -407,7 +416,7 @@ fn a_common_literal_scans_instead() {
 fn a_blob_the_index_does_not_hold_is_always_read() {
     saman::block_on_current(async {
         let r = repo().await;
-        write(&r.root, "new.txt", b"fresh zebra word\n");
+        write_async(&r.root, "new.txt", b"fresh zebra word\n").await;
         let o = crate::gitfx::out(&r.root, &["hash-object", "new.txt"]);
         let blob = String::from_utf8_lossy(&o.stdout).trim().to_string();
         r.store
@@ -454,11 +463,12 @@ fn segments_merge_and_the_answers_stay() {
     saman::block_on_current(async {
         let r = repo().await;
         for i in 0..9 {
-            write(
+            write_async(
                 &r.root,
                 &format!("m/g{i}.txt"),
                 format!("merge file {i} unique{i}\n").as_bytes(),
-            );
+            )
+            .await;
             commit(&r.root, "more");
             r.index().await;
         }

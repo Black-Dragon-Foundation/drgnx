@@ -5,7 +5,7 @@
 //! test-pattern: handshake (the held writer and the read's seam are released by the test, step by step).
 
 use crate::exact::Repo;
-use crate::saves::{blob_of, both, put, q, save};
+use crate::saves::{blob_of, both, put_async, q, save};
 use hrafn::View;
 use hrafn::exact::need;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,7 +113,7 @@ fn a_read_pairs_the_index_and_the_snapshot_of_one_epoch() {
         .await
         .unwrap();
         // the commit lands between the read's transaction and its look for the snapshot
-        put(&r.root, "n/late.txt", b"the latecomer word\n");
+        put_async(&r.root, "n/late.txt", b"the latecomer word\n").await;
         crate::saves::git(&r.root, &["add", "n/late.txt"]);
         let s = save(&r, &[("n/late.txt", 1)]).await;
         assert_eq!(s.fast, ["n/late.txt"], "{s:?}");
@@ -154,8 +154,8 @@ fn a_save_publishes_the_next_snapshot_without_reading_the_rows() {
             "the snapshot was read once, at open or at the first look"
         );
         r.snap().await;
-        put(&r.root, "a/one.txt", b"changed one\n");
-        put(&r.root, "a/two.txt", b"changed two\n");
+        put_async(&r.root, "a/one.txt", b"changed one\n").await;
+        put_async(&r.root, "a/two.txt", b"changed two\n").await;
         save(&r, &[("a/one.txt", 1), ("a/two.txt", 2)]).await;
         let snap = r.snap().await;
         both(&r, &q("changed")).await;
@@ -196,7 +196,7 @@ fn a_fold_keeps_the_saves_that_land_while_it_runs() {
             "no delta, no fold"
         );
         for (i, p) in paths[..3].iter().enumerate() {
-            put(&r.root, p, format!("before the fold {i}\n").as_bytes());
+            put_async(&r.root, p, format!("before the fold {i}\n").as_bytes()).await;
             save(&r, &[(p, i as u64 + 1)]).await;
         }
         assert_eq!(r.snap().await.delta_len(), 3);
@@ -207,7 +207,7 @@ fn a_fold_keeps_the_saves_that_land_while_it_runs() {
             .unwrap()
             .expect("3 paths are over the threshold");
         for (i, p) in paths[3..].iter().enumerate() {
-            put(&r.root, p, format!("while it runs {i}\n").as_bytes());
+            put_async(&r.root, p, format!("while it runs {i}\n").as_bytes()).await;
             save(&r, &[(p, i as u64 + 10)]).await;
         }
         let before = r.store.epoch().await.unwrap();

@@ -149,8 +149,9 @@ async fn indexed(root: &Path) -> (CodeStore, tempfile::TempDir) {
 /// are the subjects that remain.
 #[test]
 fn gen_drops_identifier_subjects() {
+    // the fixture is made on the test's own thread, before its runtime starts
+    let repo = saman::entry(fixture).expect("the test thread takes the token");
     saman::block_on_current(async {
-        let repo = fixture();
         let (store, _db) = indexed(repo.path()).await;
         let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
             .await
@@ -177,8 +178,9 @@ fn gen_drops_identifier_subjects() {
 /// functions), and a form that is gone drops its commit.
 #[test]
 fn gen_maps_targets_through_symbols() {
+    // the fixture is made on the test's own thread, before its runtime starts
+    let repo = saman::entry(fixture).expect("the test thread takes the token");
     saman::block_on_current(async {
-        let repo = fixture();
         let (store, _db) = indexed(repo.path()).await;
         let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
             .await
