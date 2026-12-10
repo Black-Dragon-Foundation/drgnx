@@ -1040,6 +1040,23 @@ fn blocking_calls_in_async_code_fail_but_awaits_and_closures_pass() {
 }
 
 #[test]
+fn a_function_that_calls_a_blocking_primitive_has_a_token_in_scope() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        // `makes` (a rustix call through a `use`), `starts` (`.spawn()`), and the closure of `in_a_closure` (no token
+        // there); not `takes` (a token parameter, and its closure), a closure that takes the token, a `spawn` with
+        // arguments, nor a test
+        assert_eq!(
+            state_lines(&out, "tokens.rs", "blocking-without-token"),
+            ["5", "9", "13"],
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_transition_is_a_plain_fn_and_a_change_is_built_only_in_it() {
     saman::entry(|b| {
         let ws = fixture(b);

@@ -34,6 +34,7 @@ const RULES: &[&str] = &[
     "no-poll",
     "no-ttl",
     "no-blocking-in-async",
+    "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
     "one-writer",
@@ -75,6 +76,7 @@ const HUB_ONLY: &[&str] = &[
     "no-poll",
     "no-ttl",
     "no-blocking-in-async",
+    "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
 ];
