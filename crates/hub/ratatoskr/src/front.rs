@@ -1981,7 +1981,9 @@ mod tests {
                 at_ms,
             };
             owner.transition(moved("elevated", Some("commits take 400 ms")));
-            other.transition(straumr::Delta::Machines { names: vec![] });
+            other.transition(straumr::Delta::Machines {
+                names: Default::default(),
+            });
             let got = f.status().pressure;
             assert_eq!(got.len(), 1, "{got:?}");
             assert_eq!(got[0].store, "code/ab12.db");
