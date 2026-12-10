@@ -226,5 +226,114 @@ pub fn holders(held: Duration) -> Vec<(String, i64, String, u128)> {
         .collect()
 }
 
+// ---- the disk's holds ----
+
+/// How long a worker's wait for the disk reads as the disk's. A worker held longer is a stall as before: a disk that
+/// takes this long is a fault the hub must say, not a load it waits out.
+pub const DISK_BOUND: Duration = Duration::from_secs(5);
+
+/// One worker held in a wait for the disk: the thread, the task it polls, the kernel's wait channel and how long the
+/// poll has lasted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskWait {
+    pub thread: String,
+    pub task: String,
+    pub wait: String,
+    pub ms: u128,
+}
+
+/// Whether a thread in kernel state STATE (the value of `State:` in `/proc/<pid>/task/<tid>/status`, `D (disk sleep)`)
+/// that waits in WCHAN waits for the disk: uninterruptible sleep in the filesystem's own waits (a read of metadata, the
+/// space or transaction wait of a copy-on-write filesystem) or in a page's or a block device's wait.
+pub fn is_disk_wait(state: &str, wchan: &str) -> bool {
+    /// Whole names the stall reports of the gates showed (btrfs's space and transaction waits and its metadata read, a
+    /// page's wait) and the block layer's.
+    const NAMES: &[&str] = &[
+        "wait_current_trans",
+        "handle_reserve_ticket",
+        "read_extent_buffer_pages",
+        "io_schedule",
+        "io_schedule_timeout",
+    ];
+    /// The families of the filesystems' own waits and the page and block waits.
+    const FAMILIES: &[&str] = &[
+        "btrfs_",
+        "ext4_",
+        "xfs_",
+        "f2fs_",
+        "jbd2_",
+        "blk_",
+        "folio_wait",
+        "wait_on_page",
+    ];
+    state.trim_start().starts_with('D')
+        && (NAMES.contains(&wchan) || FAMILIES.iter().any(|f| wchan.starts_with(f)))
+}
+
+/// HELD (thread, tid, task, ms in the poll) as the disk's hold, when there is one: at least one worker is held, every one
+/// is in a wait for the disk by KERNEL (its state and wait channel by tid), and none has waited [`DISK_BOUND`]. One worker
+/// held by anything else leaves the stall a stall.
+pub fn disk_held_with(
+    held: &[(String, i64, String, u128)],
+    kernel: impl Fn(i64) -> Option<(String, String)>,
+) -> Option<Vec<DiskWait>> {
+    if held.is_empty() {
+        return None;
+    }
+    let bound = DISK_BOUND.as_millis();
+    held.iter()
+        .map(|(thread, tid, task, ms)| {
+            let (state, wchan) = kernel(*tid)?;
+            (*ms < bound && is_disk_wait(&state, &wchan)).then(|| DiskWait {
+                thread: thread.clone(),
+                task: task.clone(),
+                wait: wchan,
+                ms: *ms,
+            })
+        })
+        .collect()
+}
+
+/// The kernel's view of thread TID: its `State:` value and wait channel (`/proc/self/task/TID`); none off Linux or when
+/// the thread has ended.
+fn kernel_wait(tid: i64) -> Option<(String, String)> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    // procfs, not a disk: a file of the kernel's, read through the handle (saman is below eitri, which owns file reads)
+    let read = |f: &str| {
+        use std::io::Read;
+        let mut text = String::new();
+        std::fs::File::open(format!("/proc/self/task/{tid}/{f}"))
+            .ok()?
+            .read_to_string(&mut text)
+            .ok()?;
+        Some(text)
+    };
+    let state = read("status")?
+        .lines()
+        .find_map(|l| l.strip_prefix("State:").map(|s| s.trim().to_owned()))?;
+    Some((state, read("wchan")?.trim().to_owned()))
+}
+
+/// The workers held longer than HELD by a poll, as the disk's hold when every one of them waits for the disk (see
+/// [`disk_held_with`]), read at once from the kernel: the stall check and the runtime-bound beats ask it, so a load
+/// of the disk is no stall of the hub's code and the control plane judges it as the same fact.
+pub fn disk_held(held: Duration) -> Option<Vec<DiskWait>> {
+    disk_held_with(&holders(held), kernel_wait)
+}
+
+/// How many times a hold of the disk was named since the process started (`hub_status`, `debug stacks`).
+pub fn disk_episodes() -> u64 {
+    DISK_EPISODES.load(Ordering::Relaxed)
+}
+
+/// The watchdog names one hold of the disk: counted once per hold.
+pub fn note_disk_episode() {
+    DISK_EPISODES.fetch_add(1, Ordering::Relaxed);
+}
+
+static DISK_EPISODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(test)]
 mod tests;
