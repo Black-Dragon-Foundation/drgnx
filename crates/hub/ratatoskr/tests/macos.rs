@@ -209,7 +209,6 @@ mod macos {
         saman::entry(|b| {
             use ratatoskr::runners::returned::write;
             use std::os::fd::{AsFd, OwnedFd};
-            use std::os::unix::fs::symlink;
             let d = tempfile::tempdir().unwrap();
             let job: OwnedFd = eitri::fs::open(b, d.path()).unwrap().into();
             let outside = tempfile::tempdir().unwrap();

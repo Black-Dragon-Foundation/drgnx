@@ -3,7 +3,7 @@ use super::notify::Notifier;
 use super::watch::{Act, Watch};
 use super::{Published, Stop, client};
 use saman::beat::{BeatNow, State};
-use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::os::unix::net::UnixDatagram;
 use std::sync::Arc;
 use std::time::Duration;
 use stund::real::Instant;

@@ -7,7 +7,6 @@
 //! against [`RAW_SPAWNS`].  A raw `spawn_blocking` is a real wait the clock does not see: each file's are counted
 //! against [`RAW_BLOCKINGS`].
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Substrings that mean a raw read of time or a raw timer.

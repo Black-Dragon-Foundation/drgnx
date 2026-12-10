@@ -4,7 +4,6 @@ use super::*;
 use crate::runners::disk::{DiskRegister, DiskSource};
 use forseti::disk::{Evicted, ItemKind};
 use sleipnir::sync::guard::{self, Df};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};

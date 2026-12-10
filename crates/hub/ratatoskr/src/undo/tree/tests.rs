@@ -4,7 +4,7 @@
 use super::*;
 use crate::agents::lock::NEVER_RESTORED;
 use crate::timeline::snapshot::{self, Restored};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
