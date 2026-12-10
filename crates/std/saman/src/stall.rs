@@ -440,7 +440,7 @@ pub fn machine_held_with(
             }
         })
         .collect();
-    waits.sort_by(|a, b| b.waited_ms.cmp(&a.waited_ms));
+    waits.sort_by_key(|w| std::cmp::Reverse(w.waited_ms));
     (waits[0].waited_ms * 2 >= late.as_millis()).then_some(waits)
 }
 
