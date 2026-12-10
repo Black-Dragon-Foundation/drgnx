@@ -5,7 +5,6 @@
 //! parallel tests and parallel test binaries build once. The target must be installed (`rustup target add
 //! wasm32-wasip2`).
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};

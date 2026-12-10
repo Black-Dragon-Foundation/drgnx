@@ -84,7 +84,12 @@ fn run(tk: &saman::Blocking) -> ExitCode {
             }
         }
         if unit == Unit::Gpu {
-            match g.blur(tk, &page, W as usize, (W, H), region, 12.0 * t, &mut out) {
+            let image = logi::Image {
+                px: &page,
+                stride: W as usize,
+                size: (W, H),
+            };
+            match g.blur(tk, image, region, 12.0 * t, &mut out) {
                 Ok(()) => {
                     on_gpu += 1;
                     last_gpu = Some(clock.now());

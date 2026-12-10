@@ -39,6 +39,14 @@ const NOTICE_KEY: &str = "logi.gpu-off";
 
 type Made = Result<Dev, String>;
 
+/// A picture to read from: premultiplied ARGB pixels, `stride` words a row, `size` in pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct Image<'a> {
+    pub px: &'a [u32],
+    pub stride: usize,
+    pub size: (i32, i32),
+}
+
 /// F, with a panic out of wgpu (it treats some device losses as fatal) taken as the device's failure.
 fn guarded(f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
@@ -198,20 +206,19 @@ impl Gpu {
         self.ran(r)
     }
 
-    /// Blur REGION of SRC (premultiplied ARGB, `size`, `stride` words) with σ SIGMA device px, as
-    /// `glitnir::blur::Backdrop` does; OUT gets the region's pixels, rows packed.
+    /// Blur REGION of SRC (premultiplied ARGB) with σ SIGMA device px, as `glitnir::blur::Backdrop` does; OUT gets the
+    /// region's pixels, rows packed.
     pub fn blur(
         &mut self,
         b: &saman::Blocking,
-        src: &[u32],
-        stride: usize,
-        size: (i32, i32),
+        src: Image<'_>,
         region: glitnir::geom::Rect,
         sigma: f32,
         out: &mut [u32],
     ) -> villa::Result<()> {
         let dev = self.dev(b)?;
-        let r = guarded(|| blur::blur(dev, src, stride, size, region, sigma, out));
+        let Image { px, stride, size } = src;
+        let r = guarded(|| blur::blur(dev, px, stride, size, region, sigma, out));
         self.ran(r)
     }
 

@@ -1049,6 +1049,14 @@ pub struct Toolchain {
     pub program: PathBuf,
 }
 
+/// What the sandbox of a session reaches: the paths its own reads and writes grant, its tier and its target.
+#[derive(Debug, Clone, Copy)]
+pub struct Reach<'a> {
+    pub granted: &'a [PathBuf],
+    pub tier: gleipnir::Tier,
+    pub target: gleipnir::Target,
+}
+
 /// The toolchain roots `path` (a `PATH` value) leads into under `ctx.home`, and where `program` (the profile's
 /// command: a name looked up on `path`, or an absolute path) is.  The program's own folder counts as a `PATH` entry, so a
 /// link there leads to its install (`~/.local/bin/claude` → `~/.local/share/claude/versions/V/`).  Each root passes
@@ -1062,11 +1070,14 @@ pub fn toolchain(
     ctx: &Context,
     path: &str,
     program: &OsStr,
-    granted: &[PathBuf],
-    tier: gleipnir::Tier,
-    target: gleipnir::Target,
+    reach: Reach<'_>,
 ) -> Result<Toolchain, Refusal> {
     use gleipnir::toolchain;
+    let Reach {
+        granted,
+        tier,
+        target,
+    } = reach;
     let refused = |p: &Path, why: &str| Refusal {
         rule: Rule::Setup,
         path: Some(p.to_path_buf()),
@@ -1703,7 +1714,12 @@ pub fn session_spec(
         .cloned()
         .unwrap_or_else(|| DEFAULT_PATH.into());
     let granted: Vec<PathBuf> = read.iter().chain(&write).cloned().collect();
-    let tools = toolchain(b3, env, ctx, &path, command, &granted, tier, target)?;
+    let reach = Reach {
+        granted: &granted,
+        tier,
+        target,
+    };
+    let tools = toolchain(b3, env, ctx, &path, command, reach)?;
     let (pinned, made_here) = pin_protected(b2, &shape.cwd, &plan.protected_ro)?;
     if !made_here.is_empty() {
         use std::io::Write;

@@ -157,8 +157,12 @@ fn gpu_blur_matches_the_cpu_kernel_within_2_levels() {
             g.state(b2)
         );
         let mut got = vec![0u32; want.len()];
-        g.blur(b2, &src, w as usize, (w, h), region, 12.0, &mut got)
-            .unwrap();
+        let image = logi::Image {
+            px: &src,
+            stride: w as usize,
+            size: (w, h),
+        };
+        g.blur(b2, image, region, 12.0, &mut got).unwrap();
         let worst = want
             .iter()
             .zip(&got)

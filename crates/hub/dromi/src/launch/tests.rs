@@ -1084,9 +1084,11 @@ fn a_macos_program_outside_seatbelts_system_reads_is_refused() {
                 &ctx,
                 &path,
                 std::ffi::OsStr::new(program),
-                &[],
-                Tier::Full,
-                Target::Macos,
+                sandbox::Reach {
+                    granted: &[],
+                    tier: Tier::Full,
+                    target: Target::Macos,
+                },
             )
         };
         assert_eq!(tool("sh").unwrap().program, system_sh(b));
