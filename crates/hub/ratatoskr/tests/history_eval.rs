@@ -86,6 +86,8 @@ fn history_questions_recall_at_5() {
                 base: None,
                 #[cfg(feature = "test-hooks")]
                 test_permits: None,
+                #[cfg(feature = "test-hooks")]
+                test_pressure: Some(urdr::pressure::Limits::never_moved()),
             })
             .await
             .unwrap();

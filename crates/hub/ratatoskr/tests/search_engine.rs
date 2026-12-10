@@ -816,6 +816,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                 power_root: power.path().to_path_buf(),
                 base: None,
                 test_permits: Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0))),
+                test_pressure: Some(urdr::pressure::Limits::never_moved()),
             })
             .await
             .unwrap();

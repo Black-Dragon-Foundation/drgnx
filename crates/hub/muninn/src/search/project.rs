@@ -244,6 +244,10 @@ pub struct ProjectSpec {
     /// Test-hooks: tier 2 takes one permit before each request.
     #[cfg(feature = "test-hooks")]
     pub test_permits: Option<Arc<tokio::sync::Semaphore>>,
+    /// Test-hooks: the code store's thread judges its disk by these limits from the open on (a test that waits for tier 2's
+    /// work takes the machine's disk speed out of it: `urdr::pressure::Limits::never_moved()`); none: the store's own.
+    #[cfg(feature = "test-hooks")]
+    pub test_pressure: Option<urdr::pressure::Limits>,
 }
 
 #[derive(Debug)]
@@ -553,6 +557,12 @@ impl Project {
         let store = saman::blocking::SQLITE
             .run("open_store", move |b| caches.open_store(b, &sid, parsers))
             .await??;
+        #[cfg(feature = "test-hooks")]
+        if let Some(limits) = spec.test_pressure {
+            store
+                .observe_pressure(urdr::pressure::Event::JudgeBy(limits))
+                .await?;
+        }
         // another base: the base is built again from it, and every tree re-seeds against it
         let named = base.to_string_lossy().into_owned();
         if store.meta_get(META_BASE_ROOT).await?.as_deref() != Some(named.as_str()) {

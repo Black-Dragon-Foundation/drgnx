@@ -610,6 +610,7 @@ async fn project(b: &saman::Blocking, n: usize) -> (tempfile::TempDir, tempfile:
         power_root: Path::new("/nonexistent").to_path_buf(),
         base: None,
         test_permits: None,
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     })
     .await
     .unwrap();
