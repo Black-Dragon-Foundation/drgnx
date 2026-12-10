@@ -301,6 +301,9 @@ fn pause_survives_a_hub_restart() {
                 )
                 .await;
                 p.pause().await.unwrap();
+                // the hub's stop: the project ends, then the vector caches
+                p.close().await;
+                Caches::shared(state.path()).close().await;
             }
             let e = Gated::new(SourceKind::Embed, &id, None);
             let p = open(
