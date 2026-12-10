@@ -18,7 +18,12 @@ pub async fn detect() -> Result<Sandbox, Refusal> {
             .unwrap_or_else(|e| gleipnir::check::Check::failed(format!("the check: {e}"), None))
     })
     .await?;
-    let sb = Sandbox::detect(tier, helper, None)?;
+    let sb = saman::blocking::FS
+        .run("dromi-detect", move |b| {
+            Sandbox::detect(b, tier, helper, None)
+        })
+        .await
+        .map_err(|e| refusal(&format!("the sandbox's detect: {e}")))??;
     #[cfg(target_os = "macos")]
     let sb = sb.with_mac(
         saman::blocking::FS

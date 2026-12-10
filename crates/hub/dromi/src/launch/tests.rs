@@ -1188,7 +1188,7 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
         assert!(b.host_args.iter().all(|a| !a.contains(&hex)));
         // the prepared launch's argv (bwrap's, the helper's): where this host has a full tier to prepare it on
         let helper = crate::helper_at(&std::env::current_exe().unwrap());
-        let Ok(sb) = Sandbox::detect(Tier::Full, helper, None) else {
+        let Ok(sb) = Sandbox::detect(b2, Tier::Full, helper, None) else {
             annall::err_line("no bubblewrap here: the argv half is the sandbox lane's");
             return;
         };

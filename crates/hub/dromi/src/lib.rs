@@ -585,7 +585,7 @@ mod run {
     ) -> Result<(Prepared, Option<std::os::unix::net::UnixStream>), Refusal> {
         let helper = helper().map_err(|e| setup(format!("the helper's own path: {e}")))?;
         // MAC: the macOS facts [`mac_context`] read (none elsewhere)
-        let sandbox = Sandbox::detect(a.tier, helper, a.bwrap.clone())?.with_mac(mac);
+        let sandbox = Sandbox::detect(b, a.tier, helper, a.bwrap.clone())?.with_mac(mac);
         let text = eitri::fs::read_to_string(b, &a.spec).map_err(|e| Refusal {
             rule: Rule::Malformed,
             path: Some(a.spec.clone()),
@@ -1241,7 +1241,7 @@ fn resume_grant(
             "the session's CLI folder is not the one the past session is in",
         ));
     }
-    let file = checked_file(&root, &r.file)?;
+    let file = checked_file(b, &root, &r.file)?;
     let name = file
         .file_name()
         .ok_or_else(|| villa::Error::invalid("no file name"))?
@@ -1310,7 +1310,7 @@ fn resume_grant(
             }
             let to = own.join(&rel);
             made(&to).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            copy_private(&file, &to)?;
+            copy_private(b, &file, &to)?;
             if r.provider == minni::Provider::Claude
                 && let Some(stem) = file.file_stem()
             {
@@ -1321,7 +1321,7 @@ fn resume_grant(
                         if e.file_type().is_ok_and(|t| t.is_file()) {
                             made(&into.join(e.file_name()))
                                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-                            copy_private(&e.path(), &into.join(e.file_name()))?;
+                            copy_private(b, &e.path(), &into.join(e.file_name()))?;
                         }
                     }
                 }
@@ -1351,14 +1351,14 @@ fn resume_grant(
 }
 
 /// FROM copied to TO (made with mode 0600, never through a link).
-fn copy_private(from: &Path, to: &Path) -> villa::Result<()> {
+fn copy_private(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
     use std::io::Read as _;
-    let mut src =
-        eitri::open_read(from).map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
+    let mut src = eitri::open_read(b, from)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
     let mut bytes = Vec::new();
     src.read_to_end(&mut bytes)
         .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
-    eitri::replace_file_mode(to, &bytes, 0o600)
+    eitri::replace_file_mode(b, to, &bytes, 0o600)
         .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
 }
 
