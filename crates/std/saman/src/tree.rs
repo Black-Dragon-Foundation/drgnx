@@ -15,6 +15,7 @@
 //!
 //! The clock of the bounds is `stund`'s (virtual in a test); the notes are in real time.
 
+use crate::owner::ThreadEnd;
 use crate::{Cancel, Task, lock, spawn};
 use std::fmt;
 use std::future::Future;
@@ -322,15 +323,44 @@ impl Tree {
         });
     }
 
-    /// A thread or a store's thread SPEC, ended by STOP, which asks it to end and blocks until it has (a join): run on a
-    /// blocking thread of the runtime, so the stop never blocks it.
+    /// A thread whose owner is a [`ThreadEnd`]: at the stop it is asked, and the tree awaits the thread's own end signal
+    /// (no poll, no pool thread, no extra thread), then joins it (immediate). A thread whose signal does not come within
+    /// the owner's bound is [`End::Stuck`] and is left: it is never joined, so no runtime waits for it.
+    pub fn thread(&self, spec: Spec, mut thread: ThreadEnd) {
+        self.add(spec, move || {
+            thread.ask();
+            // the wait for a thread is told to the test clock's barrier, as a blocking task's is ([`crate::wait`])
+            let waiting = crate::wait::begin();
+            Box::pin(async move {
+                let _waiting = waiting;
+                thread.wait_ended().await;
+                thread.collect()
+            })
+        });
+    }
+
+    /// A thread or a store's thread SPEC, ended by STOP, which asks it to end and blocks until it has (a join): for an owner
+    /// that cannot give a [`ThreadEnd`]. STOP runs on a thread of its own ([`crate::spawn_thread`]), never on a pool thread
+    /// of the caller's runtime, so a STOP that does not return ends as [`End::Stuck`] and holds no runtime's drop; the
+    /// stuck thread is left and `live_threads` names it.
     pub fn blocking(&self, spec: Spec, stop: impl FnOnce() + Send + 'static) {
         self.add(spec, move || {
-            let joined = crate::spawn_blocking("tree:stop", move |_b| stop());
+            let (done, ended) = tokio::sync::oneshot::channel::<()>();
+            let waiting = crate::wait::begin();
+            let started = crate::spawn_thread("tree:stop", move |_b| {
+                stop();
+                // a receiver that is gone is a stop that was given up on: nothing to tell
+                crate::delivered(done.send(()), "a blocking owner's end");
+            });
             Box::pin(async move {
-                match joined.await {
+                let _waiting = waiting;
+                if let Err(e) = started {
+                    return of_error(e);
+                }
+                // the sender is dropped without a send when STOP panics
+                match ended.await {
                     Ok(()) => End::Stopped,
-                    Err(e) => of_error(e),
+                    Err(_) => End::Panicked,
                 }
             })
         });

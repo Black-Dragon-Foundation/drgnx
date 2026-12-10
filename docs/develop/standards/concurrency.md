@@ -119,6 +119,15 @@ async task has none:
   phase's age now. The owner thread reads the clock its maker reads: `spawn_thread` carries it (below, "The clock").
 - A panic in a batch is the owner's to handle (`catch_unwind` around the batch): the asker gets an error, and the owner
   rebuilds its state from its store; `saman` gives the loop no rule for that.
+- **The end of a thread's owner** (`saman::owner::ThreadEnd`): one pattern for every type that owns an OS thread.
+  `ThreadEnd::start(name, ask, body)` runs the body on a thread; the guard made at its start sets the end signal when the
+  body returns or unwinds (a state of the guard, never an `is_finished` poll). `ask()` only asks. `end(&mut self, bound)`
+  asks, waits for the signal at most `bound`, and joins only after it; a thread that is late ends as `End::Stuck` and is
+  left (named by `live_threads()`), never joined. A second `end` gives the same answer. In a stop tree, `Tree::thread(spec,
+  thread)` asks at the stop and awaits the signal on a task: no pool thread and no extra thread waits. `Drop` only
+  reports ("dropped without its end") and asks; it never joins. `Tree::blocking` (a closure that asks and joins, for an
+  owner that cannot give a `ThreadEnd`) runs on a thread of its own, so a stop that does not return holds no runtime's
+  drop (a runtime's drop waits for every task on its blocking pool).
 - **Beats** (`saman::beat`): a loop that must never stall (the hub's accept loop, the control thread, the runners queue's
   owner, the runtime's canary tasks) owns a `Beat`: atomics only (idle, busy or dead; a label; a progress counter; the
   time of the last change). The loop sets it busy with a label before work and idle after, and bumps the counter. The

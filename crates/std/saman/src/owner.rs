@@ -11,6 +11,11 @@
 //! - Each message carries the [`crate::wait`] hook's guard from its send: the batch hands them back in [`Batch::holds`],
 //!   and the owner drops them when the work the batch causes is done, so a test clock's barrier waits for all of it.
 //! - [`OwnerReport`] is what `debug stacks` reads, from atomics.
+//! - [`ThreadEnd`] is the one end pattern of a thread's owner: ask, the thread's own end signal, a bounded wait, a join.
+
+mod thread_end;
+
+pub use thread_end::{Stopper, ThreadEnd};
 
 use std::any::Any;
 use std::cell::Cell;
