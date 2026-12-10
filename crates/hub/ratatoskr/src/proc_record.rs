@@ -116,7 +116,16 @@ pub async fn run<W, F>(
                 })
                 .await;
                 if drained.is_err() {
-                    tracing::warn!("a child of the hub still ran at its stop: its row stays for the next start");
+                    let still = draugr::groups::live_of(Owner::Hub)
+                        .iter()
+                        .filter_map(|r| r.pid)
+                        .map(describe)
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    tracing::warn!(
+                        still,
+                        "a child of the hub still ran at its stop: its row stays for the next start"
+                    );
                 }
                 sync(&mut written, &beat, &mut write).await;
                 synced.send_replace(round + 1);
@@ -124,6 +133,14 @@ pub async fn run<W, F>(
             }
         }
     }
+}
+
+/// A child for the log: its pid and the start of its command line (empty when `/proc` does not say).
+fn describe(pid: i32) -> String {
+    let cmd = eitri::read_file(std::path::Path::new(&format!("/proc/{pid}/cmdline")), 256)
+        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+        .unwrap_or_default();
+    format!("pid {pid} {}", cmd.trim())
 }
 
 /// One diff of the live groups against the rows written, and its write. A write that failed is logged and left for
