@@ -653,6 +653,8 @@ fn call_site(
 ) -> Outcome {
     match arities(&d.message) {
         Some((takes, given)) if takes == given + 1 => {}
+        // one argument too many is the `unblock` rule's
+        Some((takes, given)) if given == takes + 1 => return Outcome::Skip,
         _ => {
             return Outcome::Report(
                 "the call lacks more than the blocking token: fix it by hand".into(),

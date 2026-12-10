@@ -97,41 +97,15 @@ pub async fn read_regular_meta_async(
 }
 
 /// The file at PATH inside the kernel pseudo-filesystem ROOT (`/sys`, `/proc`): the kernel's links are resolved, and a
-/// path that resolves outside ROOT is `Escapes`. Never for a hub file.
-pub fn read_under(_b: &Blocking, root: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+/// path that resolves outside ROOT is `Escapes`. Never for a hub file. It takes no token and has no async form: the
+/// kernel answers a read of `/proc` or `/sys` from memory, and waits on no disk.
+pub fn read_under(root: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
     read::read_under(root, path, cap)
 }
 
-/// [`read_under`] for an async caller.
-pub async fn read_under_async(root: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
-    let (root, path) = (root.to_path_buf(), path.to_path_buf());
-    on_fs("eitri-read-under", move |b| {
-        read_under(b, &root, &path, cap)
-    })
-    .await
-}
-
 /// [`read_under`] as text: bytes that are not UTF-8 are an `Io` error of kind `InvalidData`.
-pub fn read_under_string(
-    _b: &Blocking,
-    root: &Path,
-    path: &Path,
-    cap: u64,
-) -> Result<String, FsError> {
+pub fn read_under_string(root: &Path, path: &Path, cap: u64) -> Result<String, FsError> {
     read::read_under_string(root, path, cap)
-}
-
-/// [`read_under_string`] for an async caller.
-pub async fn read_under_string_async(
-    root: &Path,
-    path: &Path,
-    cap: u64,
-) -> Result<String, FsError> {
-    let (root, path) = (root.to_path_buf(), path.to_path_buf());
-    on_fs("eitri-read-under-string", move |b| {
-        read_under_string(b, &root, &path, cap)
-    })
-    .await
 }
 
 // ---- opens (the modules `open` and `write`)

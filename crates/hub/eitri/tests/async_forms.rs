@@ -45,18 +45,6 @@ fn each_async_form_gives_what_its_call_gives() {
             (bytes.as_slice(), before.size, after.size),
             (&b"alpha"[..], 5, 5)
         );
-        assert_eq!(
-            eitri::read_under_async(&root, &a, 64).await.unwrap(),
-            b"alpha"
-        );
-        let r = eitri::read_under_async(&root.join("sub"), &a, 64).await;
-        assert!(matches!(r, Err(FsError::Escapes)), "{r:?}");
-        assert_eq!(
-            eitri::read_under_string_async(&root, &link, 64)
-                .await
-                .unwrap(),
-            "alpha"
-        );
         // opens
         let pinned = eitri::open_beneath_async(fd, Path::new("a"), Kind::File)
             .await

@@ -160,7 +160,6 @@ mod listen {
     /// The pid FD names: the `Pid:` line of `/proc/self/fdinfo/FD` (-1 or 0: the process is gone).
     fn pid_of(b: &saman::Blocking, fd: &OwnedFd) -> Result<u32, String> {
         let info = eitri::read_under_string(
-            b,
             std::path::Path::new("/proc"),
             std::path::Path::new(&format!("/proc/self/fdinfo/{}", fd.as_raw_fd())),
             1 << 16,
@@ -309,8 +308,7 @@ mod os {
     /// A file of /proc as text.
     fn proc_text(b: &saman::Blocking, path: &str) -> io::Result<String> {
         let root = std::path::Path::new("/proc");
-        eitri::read_under_string(b, root, std::path::Path::new(path), 1 << 16)
-            .map_err(io::Error::from)
+        eitri::read_under_string(root, std::path::Path::new(path), 1 << 16).map_err(io::Error::from)
     }
 
     fn fields(b: &saman::Blocking, pid: i32) -> io::Result<Vec<String>> {

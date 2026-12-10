@@ -23,7 +23,7 @@ fn io_err(path: &Path, source: io::Error) -> Error {
 /// The text of PATH, a file under ROOT (`/proc`, or a test's stand-in tree): a kernel file, so its links are the
 /// kernel's own and are followed inside ROOT only (`eitri::read_under_string`).
 fn read_in(b: &saman::Blocking, root: &Path, path: &Path) -> io::Result<String> {
-    eitri::read_under_string(b, root, path, READ_CAP).map_err(io::Error::from)
+    eitri::read_under_string(root, path, READ_CAP).map_err(io::Error::from)
 }
 
 fn read(b: &saman::Blocking, root: &Path, path: &Path) -> Result<String, Error> {
