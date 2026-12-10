@@ -6,7 +6,6 @@ use hrafn_embed::tokens::Tokens;
 use hrafn_embed::weights::Weights;
 use hrafn_embed::{Arch, MODELS, ModelConfig, ModelFile, ModelSpec, default_model, download_bytes};
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 fn volume() -> PathBuf {

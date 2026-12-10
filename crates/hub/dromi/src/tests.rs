@@ -3,7 +3,6 @@
 
 use super::*;
 use gleipnir::{Bind, Layers, Mode, Net, Rule, Spec, Target, validate};
-use std::fs;
 
 struct Fx {
     _dir: tempfile::TempDir,

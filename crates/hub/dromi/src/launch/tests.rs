@@ -865,7 +865,7 @@ struct Tools {
 
 impl Tools {
     fn new(b: &saman::Blocking) -> Tools {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::PermissionsExt;
         let fx = Fx::new(b);
         let file = |rel: &str, mode: u32| {
             let p = fx.p(rel);

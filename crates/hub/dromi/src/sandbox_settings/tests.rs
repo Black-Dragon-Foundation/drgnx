@@ -4,8 +4,6 @@
 use super::*;
 use gleipnir::check::Check;
 use gleipnir::{Context, Layers, Net, Rule, Spec, Target, validate};
-use std::fs;
-use std::os::unix::fs::symlink;
 
 struct Fx {
     _dir: tempfile::TempDir,

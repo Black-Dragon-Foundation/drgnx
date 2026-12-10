@@ -287,7 +287,6 @@ fn downloaded(b: &saman::Blocking, data_dir: &Path) -> Option<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     fn script(b: &saman::Blocking, path: &Path, body: &str) {
         eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
