@@ -423,7 +423,7 @@ fn map_yields(
 ) -> villa::Result<MapYields> {
     use hrafn::map::{MapAsk, repo_map};
     let map_of = |focus: Vec<String>, budget: usize| {
-        rt.block_on(repo_map(
+        rt.drive(repo_map(
             store,
             hrafn::View::Base,
             &MapAsk {
@@ -595,7 +595,7 @@ fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Re
     std::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
     let store = CodeStore::open_scratch(b, &state, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
-    let rows = rt.block_on(async {
+    let rows = rt.drive(async {
         index(&store, root, &[]).await?;
         eval::generate(root, std::sync::Arc::new(GitCli), &store)
             .await
@@ -691,7 +691,7 @@ impl DocSource for ServerSource<'_> {
 
     fn embed_docs(&mut self, texts: &[String]) -> villa::Result<Vec<Vec<f32>>> {
         self.rt
-            .block_on(self.direct.embed(texts))
+            .drive(self.direct.embed(texts))
             .map_err(|e| villa::Error::unavailable(e.0))
     }
 
@@ -699,7 +699,7 @@ impl DocSource for ServerSource<'_> {
         let text = format!("Instruct: {}\nQuery:{}", q.scope.instruction(), q.text);
         let mut v = self
             .rt
-            .block_on(self.direct.embed(&[text]))
+            .drive(self.direct.embed(&[text]))
             .map_err(|e| e.0)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         v.pop()
@@ -832,9 +832,9 @@ fn dump_chunks(
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
     let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    rt.block_on(index(&store, root, &[&cache]))?;
+    rt.drive(index(&store, root, &[&cache]))?;
     let texts: Vec<String> = rt
-        .block_on(hrafn::missing_with(&store, &cache, u32::MAX, false))
+        .drive(hrafn::missing_with(&store, &cache, u32::MAX, false))
         .map_err(|e| villa::Error::invalid(e.to_string()))?
         .into_iter()
         .filter(|(kind, _, _)| *kind == hrafn::KeyKind::Chunk)
@@ -941,7 +941,7 @@ fn run_set(
     let (fp, record) = eval_fingerprint(&model_id, dims);
     let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    rt.block_on(cache.set_centring(policy.centre))
+    rt.drive(cache.set_centring(policy.centre))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     annall::err_line(&format!(
         "indexing {} into {}",
@@ -949,7 +949,7 @@ fn run_set(
         state_dir.display()
     ));
     let began = clock::real_now();
-    let listed = rt.block_on(index(&store, root, &[&cache]))?;
+    let listed = rt.drive(index(&store, root, &[&cache]))?;
     annall::err_line(&format!(
         "indexed {} files in {:.0}s",
         listed.len(),
@@ -962,7 +962,7 @@ fn run_set(
     let mut embedded = 0u64;
     loop {
         let todo = rt
-            .block_on(hrafn::missing_with(&store, &cache, 256, dir_weight > 0.0))
+            .drive(hrafn::missing_with(&store, &cache, 256, dir_weight > 0.0))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         if todo.is_empty() {
             break;
@@ -980,7 +980,7 @@ fn run_set(
         ] {
             let put: Vec<_> = rows.into_iter().map(|((_, k, _), v)| (*k, v)).collect();
             if !put.is_empty() {
-                rt.block_on(cache.put(kind, dims, &put))
+                rt.drive(cache.put(kind, dims, &put))
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
         }
@@ -996,7 +996,7 @@ fn run_set(
     annall::err_line(&format!(
         "embedded {embedded} chunks in {embed_seconds:.0}s; sampling names"
     ));
-    let names = rt.block_on(sample_names(&store, 300))?;
+    let names = rt.drive(sample_names(&store, 300))?;
     let docs = RefCell::new(docs);
     let queries = queries.map(RefCell::new);
     let base = root.to_path_buf();
@@ -1007,7 +1007,7 @@ fn run_set(
         .rerank_port
         .map(crate::search::rerank::LlamaRerank::new);
     if let Some(r) = &reranker {
-        rt.block_on(hrafn::rerank::check_installable(r))
+        rt.drive(hrafn::rerank::check_installable(r))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
     let ask = |q: &Query| -> Answer {
@@ -1032,7 +1032,7 @@ fn run_set(
         // the search reads the re-anchored files on saman's `FS` class, which gives this reader its token
         let at = base.clone();
         let now = hrafn::now_with(move |b, p| eitri::fs::read_to_string(b, at.join(p)).ok());
-        rt.block_on(hrafn::rerank::search_reranked(
+        rt.drive(hrafn::rerank::search_reranked(
             &store,
             q,
             hrafn::View::Base,
@@ -1061,7 +1061,7 @@ fn run_set(
     report.exact_symbol_r1 = Some(floor);
     annall::err_line("coverage check");
     let per_file: HashMap<String, u32> = rt
-        .block_on(store.handle().read(|c| {
+        .drive(store.handle().read(|c| {
             let mut q = c.prepare(
                 "select f.path, count(*) from file f
                  join chunk c on c.parse = f.parse where f.tree = 0 group by f.path",

@@ -517,6 +517,48 @@ fn docs_deltas_join_and_a_full_ring_of_them_never_waits() {
     );
 }
 
+fn pressure(store: &str, state: &str, at_ms: u64) -> Delta {
+    Delta::Pressure {
+        store: store.into(),
+        state: state.into(),
+        why: (state != "normal").then(|| "commits take 400 ms".to_owned()),
+        at_ms,
+    }
+}
+
+// [D] pure
+/// A store's pressure is a fact on the bus: two of them join into the newer, and a reader takes each ring's newest change
+/// from the bus (`last`, `lasts_of`), asking no owner.
+#[test]
+fn a_pressure_fact_joins_to_the_newer_and_the_bus_gives_each_stores_last() {
+    let mut old = pressure("code/a.db", "elevated", 10);
+    assert!(old.join(&pressure("code/a.db", "saturated", 20)));
+    assert_eq!(old, pressure("code/a.db", "saturated", 20), "the newer one");
+    assert_eq!(old.entities().count(), 0, "it names no entity");
+    assert!(!old.join(&job_delta(&["1"], &[])));
+
+    let bus = Bus::new(Limits::default());
+    assert!(bus.last(&"store-pressure/code/a.db".into()).is_none());
+    let a = straumr::Volatile::new(&bus, "store-pressure/code/a.db", "i1".into());
+    let v = straumr::Volatile::new(&bus, "store-pressure/vectors/v.db", "i2".into());
+    let other = straumr::Volatile::new(&bus, "docs", "i3".into());
+    assert!(
+        bus.last(&"store-pressure/code/a.db".into()).is_none(),
+        "registered, nothing published: no fact"
+    );
+    a.transition(pressure("code/a.db", "elevated", 10));
+    a.transition(pressure("code/a.db", "normal", 30));
+    v.transition(pressure("vectors/v.db", "saturated", 25));
+    other.transition(Delta::Docs { ids: ids(&["1"]) });
+    let last = bus.last(&"store-pressure/code/a.db".into()).unwrap();
+    assert_eq!(last.version, 2);
+    assert_eq!(last.delta, pressure("code/a.db", "normal", 30));
+    let facts = bus.lasts_of("store-pressure/");
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    assert_eq!(facts[0].delta, pressure("code/a.db", "normal", 30));
+    assert_eq!(facts[1].delta, pressure("vectors/v.db", "saturated", 25));
+}
+
 /// Polls F once without a waker that does anything: Some when it is ready.
 fn futures_poll<F: std::future::Future + Unpin>(f: &mut F) -> Option<F::Output> {
     let waker = std::task::Waker::noop();

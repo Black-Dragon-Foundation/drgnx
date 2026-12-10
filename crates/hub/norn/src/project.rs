@@ -865,9 +865,9 @@ impl Door {
     }
 
     /// [`identify`](Self::identify) for a caller that is not async (a blocking thread, which the [`saman::Blocking`]
-    /// token shows): a runtime of its own on this thread.
-    pub fn identify_blocking(&self, _b: &saman::Blocking, dir: &Path) -> villa::Result<Identity> {
-        saman::block_on_current(self.identify(dir))
+    /// token shows): on a thread and a runtime of its own (`saman::apart`), so under any caller.
+    pub fn identify_blocking(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<Identity> {
+        saman::apart(b, "project-identify", self.identify(dir))?
     }
 
     /// The id of the project the table already holds for DIR: the one with a checkout that is DIR or a folder above it
@@ -926,24 +926,24 @@ impl Door {
         }))
     }
 
-    /// [`known`](Self::known) for a caller that is not async (the [`saman::Blocking`] token): a runtime of its own on
-    /// this thread.
+    /// [`known`](Self::known) for a caller that is not async (the [`saman::Blocking`] token): on a thread and a runtime
+    /// of its own (`saman::apart`), so under any caller.
     pub fn known_blocking(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         dir: &Path,
     ) -> villa::Result<Option<Identity>> {
-        saman::block_on_current(self.known(dir))
+        saman::apart(b, "project-known", self.known(dir))?
     }
 
-    /// [`holding`](Self::holding) for a caller that is not async (the [`saman::Blocking`] token): a runtime of its own
-    /// on this thread.
+    /// [`holding`](Self::holding) for a caller that is not async (the [`saman::Blocking`] token): on a thread and a
+    /// runtime of its own (`saman::apart`), so under any caller.
     pub fn holding_blocking(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         dir: &Path,
     ) -> villa::Result<Option<String>> {
-        saman::block_on_current(self.holding(dir))
+        saman::apart(b, "project-holding", self.holding(dir))?
     }
 
     /// Every live project with what is known of it.
@@ -1487,6 +1487,26 @@ pub(crate) mod tests {
         assert_eq!(normalise_origin("git@example.com:team/app"), a);
         assert_eq!(normalise_origin("ssh://git@example.com/team/app/"), a);
         assert_ne!(normalise_origin("https://example.com/me/app.git"), a);
+    }
+
+    /// The door's blocking forms answer under a caller that is inside a `block_on` (a token step of a blocking class's
+    /// work or of a test body), where a runtime of their own on the caller's thread would panic.
+    #[test]
+    fn the_doors_blocking_forms_answer_under_a_block_on() {
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "alpha", Some(1_600_000_000));
+            let door = Door::new(CoordDb::spawn(b, base.path().join("work.db")));
+            saman::Executor::new(2).unwrap().block_on(async {
+                let id = door.identify_blocking(b, &dir).unwrap().id;
+                assert_eq!(
+                    door.known_blocking(b, &dir).unwrap().map(|i| i.id),
+                    Some(id)
+                );
+                assert!(door.holding_blocking(b, &dir).unwrap().is_some());
+            });
+        })
+        .unwrap();
     }
 
     /// The door end to end on a store: a folder is identified once and found again, a moved clone keeps its id, a plain

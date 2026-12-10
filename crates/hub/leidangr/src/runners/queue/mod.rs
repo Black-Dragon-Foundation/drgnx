@@ -1562,17 +1562,13 @@ impl Queue {
     /// gives it its token: a test may call this inside its own `block_on`, as it calls the hand-fed methods.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(cfg: QueueCfg) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-        // the open thread reads the clock its caller reads (a test's virtual one): the owner, writer and file threads it
-        // starts inherit it from their maker
-        let clock = saman::owner::inherit_clock();
-        let opened = saman::spawn_thread("runners-queue-for-test", move |b| {
-            clock();
-            Queue::open(b, cfg)
-        })
-        .and_then(|t| {
-            t.join()
-                .map_err(|_| villa::Error::internal("the queue's open panicked"))
-        });
+        // the open thread reads the clock its caller reads (a test's virtual one), and the owner, writer and file threads
+        // it starts read it too: `saman::spawn_thread` carries it
+        let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
+            .and_then(|t| {
+                t.join()
+                    .map_err(|_| villa::Error::internal("the queue's open panicked"))
+            });
         match opened {
             Ok(Ok((owner, rx))) => (TestQueue::of(owner), rx),
             Ok(Err(e)) | Err(e) => panic!("runners: the queue did not open: {}", e.message()),
@@ -1672,14 +1668,13 @@ impl Queue {
         let held = q.clone();
         // the owner holds the queue itself (one strong handle, dropped when its thread ends): the queue ends only through
         // [`Queue::stop`], which joins the thread and so the job store's writer; no last handle drops on the owner thread
-        // and leaves the writer's file leased. It reads the clock its maker reads (a test's virtual one).
-        let clock = saman::owner::inherit_clock();
+        // and leaves the writer's file leased. It reads the clock its maker reads (a test's virtual one: `spawn_thread`
+        // carries it).
         #[cfg(test)]
         let counted = OwnerCount::new();
         let thread = saman::spawn_thread("runners-queue", move |b| {
             #[cfg(test)]
             let _counted = counted;
-            clock();
             owner::serve(b, held, inbox, out_tx, core)
         })
         .map_err(|e| {

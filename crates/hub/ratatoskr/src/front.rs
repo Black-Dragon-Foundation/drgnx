@@ -494,7 +494,22 @@ impl Front {
             busy: self.core.agents.busy_ids(),
             recording: crate::recording::status(),
             watch: Some(self.search.watch_status()),
+            pressure: self.pressure_status(),
         }
+    }
+
+    /// `status.pressure`: the newest `store-pressure/*` fact of each store, as the bus holds it. The store threads publish
+    /// their own pressure (the one writer each); nothing here walks the stores or asks them.
+    fn pressure_status(&self) -> Vec<runstav::methods::hub::StorePressure> {
+        let now_ms = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        self.bus
+            .bus()
+            .lasts_of(runstav::methods::hub::PRESSURE_FACTS)
+            .iter()
+            .filter_map(|c| runstav::methods::hub::StorePressure::from_change(c, now_ms))
+            .collect()
     }
 
     /// The settings files read again when a stamp changed (at start, and when a session starts); the problems the last
@@ -1949,6 +1964,44 @@ mod tests {
         assert_eq!((m.check_result)(&v).unwrap(), v);
         saman::block_on_current(f.end_now());
     }).unwrap();
+    }
+
+    /// `status.pressure` is what the bus holds: no fact, no entry; a store's newest `store-pressure/<folder>/<file>`
+    /// change is one entry with its state, its reason and the age of its move; a fact of any other store is not one.
+    #[test]
+    fn status_pressure_is_the_newest_pressure_fact_on_the_bus() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let f = front(b, dir.path());
+            assert!(f.status().pressure.is_empty(), "no store moved yet");
+            let bus = f.bus.bus();
+            let owner = straumr::Volatile::new(bus, "store-pressure/code/ab12.db", "i".into());
+            let other = straumr::Volatile::new(bus, "machines", "i".into());
+            let at_ms = stund::wall()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            let moved = |state: &str, why: Option<&str>| straumr::Delta::Pressure {
+                store: "code/ab12.db".into(),
+                state: state.into(),
+                why: why.map(str::to_owned),
+                at_ms,
+            };
+            owner.transition(moved("elevated", Some("commits take 400 ms")));
+            other.transition(straumr::Delta::Machines {
+                names: Default::default(),
+            });
+            let got = f.status().pressure;
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert_eq!(got[0].store, "code/ab12.db");
+            assert_eq!(got[0].state, "elevated");
+            assert_eq!(got[0].why.as_deref(), Some("commits take 400 ms"));
+            // a later move replaces the earlier one: the status says the newest
+            owner.transition(moved("normal", None));
+            let got = f.status().pressure;
+            assert_eq!((got.len(), got[0].state.as_str()), (1, "normal"), "{got:?}");
+            saman::block_on_current(f.end_now());
+        })
+        .unwrap();
     }
 
     #[test]

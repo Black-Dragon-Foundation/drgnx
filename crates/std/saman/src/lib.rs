@@ -11,6 +11,11 @@
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
 //! - [`Blocking`] and [`entry`]: the token that a call which blocks its thread takes (the helpers of `eitri`, `draugr`
 //!   and `stofn`); an async caller awaits the helper's async form instead.
+//! - [`apart`]: the one way a token step runs async work: on a thread and a runtime of its own, so under any caller
+//!   (never a `block_on` in a function that takes the token; `no-runtime-under-token` refuses it).
+//! - Every starter ([`spawn_thread`], [`spawn_blocking`] and the classes, [`spawn`], [`Executor::spawn`],
+//!   [`Handle::spawn`], [`apart`]) carries the caller's own clock (`stund::local_provider`: a test's virtual one) to
+//!   the work it starts, and a reused thread gets its own back after.
 //! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
@@ -29,6 +34,9 @@ pub mod owner;
 pub mod stall;
 pub mod supervise;
 mod token;
+
+#[cfg(test)]
+mod carry_tests;
 pub mod tree;
 pub mod wait;
 
@@ -84,8 +92,10 @@ where
     }
     // counted from before the spawn to the end of F (a failed spawn drops the closure, and with it the count)
     let live = LiveThread::enter(name);
+    let clock = stund::local_provider();
     b.spawn(move || {
         let _live = live;
+        let _clock = clock.map(stund::on_this_thread);
         f(&Blocking::new())
     })
     .map_err(|e| {
@@ -160,7 +170,10 @@ impl Executor {
     {
         Task {
             name,
-            handle: Some(self.rt.spawn(fut)),
+            handle: Some(match stund::local_provider() {
+                Some(clock) => self.rt.spawn(stund::scope(clock, fut)),
+                None => self.rt.spawn(fut),
+            }),
             waiting: Mutex::new(None),
         }
     }
@@ -227,7 +240,10 @@ impl Handle {
     {
         Task {
             name,
-            handle: Some(self.0.spawn(fut)),
+            handle: Some(match stund::local_provider() {
+                Some(clock) => self.0.spawn(stund::scope(clock, fut)),
+                None => self.0.spawn(fut),
+            }),
             waiting: Mutex::new(None),
         }
     }
@@ -291,6 +307,43 @@ pub fn delivered<T, E>(sent: Result<T, E>, what: &str) -> bool {
     ok
 }
 
+/// FUT to its end on a thread of its own, with a current-thread runtime of its own and the caller's clock carried: the
+/// one way a token step runs async work (docs/develop/standards/concurrency.md, "The `&Blocking` token"). The thread is
+/// never under anyone's `block_on`, so the step runs under any caller; a `block_on` on the caller's own thread would
+/// panic under one ("Cannot start a runtime from within a runtime"). It starts a thread and a runtime for each call:
+/// for a step that already costs a process or a socket (`draugr::run`, norn's door), never for a hot path. FUT may
+/// borrow from the caller, which waits for it (B shows it may). [`villa::Kind::Unavailable`] when the system gives no
+/// thread.
+pub fn apart<F>(_b: &Blocking, name: &str, fut: F) -> villa::Result<F::Output>
+where
+    F: Future + Send,
+    F::Output: Send,
+{
+    let live = LiveThread::enter(name);
+    let clock = stund::local_provider();
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn_scoped(s, move || {
+                let _live = live;
+                let _clock = clock.map(stund::on_this_thread);
+                // a pool of one worker, FUT driven on this thread: what FUT spawns runs, and a `block_in_place` in it
+                // runs in place, as on the multi-thread pool of a caller
+                Executor::new(1).map(|pool| pool.drive(fut))
+            })
+            .map_err(|e| {
+                villa::Error::unavailable("The editor could not start a thread.")
+                    .with_detail(format!("starting thread {name}"))
+                    .with_source(e)
+            })?;
+        match thread.join() {
+            Ok(out) => out,
+            // FUT panicked: the caller panics with it, as it would have on its own thread
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
 /// FUT to its end on a new current-thread runtime: what `#[tokio::test]` gives a test, for a test that must not name the
 /// runtime builder itself. Never from a runtime thread nor the UI thread.
 pub fn block_on_current<F: Future>(fut: F) -> F::Output {
@@ -328,7 +381,10 @@ where
 {
     Task {
         name,
-        handle: Some(tokio::spawn(fut)),
+        handle: Some(match stund::local_provider() {
+            Some(clock) => tokio::spawn(stund::scope(clock, fut)),
+            None => tokio::spawn(fut),
+        }),
         waiting: Mutex::new(None),
     }
 }
@@ -342,10 +398,15 @@ where
     F: FnOnce(&Blocking) -> T + Send + 'static,
     T: Send + 'static,
 {
+    let clock = stund::local_provider();
     Task {
         name,
         waiting: Mutex::new(wait::begin()),
-        handle: Some(tokio::task::spawn_blocking(move || f(&Blocking::new()))),
+        handle: Some(tokio::task::spawn_blocking(move || {
+            // a pool thread is reused: the guard gives it back its own clock after F
+            let _clock = clock.map(stund::on_this_thread);
+            f(&Blocking::new())
+        })),
     }
 }
 

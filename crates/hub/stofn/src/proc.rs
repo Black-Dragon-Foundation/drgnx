@@ -211,10 +211,10 @@ impl Command {
 
     /// Run to the end and give its status, as `std`'s `status` does: the child's stdout and stderr are this process's own
     /// streams (a job's log keeps them), its stdin is closed, and its group is ended when the deadline passes. The thread
-    /// waits, so the caller shows the [`saman::Blocking`] token; an async caller awaits [`Command::status_async`].
-    pub fn status(&mut self, _b: &saman::Blocking) -> io::Result<ExitStatus> {
-        let exec = saman::Executor::new(1).map_err(io::Error::other)?;
-        exec.block_on(self.status_async())
+    /// waits, so the caller shows the [`saman::Blocking`] token; an async caller awaits [`Command::status_async`]. The
+    /// wait is on a thread and a runtime of its own (`saman::apart`), so under any caller.
+    pub fn status(&mut self, b: &saman::Blocking) -> io::Result<ExitStatus> {
+        saman::apart(b, "stofn-status", self.status_async()).map_err(io::Error::other)?
     }
 
     /// [`Command::output`] for an async caller: the child is awaited on the caller's runtime, and no thread waits.

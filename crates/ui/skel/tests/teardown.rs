@@ -54,6 +54,8 @@ fn cycle(rec: &Recorder) {
             }
         }
     }
+    // the close ends the reader (a drop only asks it): the thread count is back to the baseline when it returns
+    shell.close();
     drop(shell);
 }
 

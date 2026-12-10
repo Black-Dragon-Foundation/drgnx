@@ -12,9 +12,9 @@ pub mod graph;
 mod migrate;
 mod open;
 pub mod outbox;
+pub mod pressure;
 pub mod req;
 pub mod schema;
-mod stopper;
 mod thread;
 pub mod version;
 #[cfg(feature = "test-hooks")]
@@ -29,9 +29,10 @@ pub use open::{
 };
 pub use rusqlite::types::Value;
 pub use rusqlite::{Connection, Transaction, params_from_iter};
+/// A store thread's stop, asked without the runtime (the hub's forced end): [`saman::owner::Stopper`].
+pub use saman::owner::Stopper;
 pub use schema::Schema;
-pub use stopper::Stopper;
-pub use thread::{Handle, Store};
+pub use thread::{Handle, Lane, Store};
 
 pub type Result<T> = std::result::Result<T, Error>;
 

@@ -304,9 +304,7 @@ impl Writer {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
-        let clock = saman::owner::inherit_clock();
         let thread = saman::spawn_thread("jobs-writer", move |_b| {
-            clock();
             // the connection is closed when `run` returns, and only then is the lease free
             run(c, rx, s);
             drop(lease);
@@ -413,18 +411,20 @@ impl Writer {
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        // a stuck thread keeps its connection and its file's lease until it ends: the drop does not wait for it again
-        if let WriterState::Stuck { since, call } = &self.state {
-            tracing::error!(
+        // a drop never waits: the owner's `close` is the one end. A stuck thread keeps its connection and its file's lease
+        // until it ends; a thread still open ends when `tx` drops with this value (it commits what was sent, then ends).
+        match &self.state {
+            WriterState::Stuck { since, call } => tracing::error!(
                 "runners: the job store's writer is dropped stuck in {call:?} since {since} ms: its file stays leased \
                  until it ends"
-            );
-            return;
-        }
-        if let WriterState::Stuck { since, call } = self.close(super::store::CLOSE_BOUND) {
-            tracing::error!(
-                "runners: the job store's writer did not end at its drop: stuck in {call:?} since {since} ms"
-            );
+            ),
+            WriterState::Open | WriterState::Closing { .. } if self.thread.is_some() => {
+                tracing::error!(
+                    "runners: the job store's writer is dropped without its close: it ends after what it was sent, and \
+                     its file stays leased until then"
+                );
+            }
+            _ => {}
         }
     }
 }
@@ -782,6 +782,11 @@ mod tests {
             s.seal();
             s.flush();
             let (jobs, version, rev, epoch) = (s.jobs(), s.version(), s.rev("xa"), s.epoch());
+            // a drop does not wait for the writer: the file is free again after the close
+            assert!(matches!(
+                s.close(super::super::store::CLOSE_BOUND),
+                super::WriterState::Ended { .. }
+            ));
             drop(s);
             let mut again = Store::open_writer(b, &file).unwrap();
             assert_eq!(again.jobs(), jobs, "the jobs");

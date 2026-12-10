@@ -25,7 +25,7 @@ const DEFAULT_SIZE: (i32, i32) = (1024, 768);
 /// Run the editor: open the window, draw its first frame, then follow events until the last window closes.
 pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     if let Some(scene) = &args.scene {
-        return crate::scene::run(b, scene);
+        return crate::scene::run(scene);
     }
     if args.self_check {
         return Ok(crate::self_check::run());
@@ -53,14 +53,11 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
     let mut app = App::open(b, &files, hub, pool.handle())?;
     // the chrome's parts: the shipped ones, and the user's overrides in the config folder (`--default-chrome`: no override)
-    app.start_chrome(
-        b,
-        if args.default_chrome {
-            Mode::Shipped
-        } else {
-            Mode::Overrides(stig::config().join("chrome"))
-        },
-    )?;
+    app.start_chrome(if args.default_chrome {
+        Mode::Shipped
+    } else {
+        Mode::Overrides(stig::config().join("chrome"))
+    })?;
     // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
     app.say_last_update(runstav::paths::data_dir(&env));
     app.watch_hub_version(crate::install::OWN_COMMIT);
@@ -97,49 +94,55 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         premultiplied(fill),
         crate::raster::Units::new(plan, gpu),
     ))?;
-    let mut idle_said = false;
-    loop {
-        while let Some(rec) = shell.next_event() {
-            match app.step(rec)? {
-                Changed::Quit => return Ok(ExitCode::SUCCESS),
-                Changed::Shell => {
-                    if shell_acts(&mut shell, &mut app) == Changed::Quit {
-                        return Ok(ExitCode::SUCCESS);
+    // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
+    let outcome = (|| -> villa::Result<ExitCode> {
+        let mut idle_said = false;
+        loop {
+            while let Some(rec) = shell.next_event() {
+                match app.step(rec)? {
+                    Changed::Quit => return Ok(ExitCode::SUCCESS),
+                    Changed::Shell => {
+                        if shell_acts(&mut shell, &mut app) == Changed::Quit {
+                            return Ok(ExitCode::SUCCESS);
+                        }
                     }
+                    Changed::Nothing | Changed::Redraw => {}
                 }
-                Changed::Nothing | Changed::Redraw => {}
             }
-        }
-        // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
-        app.poll_hub(b)?;
-        if let Some(m) = app.take_cost_model() {
-            raster.set_cost_model(m);
-        }
-        let now = crate::raster::gpu_mode(app.settings());
-        if now != mode {
-            raster.set_gpu_mode(now);
-            mode = now;
-        }
-        while let Some(frame) = app.commit() {
-            if let Some(size) = app.size_px(frame.window) {
-                raster.submit(frame, size);
+            // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
+            app.poll_hub()?;
+            if let Some(m) = app.take_cost_model() {
+                raster.set_cost_model(m);
             }
+            let now = crate::raster::gpu_mode(app.settings());
+            if now != mode {
+                raster.set_gpu_mode(now);
+                mode = now;
+            }
+            while let Some(frame) = app.commit() {
+                if let Some(size) = app.size_px(frame.window) {
+                    raster.submit(frame, size);
+                }
+            }
+            for pic in raster.composed() {
+                present(&mut shell, &mut app, &pic)?;
+                idle_said = false;
+            }
+            if app.presented && !idle_said {
+                trace(Trace::Idle);
+                idle_said = true;
+            }
+            // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
+            let fd = unsafe { BorrowedFd::borrow_raw(shell.wake_fd()) };
+            // an override of a chrome part that is edited wakes the loop too
+            let mut fds = vec![fd, raster.wake_fd(), app.inbox_fd()];
+            fds.extend(app.chrome_watch_fd());
+            saman::ui::wait_readable(&fds)?;
         }
-        for pic in raster.composed() {
-            present(&mut shell, &mut app, &pic)?;
-            idle_said = false;
-        }
-        if app.presented && !idle_said {
-            trace(Trace::Idle);
-            idle_said = true;
-        }
-        // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
-        let fd = unsafe { BorrowedFd::borrow_raw(shell.wake_fd()) };
-        // an override of a chrome part that is edited wakes the loop too
-        let mut fds = vec![fd, raster.wake_fd(), app.inbox_fd()];
-        fds.extend(app.chrome_watch_fd());
-        saman::ui::wait_readable(&fds)?;
-    }
+    })();
+    raster.end();
+    shell.backend().close();
+    outcome
 }
 
 /// Do what the clicks on the window's buttons asked of the shell. [`Changed::Quit`] when the last window closed.

@@ -80,6 +80,15 @@ impl Project {
         // one lag of each reason: a failed tick and a failed diff are one lag of the base's pass
         lags.dedup_by(|a, b| a.why == b.why && a.files.is_empty() && b.files.is_empty());
         let owed = inner.store.owed_paths().await?;
+        // tier 1 is behind when the gate could not bring the base up (git's lock, a failed or unfinished pass) or a save
+        // is owed; with the store thread saying its disk is saturated, the answer says that is why
+        let behind = !owed.is_empty()
+            || lags
+                .iter()
+                .any(|l| matches!(l.why, LagWhy::GitLocked | LagWhy::BasePass));
+        if super::pressure::store_busy(&inner.store.pressure(), behind) {
+            lags.push(Lagging::with_files(LagWhy::StoreBusy, owed.clone()));
+        }
         if !owed.is_empty() {
             lags.push(Lagging::with_files(LagWhy::Owed, owed));
         }

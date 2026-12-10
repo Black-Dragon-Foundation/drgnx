@@ -2558,6 +2558,43 @@
                   "ids"
                 ],
                 "type": "object"
+              },
+              {
+                "description": "A store thread's pressure moved (`urdr::pressure`): a fact of this run, not a record. The store thread is the\nonly publisher; the fact is the value itself (the thread keeps no other copy a reader could ask), so a reader takes\nthe ring's newest change ([`crate::Bus::last`]). Two of them join into the newer.",
+                "properties": {
+                  "at_ms": {
+                    "description": "The time of day (milliseconds since the epoch) the state was entered.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "const": "pressure",
+                    "type": "string"
+                  },
+                  "state": {
+                    "description": "`normal`, `elevated` or `saturated`.",
+                    "type": "string"
+                  },
+                  "store": {
+                    "description": "The store's file, with its folder (`code/ab12.db`).",
+                    "type": "string"
+                  },
+                  "why": {
+                    "description": "The reason in words, with its number (none for `normal`).",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "store",
+                  "state",
+                  "at_ms"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -50812,6 +50849,11 @@
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
                 "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
+                "type": "string"
               }
             ]
           },
@@ -51123,7 +51165,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -51487,7 +51529,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -51691,6 +51733,11 @@
               {
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
+                "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
                 "type": "string"
               }
             ]
@@ -52205,7 +52252,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -52726,6 +52773,11 @@
               {
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
+                "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
                 "type": "string"
               }
             ]
@@ -53841,6 +53893,11 @@
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
                 "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
+                "type": "string"
               }
             ]
           },
@@ -53912,6 +53969,50 @@
             "required": [
               "id",
               "kind",
+              "state"
+            ],
+            "type": "object"
+          },
+          "StorePressure": {
+            "additionalProperties": false,
+            "description": "One store thread's pressure (`urdr::pressure`): the state its thread judged from its own commits, and when.",
+            "properties": {
+              "seen_ago_s": {
+                "description": "Seconds since the thread last measured (none: it has not yet). A reading past a minute is no evidence of the disk\nnow: producers no longer wait on it. `search/status` gives it, from the thread's own reading.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "since_s": {
+                "description": "Seconds since the state was entered, as the fact on the bus says it (`hub/status`, `doctor`): the bus carries\nthe moves of the state, so this is the age of the move, not of the last measurement.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`normal`, `elevated` or `saturated`.",
+                "type": "string"
+              },
+              "store": {
+                "description": "The store's file, with its folder (`code/ab12.db`).",
+                "type": "string"
+              },
+              "why": {
+                "description": "The reason in words, with its number (none for `normal`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "store",
               "state"
             ],
             "type": "object"
@@ -54050,8 +54151,15 @@
             "$ref": "#/$defs/IndexState",
             "description": "The root's state as the user sees it (Hrafn redesign §11A): idle, running, paused with its typed reason, or\nstopped."
           },
+          "stores": {
+            "description": "The pressure of this root's stores (its code store and the vector caches opened): the state each store thread\njudged from its own commits, with its reason and when it last measured.",
+            "items": {
+              "$ref": "#/$defs/StorePressure"
+            },
+            "type": "array"
+          },
           "tier2": {
-            "description": "Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,\n`disk-floor`, `no-source` or `failed` (tried again when due).",
+            "description": "Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,\n`disk-floor`, `store-slow`, `no-source` or `failed` (tried again when due).",
             "type": "string"
           },
           "trees": {
@@ -54231,6 +54339,11 @@
               {
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
+                "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
                 "type": "string"
               }
             ]
@@ -54627,7 +54740,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -54982,7 +55095,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -56116,6 +56229,50 @@
             ],
             "type": "object"
           },
+          "StorePressure": {
+            "additionalProperties": false,
+            "description": "One store thread's pressure (`urdr::pressure`): the state its thread judged from its own commits, and when.",
+            "properties": {
+              "seen_ago_s": {
+                "description": "Seconds since the thread last measured (none: it has not yet). A reading past a minute is no evidence of the disk\nnow: producers no longer wait on it. `search/status` gives it, from the thread's own reading.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "since_s": {
+                "description": "Seconds since the state was entered, as the fact on the bus says it (`hub/status`, `doctor`): the bus carries\nthe moves of the state, so this is the age of the move, not of the last measurement.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`normal`, `elevated` or `saturated`.",
+                "type": "string"
+              },
+              "store": {
+                "description": "The store's file, with its folder (`code/ab12.db`).",
+                "type": "string"
+              },
+              "why": {
+                "description": "The reason in words, with its number (none for `normal`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "store",
+              "state"
+            ],
+            "type": "object"
+          },
           "StoreStatus": {
             "additionalProperties": false,
             "description": "work.db as the front's writer has it.",
@@ -56331,6 +56488,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "pressure": {
+            "description": "The pressure of the stores whose thread has said it moved: the newest `store-pressure/*` fact of each, read from\nthe change bus (each store thread is the one publisher of its own). A store whose pressure never left `normal`\nis not listed.",
+            "items": {
+              "$ref": "#/$defs/StorePressure"
+            },
+            "type": "array"
           },
           "proto": {
             "format": "uint64",

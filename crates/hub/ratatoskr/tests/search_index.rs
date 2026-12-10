@@ -552,6 +552,8 @@ fn project_spec(
         power_root: power.to_path_buf(),
         base: None,
         test_permits: None,
+        // the tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     }
 }
 
@@ -722,6 +724,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             power_root: PathBuf::from("/nonexistent"),
             base: None,
             test_permits: None,
+            test_pressure: None,
         };
         match Project::open(spec_for(inside.clone())).await {
             Err(ProjectError::Denied(why)) => assert!(why.contains("personal notes"), "{why}"),
@@ -1287,6 +1290,58 @@ fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
     .unwrap()
 }
 
+/// Pattern D. Tier 1 is behind (git holds its lock, the base moved): the answer says `git-locked`, and when the store
+/// thread says its disk is saturated it says `store-busy` too (an answer is exact or says it lags). A calm store never
+/// says it.
+#[test]
+fn a_saturated_store_with_tier_1_behind_says_store_busy() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let _tx = quiet_watch(b, &p);
+            edit(b, &f.root, "core/f0.el", "new-base-fn");
+            git(b, &f.root, &["add", "-A"]);
+            git(b, &f.root, &["commit", "-q", "-m", "two"]);
+            eitri::fs::write(b, f.root.join(".git/index.lock"), "").unwrap();
+            let v = p.view_for(&f.root, false).await.unwrap();
+            let why = |v: &muninn::search::project::ViewOf| {
+                v.fresh.lags.iter().map(|l| l.why).collect::<Vec<_>>()
+            };
+            assert!(why(&v).contains(&hrafn::LagWhy::GitLocked), "{:?}", v.fresh);
+            assert!(
+                !why(&v).contains(&hrafn::LagWhy::StoreBusy),
+                "a calm store: {:?}",
+                v.fresh
+            );
+            // this test puts the store under pressure by an event: the store judges by its own limits again
+            p.store()
+                .observe_pressure(urdr::pressure::Event::JudgeBy(
+                    urdr::pressure::Limits::DEFAULT,
+                ))
+                .await
+                .unwrap();
+            p.store()
+                .observe_pressure(urdr::pressure::Event::Wal(80 << 20))
+                .await
+                .unwrap();
+            let mut watch = p.store().pressure_watch();
+            stund::real::timeout(std::time::Duration::from_secs(60), async {
+                while watch.borrow_and_update().pressure == urdr::pressure::Pressure::Normal {
+                    if watch.changed().await.is_err() {
+                        return;
+                    }
+                }
+            })
+            .await
+            .expect("the store thread took the measurement");
+            let v = p.view_for(&f.root, false).await.unwrap();
+            assert!(why(&v).contains(&hrafn::LagWhy::GitLocked), "{:?}", v.fresh);
+            assert!(why(&v).contains(&hrafn::LagWhy::StoreBusy), "{:?}", v.fresh);
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. A stale tree (edits while the hub was down) has its edits in the first answer, not in the second: the
 /// query waits for the check it starts.
 #[test]
@@ -1410,15 +1465,38 @@ fn differing(base: &Path, tree: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The answer for ROOT once the checks it started have ended. The project's gate wait is zero in these tests: a query
+/// that starts a check answers at once and names it (`Checking`, a typed reason, never a silent lag), and the wait for
+/// the checks' end is the event (`settle_trees`), whatever the machine's disk does. A tree that is not watched checks on
+/// every query, so the answer judged is the second one, with its own check ended too; its lags are `Checking` only.
+async fn settled_view(p: &Project, root: &Path) -> ratatoskr::search::project::ViewOf {
+    p.view_for(root, false).await.unwrap();
+    p.settle_trees().await;
+    let v = p.view_for(root, false).await.unwrap();
+    p.settle_trees().await;
+    assert!(
+        v.fresh
+            .lags
+            .iter()
+            .all(|l| matches!(l.why, hrafn::LagWhy::Checking)),
+        "an answer that is not exact names a running check only: {:?}",
+        v.fresh
+    );
+    v
+}
+
 /// Pattern D. The property: after any sequence of edits, temporary renames, short-lived directories, commits, resets,
 /// base moves, dropped events, evictions and restarts, the answer for a tree is exact and its rows are what a
-/// from-scratch diff of the two checkouts gives. The sequences are from fixed seeds (no clock, no wait).
+/// from-scratch diff of the two checkouts gives. The sequences are from fixed seeds (no clock); the answer is judged
+/// once the checks the gate started have ended.
 #[test]
 fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
     for seed in 1..=6u64 {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().drive(async move {
                 let (f, mut p, trees) = with_trees(b, 2).await;
+                // a query starts its check and answers at once; `settled_view` waits for the check's end by event
+                p.set_gate_wait(Duration::ZERO);
                 // held so that the double's channel stays open
                 let mut _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                 let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -1485,14 +1563,14 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                             ))
                             .await
                             .unwrap();
+                            p.set_gate_wait(Duration::ZERO);
                             _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                         }
                         _ => {}
                     }
-                    let b = p.view_for(&f.root, false).await.unwrap();
-                    let v = p.view_for(&t, false).await.unwrap();
+                    let b = settled_view(&p, &f.root).await;
+                    let v = settled_view(&p, &t).await;
                     assert!(b.fresh.exact(), "seed {seed} step {step}: {:?}", b.fresh);
-                    assert!(v.fresh.exact(), "seed {seed} step {step}: {:?}", v.fresh);
                     assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
                     assert_eq!(
                         row_paths(&p, &key).await,

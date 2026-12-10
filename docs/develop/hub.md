@@ -333,6 +333,35 @@ re-polls every task, so it makes the canaries late. Three rules keep the diagnos
   watch makes no dump, no held ping and no hang count, and the stall thread writes `own work: task dump for N ms` instead
   of `stalled:`. The line is never hidden.
 - The hold ends by itself at its bound. A hold past the bound reads as a stall again: the excuse never extends itself.
+- After the hold ends, a canary that has not ticked since is still late from it: the excuse lasts until each canary's
+  next tick (`Beat::in_own_work_tail`, from `saman::stall::own_ends`), and never past the hold's bound from its start.
+
+**A worker held by the disk is the disk's load, and it is never silent.** On a loaded disk a worker can sit in one syscall
+(an `unlink`, a page fault of the hub's own pages) for a few hundred ms. When every worker held past the threshold is in
+uninterruptible sleep (`D`) in a filesystem, page or block wait channel (`saman::stall::is_disk_wait`: btrfs's
+`wait_current_trans`, `handle_reserve_ticket`, `read_extent_buffer_pages`, `folio_wait_*`, `io_schedule`, the `btrfs_`,
+`ext4_`, `xfs_`, `jbd2_` and `blk_` families) and none has waited `saman::stall::DISK_BOUND` (5 s):
+- the stall thread writes `held by the disk: ...` (the worker, the task, the wait channel, the time) once per wait, counts
+  it (`saman::stall::disk_episodes`) and writes no `stalled:` line;
+- the canaries' beats read `slow` (`Beat::now`, from the kernel at read time), so the control watch makes no dump, no held
+  ping and no hang count.
+A wait past the bound, or one worker held by anything else (a lock, a computation, an unknown wait), is a stall as before.
+The sync call that waits is still a defect of its owner: the line names the task. A worker in a lock's `futex` wait is a
+stall too, also when the lock's holder waits on the disk: the rule reads the held worker, never the holder. So a lock that
+workers read is never held across a file operation, on any thread (the session table: `Sessions::unbind_all`, run by the
+stop on the main thread, which the watchdog does not see, removes its sockets after the table's look).
+
+**A runtime the machine did not run is the machine's load, and it is never silent.** On a loaded machine the hub's threads
+can wait to run for a few hundred ms, and every canary is late with no worker in a poll. At each look the stall thread
+notes each worker's wait to run (`/proc/self/task/TID/schedstat`, the second field). When no worker is held by a poll past
+the threshold, a worker waited to run for half the lateness or more since it began, and the lateness is under
+`saman::stall::MACHINE_BOUND` (5 s):
+- the stall thread writes `held by the machine: late N ms; ...` (each worker, its wait to run, its state) once per
+  lateness, counts it (`saman::stall::machine_episodes`) and writes no `stalled:` line;
+- the canaries' beats read `slow`, so the control watch makes no dump, no held ping and no hang count.
+A lateness past the bound, or with a worker held by a poll, is a stall as before. A stall with no named task names each
+worker's kernel state, wait channel and wait to run, so a thread held by an unnamed task (running, or in a syscall) reads
+apart from one the machine did not run.
 
 No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
 keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
@@ -403,6 +432,11 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   more; a group that outlives that is reported as failed). `kill_group` stops one group the same way, with rule 2's
   refusals. Every signal, the `0` probes included, goes through a `Signaller`; the tests of the guards use a spy
   that sends nothing, so a broken guard turns a test red instead of signalling `-1`.
+
+  **At the hub's stop** the rows' writer follows the hub's own children (not a job's process) for 1 s. A child still
+  live after that gets `kill_group` (SIGTERM, SIGKILL after 1 s) for all such children at once, so the drain is 2 s at
+  most, whatever a child does with SIGTERM, and well inside a 5 s bound on the whole stop. The log names each such child
+  (pid and command line).
 
   **The window left open:** the recorded group died, the leader's pid was then reused by a process that made its
   own group (pgid = that pid) and exited while members of its group lived on, all between the crash and the next
@@ -912,6 +946,15 @@ handler does not compile, and `runstav::registry::tests::every_method_is_served`
 `Params` variant of its own and every variant a method. A part that is handed params it does not serve answers
 `internal` "METHOD reached no handler" (a routing mistake, logged as an error; `front::tests::every_method_reaches_its_handler`
 calls every method that takes empty params).
+
+**A dispatcher's stack.** A request may be served inside its connection's task, under every dispatcher on the way
+(the front's, the agent core's, the search, debug, graph and coordination servers). In a debug build each `.await` in a
+`match` gets a stack slot of its own for its future, and the slots of all the arms add up. So every arm that awaits
+is an `arm!` (`agent_core::boxed`): its future is made on the heap in a frame that is gone before it runs. An arm's
+future is at most `agent_core::ARM_MAX` (48 KiB): a larger one does not build, and the error names the arm ("in this
+macro invocation"). A step that would make an arm larger is boxed inside it (`jobs/green` boxes the check it may
+start). `front::tests::every_method_is_served_within_a_small_stack` serves every method with empty params on a 512 KiB
+stack.
 
 **The agent core** (agent system part 1): `agents/*` and `job/*`, and every method the agent core adds (`exec/*`,
 `matrix/*`, `presence/set`, `messages/retract`, `plans/*`, `brief/*`, `reports/get`, `decisions/effects`,

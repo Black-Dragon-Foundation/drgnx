@@ -687,3 +687,21 @@ fn random_sleepers_and_advances_lose_no_wake_and_every_task_ends() {
         });
     }
 }
+
+/// A future with a 16 KiB state: the pad lives across its await.
+async fn big() -> usize {
+    let pad = [0u8; 16 * 1024];
+    std::future::ready(()).await;
+    std::hint::black_box(&pad).len()
+}
+
+/// The hub's timeout keeps its future once: its state never holds it again for each clock it may run on.  A debug build
+/// held a 24 KB future three times (the argument, the virtual branch, the real branch), and `browser/check` overflowed
+/// the small stack a request is served on.
+#[test]
+fn a_timeout_keeps_its_future_once() {
+    let big_size = std::mem::size_of_val(&big());
+    assert!(big_size >= 16 * 1024, "{big_size}");
+    let timeout = std::mem::size_of_val(&timeout(ms(1), big()));
+    assert!(timeout < big_size, "timeout: {timeout} for {big_size}");
+}

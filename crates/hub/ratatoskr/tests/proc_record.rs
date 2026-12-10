@@ -183,6 +183,37 @@ fn a_clean_stop_leaves_no_row_for_a_child_that_ended() {
     .unwrap()
 }
 
+/// A child that ignores SIGTERM: the stop escalates (TERM, then KILL at a bound) and ends well inside a second's few.
+#[test]
+fn a_stop_ends_a_child_that_ignores_term_within_its_bounds() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (_store, db) = runtime_db::open(b, dir.path()).unwrap();
+            let mut rec = start(db.clone());
+            let mut spec = sleeper();
+            spec.args = vec!["-c".into(), "trap '' TERM; exec sleep 300".into()];
+            let mut child = spawn(spec).await.unwrap();
+            let pid = child.id();
+            let _g = Group(pid);
+            until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+            // the row's bound is 5000 ms for the whole stop: the drain keeps well inside it
+            timeout(Duration::from_millis(3500), rec.stop())
+                .await
+                .expect("the stop waited for a child that ignores TERM");
+            let status = timeout(LIMIT, child.wait())
+                .await
+                .expect("the child was not ended")
+                .unwrap();
+            assert!(
+                !status.is_some_and(|s| s.success()),
+                "the child ended by a signal: {status:?}"
+            );
+        })
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_child_spawned_before_the_writer_starts_has_its_row() {
     saman::entry(|b| {

@@ -13,6 +13,8 @@
 //! - `write`: writes by a temporary file and a rename, never through a link (`write_regular` beneath a directory fd,
 //!   `replace_file` at an absolute path: the files standard's way to replace a file, docs/develop/standards/files.md);
 //!   a leaf removed or made a link at the parent's held fd.
+//! - `cow`: NOCOW (`chattr +C`) on btrfs, set on a file just made empty (`create_new_nocow`) and read back
+//!   (`nocow_of`); no other file system has the flag, and nothing is set there.
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
 //!   removal of a whole tree beneath a root (`remove_tree`): every cleanup uses these two (runner disk spec §12).
 //! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange`, with their async forms. The `fs` module's
@@ -28,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use saman::Blocking;
 
+mod cow;
 pub mod fs;
 mod open;
 mod read;
@@ -216,6 +219,37 @@ pub fn create_new(_b: &Blocking, abs: &Path, mode: u32) -> Result<bool, FsError>
 pub async fn create_new_async(abs: &Path, mode: u32) -> Result<bool, FsError> {
     let abs = abs.to_path_buf();
     on_fs("eitri-create-new", move |b| create_new(b, &abs, mode)).await
+}
+
+/// [`create_new`] for a file that is rewritten in place all day and that another program can make again (a derived
+/// store's database or its `-wal` and `-shm`): on btrfs the new, empty file gets NOCOW before anything is written to it
+/// (`chattr +C`: no copy-on-write, so no extents scattered by in-place writes; no data checksums and no compression
+/// for the file). On any other file system the file is made as `create_new` makes it. An error of the flag leaves the
+/// file made (empty, copy-on-write): the caller tells it and goes on.
+pub fn create_new_nocow(_b: &Blocking, abs: &Path, mode: u32) -> Result<bool, FsError> {
+    write::create_new_nocow(abs, mode)
+}
+
+/// [`create_new_nocow`] for an async caller.
+pub async fn create_new_nocow_async(abs: &Path, mode: u32) -> Result<bool, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-create-new-nocow", move |b| {
+        create_new_nocow(b, &abs, mode)
+    })
+    .await
+}
+
+/// Whether the regular file at the absolute path ABS has NOCOW: `Ok(Some(flag))` on btrfs, `Ok(None)` on a file system
+/// that has no such flag (or on macOS). A link in any component is refused; a name that is not there is an `Io` error
+/// (`NotFound`).
+pub fn nocow_of(_b: &Blocking, abs: &Path) -> Result<Option<bool>, FsError> {
+    cow::nocow_of(abs)
+}
+
+/// [`nocow_of`] for an async caller.
+pub async fn nocow_of_async(abs: &Path) -> Result<Option<bool>, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-nocow-of", move |b| nocow_of(b, &abs)).await
 }
 
 // ---- status (the modules `open` and `tree`)

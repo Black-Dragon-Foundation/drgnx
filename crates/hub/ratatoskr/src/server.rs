@@ -153,11 +153,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // their start order. An owner that has no place in it is named as kept, with its reason. The stores' threads are one
     // sub-tree, started first and so ended last, all at once.
     // the watchdog is the first owner, so it ends last: it watches the stop itself (`stall::Watchdog`: its thread and its
-    // canary tasks end when it drops, in the stop's thread)
+    // canary tasks end with its `stop`, in the stop's thread)
     if let Some(t) = stall {
         let watchdog = crate::stall::start(t, RUNTIME_WORKERS);
         tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move || {
-            drop(watchdog)
+            watchdog.stop()
         });
     }
     let lock_path = paths::lock_path(&socket);

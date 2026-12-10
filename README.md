@@ -1,12 +1,48 @@
-<p align="center"><img src="docs/assets/logo-256.png" width="128" alt="The drgnx dragon"></p>
+<p align="center"><img src="docs/assets/banner.gif" width="100%" alt="The drgnx dragon lands, then breathes red fire and blue lightning"></p>
 
 # drgnx
 
 **A native code editor, written in Rust, with agents at the centre of the work.** By the Black Dragon Foundation.
 
+<p align="center"><a href="https://buymeacoffee.com/upmanyu"><img src="docs/assets/buy-me-a-beer.gif" width="220" alt="Buy me a beer"></a></p>
+
 > **Status: early. drgnx is not an editor you can use yet.** The hub that runs agents, jobs and code search works
 > today, and we use it every day to build drgnx itself. The editor (the text core, the view and the window) is in
 > development now. Watch the repository to follow along.
+
+## Contents
+
+- [Why drgnx](#why-drgnx)
+- [Goals](#goals)
+- [What works today](#what-works-today)
+- [Architecture](#architecture)
+- [Crates](#crates)
+- [Getting started](#getting-started)
+- [Roadmap](#roadmap)
+- [What is in this repository](#what-is-in-this-repository)
+- [Licences](#licences)
+- [Support drgnx](#support-drgnx)
+- [Contributing](#contributing)
+- [Security](#security)
+
+## Why drgnx
+
+Most editors treat an AI agent as a guest. The agent runs in a side panel or in a terminal. It cannot use the
+editor's commands, it has no cursor of its own, and you cannot see what it did until it finishes. Its search is
+`grep`, its builds run wherever it happens to run, and what it learns is lost when the session ends.
+
+drgnx starts from the other side. An agent is a normal user of the editor. It uses the same commands as a person. It
+has its own cursor, its own edit history and its own review. It works in a sandbox, and it can use any model.
+
+The work around the agent is part of the product, not an add-on:
+
+- **One search engine** for people and agents. It finds exact text, symbols and meaning, and it embeds on your GPU.
+- **Jobs and runners** that run builds and tests on your own machines, with a queue, limits and logs.
+- **Records** for tasks, plans, notes and memory, which people and agents read and change through the same tools.
+- **Standards from the first day.** Each cross-cutting concern (errors, time, files, processes, settings, commands)
+  has one owning crate, and a lint rejects every other way.
+
+We build the hub first, because the editor must stand on it. We use the hub every day to build drgnx itself.
 
 ## Goals
 
@@ -23,24 +59,335 @@
 
 ## What works today
 
-The hub, `ratatoskr`, is one background service for each user. These parts of it work now:
+The hub, `ratatoskr`, is one background service for each user. Agents, jobs, search, records and stores all live in
+it. These parts of it work now. Each section names the command to start with and the guide page that has the details.
 
-- **Agents.** Agent CLIs such as Claude Code, Codex and Zed's agent connect to the hub through MCP and use its
-  search, jobs and work tracking. The hub can also run an agent itself in a sandbox, through the Agent Client Protocol
-  (Antigravity today). See [agents](docs/guide/agents.md), [outside agents](docs/guide/outside-agents.md) and
-  [Antigravity](docs/guide/antigravity.md).
-- **Jobs and runners.** Builds, tests and other jobs run on this machine or on other machines through runners, with a
-  queue, limits, logs and disk budgets. See [jobs](docs/guide/jobs.md), [runners](docs/guide/runners.md) and
-  [job packs](docs/guide/job-packs.md).
-- **Code search.** One engine finds exact text, symbols and meaning in large repositories, with embeddings on the GPU
-  (CUDA, ROCm, Metal or Vulkan). See [search](docs/guide/search.md).
-- **Work tracking and memory.** Tasks, plans, notes and memory are records in the hub, which people and agents read
-  and change through the same tools. See [memory](docs/guide/memory.md).
-- **Stores and updates.** Each store has one owner and versioned schema steps; `ratatoskr update` installs a new hub
-  and can go back. See [stores](docs/guide/stores.md) and [installing and updating](docs/guide/update.md).
+### Agents and MCP
 
-**In development now:** the text core (edit history, documents and multi-writer edit streams), the native window with
-its text stack, and the Living Document UI on top of them.
+An agent CLI such as Claude Code, opencode or Zed's agent finds code faster with drgnx's search than with `grep`.
+One `symbols` call answers a question that took several greps, and `outline` lists the sections of a file in one turn.
+The hub serves its tools to an agent CLI through MCP: search, jobs, work tracking and memory.
+
+One command gives an agent CLI the search tools, the rules for using them and a hook that enforces the rules:
+
+```sh
+ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]
+```
+
+Setup shows each file it will change and asks first. A second run changes nothing. It touches only drgnx's own
+entries, so your own servers, hooks and text stay as they are. `ratatoskr doctor` says whether the kit of each
+CLI is current.
+
+An agent that runs in its own terminal or editor can also join the hub's work. It connects with `drgnx coord mcp
+--kind KIND` and reports what it does. You can let it work on plans and records by binding its kind to a role in one
+project:
+
+```sh
+ratatoskr outside bind --kind claude --root ~/src/myproject --role worker
+ratatoskr outside list
+```
+
+A binding is yours alone: no agent can write one. A change to a record that the agent did not make asks you first.
+See [your agent's tools](docs/guide/agents.md) and [agents outside drgnx](docs/guide/outside-agents.md). For how one
+style of prose reaches every agent, see [writing style](docs/guide/writing-style.md).
+
+### The sandbox and ACP agents
+
+The hub can also run an agent itself, in a sandbox, through the Agent Client Protocol (ACP). The sandbox
+(`gleipnir`) enforces its rules with the layers of the operating system: bwrap, Landlock and seccomp on Linux, and
+Seatbelt on macOS. The network is closed except for the hosts a profile names.
+
+Antigravity (`agy acp`) runs this way today. A profile is a few lines of TOML:
+
+```toml
+[profiles.agy]
+provider = "agy"
+command = ["agy", "acp"]
+```
+
+You sign in yourself, outside drgnx. The hub never signs in for you. drgnx shows every field the agent sends:
+messages, thoughts, plans and tool calls. A `codex` profile can use drgnx's gateway or your own sign-in, and a Kimi
+Code profile uses your own Kimi Code sign-in for your own chats. See [Antigravity](docs/guide/antigravity.md),
+[Codex](docs/guide/codex.md) and [Kimi Code](docs/guide/kimi.md).
+
+### Jobs, runners and job packs
+
+A job is a build, a test or another command that the hub runs for a project. A **runner** is a machine that runs
+jobs: your desktop, a cloud machine or a Mac. Your own machine runs light jobs too. The hub keeps every job in one
+store, so a restart reads back what waited and what ran.
+
+```sh
+drgnx runner add HOST --trust mine     # add a machine
+drgnx runner list                      # see the machines and their state
+ratatoskr jobs                         # live jobs and machines
+ratatoskr jobs check WORKTREE [STAGE...]
+ratatoskr jobs why J                   # what job J waits for
+ratatoskr jobs log J -f                # follow the log of J
+```
+
+A check freezes your worktree once. Every stage runs on that snapshot, whatever you edit meanwhile. A stage that
+another check already runs on the same tree is joined, and a recent pass on the same tree is reused. Each runner keeps
+its own disk in order: it removes only what drgnx made there, and it never removes anything in use.
+
+A project says how it builds and tests in a **job pack**: the file `.drgnx/jobs.toml` in the repository. The pack
+names no language and no tool. Everything it runs is a command you wrote. A stage reads its rows with a parser
+(`exit`, `regex:PATTERN`, `tap` or `junit`). See [jobs](docs/guide/jobs.md), [runners](docs/guide/runners.md) and
+[job packs](docs/guide/job-packs.md).
+
+### Code search with GPU embeddings
+
+Hrafn is drgnx's search. One engine finds exact text, symbols and meaning in large repositories. It makes its vectors
+on your GPU (CUDA, ROCm, Metal or Vulkan) with a llama.cpp engine that it runs itself. It never indexes on the CPU
+unless you say so.
+
+Every answer is exact, or it says that it lags. Before an answer, Hrafn reads the git state of the project and of
+your worktree and brings the index up to it. An agent that works in a git worktree passes `worktree` to a search tool
+and gets the answer for that worktree, with its uncommitted changes. The tools are `search`, `files`, `symbols`,
+`outline`, `repo_map`, `find_usages` and more. Symbols need the language grammars. Build them once:
+
+```sh
+ratatoskr packs install
+```
+
+The command needs git, the network and a C compiler. A markdown file needs no grammar: its headings are
+definitions. See [search](docs/guide/search.md) and [your agent's tools](docs/guide/agents.md).
+
+### Work tracking and memory
+
+Tasks, plans, notes and memory are records in the hub. People and agents read and change them through the same
+tools. An agent can save a memory, recall memories for a question, record a dead end, and write a research with
+numbered sources. A rule needs your own words, and only you can forget or replace a rule.
+
+When you correct an agent, it proposes what lasts as a candidate. A candidate is never recalled until you confirm it:
+
+```sh
+ratatoskr memory candidates
+ratatoskr memory confirm ID
+ratatoskr memory forget ID "why"
+ratatoskr memory check
+```
+
+A memory file or a research file in your project is a mirror of the records. drgnx writes it from the records, and a
+hand edit of it is held, not applied. You can still read it, search it and commit it. See [memory and
+research](docs/guide/memory.md).
+
+### Stores and updates
+
+drgnx keeps its data in a few SQLite files: your records and notes, your edit histories, the hub's runtime state, the
+jobs, and your decisions. Each store has one owner and versioned schema steps. The hub never changes a store file
+without a backup first, and it never deletes your only copy of anything.
+
+One command installs a new build of the hub and moves its stores to it. It keeps the build that ran before, so you can
+go back:
+
+```sh
+ratatoskr store plan         # look first: what the new build would do to each store
+ratatoskr update             # install a new build
+ratatoskr update --back      # return to the build that ran before
+ratatoskr doctor             # list files that were moved, made again or refused
+```
+
+If the check after an update fails, the update rolls back by itself. See [store files](docs/guide/stores.md) and
+[installing and updating](docs/guide/update.md). If a command hangs, the hub may be stuck: see [when the hub stops
+answering](docs/guide/hub-stops-answering.md).
+
+### Settings
+
+drgnx reads its settings from TOML files. Each setting has a key such as `search.battery-gpu`, a shipped default, and
+a value that comes from the first level that sets it. The levels, from highest to lowest, are: override, project-local,
+project, machine, user and default. An edit applies at once, with no restart.
+
+```sh
+ratatoskr settings set jobs.wait-limit 7200 --level user
+```
+
+A repository is not you. The `.drgnx/settings.toml` file that comes with a repository cannot change what an agent or a
+job runs, the sandbox, the providers and their keys, or a runner. The hub skips such a key and tells you. Set it in
+your own project-local file instead. See [settings](docs/guide/settings.md) and [drgnx's folders](docs/guide/folders.md).
+
+### In development now
+
+The text core (edit history, documents and multi-writer edit streams), the native window with its text stack, and the
+Living Document UI on top of them. The guide already has pages for the parts of the window that are taking shape:
+[projects](docs/guide/projects.md), [zoom](docs/guide/zoom.md), [folding](docs/guide/folding.md) and [customising
+the window](docs/guide/customising.md). These describe the design. They do not mean that you can use the editor today.
+
+## Architecture
+
+The hub is the centre of the system. Every other part, whether an editor window, an agent CLI or a runner, talks to
+the hub.
+
+```text
+ editor window        agent CLIs (MCP)        runners (other machines)
+      |                     |                          |
+      +---------------------+--------------------------+
+                            |
+                  ratatoskr  (the hub, one per user)
+      +-----------+-----------+-----------+-----------+
+      | agents    | jobs and  | code      | records   |
+      | + sandbox | runners   | search    | + memory  |
+      | (hermod,  | (leidangr,| (hrafn,   | (norn,    |
+      | gleipnir) | sleipnir) | muninn)   | urdr)     |
+      +-----------+-----------+-----------+-----------+
+                            |
+                the standards crates (crates/std)
+```
+
+- **The hub** (`ratatoskr`) is one service for each user. It serves the hub protocol, and it serves the same tools to
+  agents through an MCP server.
+- **Its services** are crates. The sandbox, the ACP client, the job scheduler, the runners, code search, the model
+  gateway, the MCP server and the storage layer each have their own.
+- **One owner for each store.** Every entity with a life cycle (a job, a task, a session) has one store that is its
+  only truth, and one writer that changes it in one transaction. A rendered document is a view of records, not a second
+  ledger. There are no caches by default. A cache is allowed only if a measurement shows that the store is too slow,
+  and then it is keyed by version or written through, so it can never be stale.
+- **The standards crates** (`crates/std`) own the cross-cutting concerns: errors, logging, paths, time, files,
+  processes, concurrency, secrets, settings, commands, keys, prompts, notices, scale and zoom, UI tokens, resource
+  budgets and the test harness. A scanner (`cargo xtask standards`) and the lints reject any other way. See [the
+  standards](docs/develop/standards/README.md).
+- **The editor parts** are in development: the text (`vefr`), the event record and journal (`skra`), the document
+  (`skjal`), the workbench model (`smidja`), the reactive engine (`tafl`), the text stack (`stafr`) and the compositor
+  (`glitnir`). The editor holds its own view of the hub's data and talks to the hub through a client (`erindi`).
+- **The extension API** is defined once, in WIT. Both hosts, Luau and WebAssembly components, are generated from that
+  definition, so there are no hand-written bindings.
+
+For the hub's design, see the [hub developer notes](docs/develop/hub.md). Some developer pages still describe an
+earlier version of drgnx. The code is the final source of truth.
+
+## Crates
+
+All crate names are Old Norse, in ASCII and lower case. This table lists the main crates by folder. Each crate's
+`Cargo.toml` has the full description.
+
+**`crates/core`: text and models**
+
+| Crate | Role |
+|---|---|
+| `vefr` | The editor's text: a rope, mapped huge files, edit stamps and anchors that resolve across versions |
+| `skra` | The event record: the stream event format, the append-only segment log and the editor's per-document journal |
+| `hlidskjalf` | The line model of a buffer: line index, marks, folds and hidden lines |
+| `rodd` | The format of view rows and patches that the hub builds |
+| `huginn` | A reader for the data subset of Emacs Lisp: values only, never evaluated |
+| `erindi` | The editor's async client of the hub: deadlines, redial with backoff and the change bus |
+
+**`crates/ui`: drawing, the native shell, views and the UI kit**
+
+| Crate | Role |
+|---|---|
+| `glitnir` | The compositor library |
+| `stafr` | The text stack: font discovery, shaping, rasterising and colour glyphs |
+| `tafl` | The reactive engine: state and formula cells, with early cutoff |
+| `skjal` | The document: a text buffer with its journal, per-pane views and per-writer cursors |
+| `skuggsja` | The display layers of a buffer: folds, tabs, wrap and highlighting |
+| `smidja` | The workbench model: regions, groups, tabs, focus, folds and layouts |
+| `mynd` | The UI's documents over models: the UI builder, typed commands, layout and display items |
+| `sja` | The model of a view that the hub feeds, and the wire patch that carries it |
+| `greidi` | The accessibility tree, one AccessKit tree for each window |
+| `logi` | The transient GPU path, a wgpu device made only while an effect needs it |
+
+**`crates/hub`: the hub and its services**
+
+| Crate | Role |
+|---|---|
+| `ratatoskr` | The hub: drgnx's agent runtime and the server of the hub protocol |
+| `runstav` | The hub protocol's contract: wire types, strict lines and HMAC proofs |
+| `gleipnir` | The sandbox: a spec and the bwrap, Landlock, seccomp and Seatbelt layers that enforce it |
+| `einherjar` | The agent sessions: each session's ACP connection, turns, steps, rewind and fork |
+| `hermod` | An ACP client: stamped updates, message ids and fork at a message |
+| `mimir` | A tools-only MCP server |
+| `bifrost` | The model gateway: admission, tokens, chain fallback, budget and spend |
+| `hrafn` | Code search: the code store, the file list and the chunker |
+| `hrafn-embed` | Hrafn's model table, model cache checks and built-in embedder |
+| `muninn` | The hub's memory: Hrafn in the hub, with its tiers, sources and engine |
+| `leidangr` | Jobs and runners: the execution layer, the queue over every machine and the runners |
+| `forseti` | The scheduler core: the job model, priority, admission, the memory cap and placement |
+| `sleipnir` | The runner: the machine probe and the executor on Linux |
+| `urdr` | A small SQLite store: one owning thread, migrations as data, and the generic graph store |
+| `norn` | The writer of the coordination tables in `work.db`, and the coordination tools |
+| `straumr` | The change bus: versioned changes per store, bounded rings and cursors |
+| `hattr` | The hub's settings: the settings files and the shipped defaults |
+| `kvedja` | The command-line client of the hub |
+| `draugr`, `eitri`, `eykt`, `stund` | The hub's process control, file access, clock and time source |
+| `skald` | The language pack format |
+| `spegill` | The hub's mirror: recording a run and replaying it |
+| `skyggna` | The hub's debugger, over the Debug Adapter Protocol |
+| `bok`, `brokkr`, `kanna` | Jupyter notebooks, the plugin host and the agent's browser |
+
+**`crates/ext`: the extension API and its hosts**
+
+| Crate | Role |
+|---|---|
+| `mal` | The WIT package `drgnx:api`, the one definition that both hosts are generated from |
+| `mal-gen` | The binding generator: WIT in, Rust out, for Luau and for the WebAssembly host |
+| `sattr` | The extension API: the hosts for `drgnx:api`, Luau and WebAssembly components |
+
+**`crates/std`: the standards**
+
+| Crate | Role |
+|---|---|
+| `villa` | The one error type: a kind, the user's sentence, a detail and a source |
+| `annall` | Logging and the one way to print |
+| `stig` | The editor's directories: XDG, with the profile as a subfolder |
+| `saman` | Concurrency: one executor, tasks that cancel on drop and cancellation tokens |
+| `hulda` | Secrets that never print |
+| `skipan` | Settings: one typed schema and a stack of levels, with live reload |
+| `bod` | Commands: one registry with arguments, docs and exposure to the palette, keys and agents |
+| `heiti` | The command line: one table for each program drives the parser, the help and the completion |
+| `lykill` | Keys: one engine for chords, contexts and profiles, read from TOML files |
+| `spurn` | Prompts: one non-blocking ask API |
+| `tidindi` | Notices: one list of what wants attention |
+| `kvardi` | Scale and zoom: logical and physical units and four zoom levels |
+| `mot` | The UI kit's token table: colours and metrics as tokens, and a live theme switch |
+| `raun` | The test harness: a sandbox with a temporary home folder and a virtual clock |
+| `vag` | Measures the editor against its resource budgets |
+
+## Getting started
+
+drgnx supports Linux (x64 and arm64) and macOS. There is no Windows version in v1.
+
+### Build from source
+
+drgnx is one Cargo workspace. It needs Rust 1.95 or newer.
+
+```sh
+cargo check --workspace
+cargo test --workspace
+```
+
+On Linux, the native shell (`crates/ui/skel`) and the test compositor (`crates/ui/ritari`) link the system's Wayland
+client library and libxkbcommon. Install their development packages first: `wayland-devel` and `libxkbcommon-devel` on
+Fedora, or `libwayland-dev` and `libxkbcommon-dev` on Debian and Ubuntu. The terminal engine
+(`crates/hub/ghostty-vt-sys`) builds libghostty-vt with Zig from pinned tarballs. Run
+`crates/hub/ghostty-vt-sys/fetch.sh` once.
+
+### Install and update the hub
+
+Run `ratatoskr update` to install a build of the hub from your checkout. The command takes a lock, builds the commit
+your tree is on, and puts it in your data folder. It moves your stores forward, and it starts the hub from the new
+build. A commit with no green record is refused unless you pass `--force`.
+
+```sh
+ratatoskr store plan      # writes nothing: what would change
+ratatoskr update          # install this build and move the stores
+ratatoskr update --back   # go back to the build that ran before
+```
+
+The update keeps the previous build and a backup of every store it changed. If the new hub does not start, the update
+puts the old build back. See [installing and updating](docs/guide/update.md).
+
+### Connect an agent CLI over MCP
+
+Run the setup command in the folder of your project, or with `--user` for every folder:
+
+```sh
+ratatoskr agents setup --kind claude
+```
+
+This writes the MCP servers (`drgnx-search`, `drgnx-code` and `drgnx-work`), the rules and the hook for the agent CLI.
+Use `--kind opencode` or `--kind zed` for those CLIs. Check the result with `ratatoskr doctor` or with
+`ratatoskr agents setup --check`. To take drgnx's entries out again, use `--remove`. For an agent that you start
+yourself, put `drgnx coord mcp --kind KIND` in its MCP configuration. See [your agent's
+tools](docs/guide/agents.md) and [agents outside drgnx](docs/guide/outside-agents.md).
 
 ## Roadmap
 
@@ -57,6 +404,8 @@ its text stack, and the Living Document UI on top of them.
 4. **A workbench for AI models** (after the first release). One system to train, fine-tune, debug and deploy AI
    models, the same on your own machine as on a cluster, with tools that let you look inside a model while it runs.
 
+Items 1 to 4 are plans. They are not features that you can use today.
+
 ## What is in this repository
 
 One Cargo workspace:
@@ -69,7 +418,10 @@ One Cargo workspace:
 | `crates/ext` | the extension API and its hosts |
 | `crates/std` | the standards every crate uses: errors, output, time, files, processes, concurrency, secrets, settings, keys, commands and more |
 | `app/` | the editor binary |
+| `xtask/` | repository tasks, such as the standards scanner |
 | `docs/` | documentation ([start here](docs/index.md)) |
+
+The user guide is in `docs/guide/`. The developer notes are in `docs/develop/`.
 
 ## Licences
 
@@ -85,13 +437,23 @@ code. Code and data adapted from other projects are listed in [THIRD_PARTY.md](T
 
 ## Support drgnx
 
-drgnx is built in the open, and your support pays for the test machines, the GPUs and the time to ship it.
-
-<a href="https://buymeacoffee.com/upmanyu"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black" alt="Buy me a coffee"></a>
+drgnx is built in the open, and your support pays for the test machines, the GPUs and the time to ship it. If drgnx
+is useful to you, buy the author a beer with the button at the top of this page.
 
 ## Contributing
 
 Contributions are welcome; please open an issue before a large change. Every contributor signs our
 [contributor licence agreement](CLA.md) once, through a comment on their first pull request. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for how to build, the rules for a change, and how signing works. Security issues:
-[SECURITY.md](SECURITY.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to build, the rules for a change, and how signing works.
+
+The main rules for a change:
+
+- Tests and documentation come with the change.
+- Use the workspace's standards. A change never adds a second way to do what a standard owns.
+- Do not put secrets, keys, personal paths or machine names in a commit. The pre-commit hook refuses them. Enable it
+  with `git config core.hooksPath .githooks`.
+- Code adapted from another project carries an `Adapted-from:` line and an entry in `THIRD_PARTY.md`.
+
+## Security
+
+Report security issues privately, as [SECURITY.md](SECURITY.md) describes. Do not use a public issue.

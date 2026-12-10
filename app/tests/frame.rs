@@ -334,7 +334,10 @@ mod window {
                 flags: 0,
             })
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // each wait has its own bound, from its own start: one bound over the whole test was used up by the waits before
+        // the last on a loaded machine, though every buffer came back
+        const BOUND: Duration = Duration::from_secs(5);
+        let deadline = Instant::now() + BOUND;
         let serial = loop {
             match shell.next_event().map(|r| r.event) {
                 Some(ShellEvent::Configure(c)) => break c.serial,
@@ -357,6 +360,7 @@ mod window {
         // The xdg role's first commit (before the first configure) carries no buffer.
         let before = rec.toplevel_commits().len();
         for n in 1..=3 {
+            let deadline = Instant::now() + BOUND;
             // The compositor releases a replaced buffer after the commit that replaced it, and the log shows that
             // commit before the release reaches the window. With every buffer held the window is starved: it
             // posts FRAME_READY when the release comes, so that event, not a clock, says a buffer is free.

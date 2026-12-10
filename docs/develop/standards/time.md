@@ -21,6 +21,11 @@ match stund::timeout(Duration::from_secs(5), reply).await {
 - With no clock installed these are tokio's. A test's `raun::Sandbox` installs a virtual clock; every timer then waits
   on virtual time that `sb.advance(d)` moves, so no test depends on how fast the machine is.
 - Waiting for something outside the clock (a child's exit, a socket) is an event wait and stays real.
+- **A wrapper keeps its future once.** `timeout` (stund's, `stund::real`'s, the hub's `eykt::clock::timeout` and
+  `real_timeout`) puts F on the heap once, and `scope` keeps it in place. A wrapper written as an `async fn` that takes F
+  by value keeps the argument and each branch's copy of it, and a debug build gives each copy room again in every
+  caller's frame: three copies of a 24 KB future overflowed the small stack a hub request is served on. A new wrapper of a
+  generic future in these crates is a plain `fn` that returns the future.
 - `stund::real` is the system's clock whatever is installed (`instant()` and its type `stund::real::Instant`, `wall()`,
   `sleep()`, `sleep_blocking()`, `timeout()`, `interval()`): only for what must not follow a virtual clock, such as a
   virtual clock's own starting point, a limit on a process outside, or a test's guard on a real wait.

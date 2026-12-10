@@ -318,6 +318,27 @@ impl VectorCache {
         &self.path
     }
 
+    /// What the cache's store thread says of its disk now (`urdr::pressure`): the vectors tier 2 writes land here.
+    pub fn pressure(&self) -> urdr::pressure::Reading {
+        self.handle.pressure()
+    }
+
+    /// The thread's readings for a producer that waits on them (read the value, then wait for a change).
+    pub fn pressure_watch(&self) -> urdr::pressure::Watch {
+        self.handle.pressure_watch()
+    }
+
+    /// The cache thread's pressure is the fact `store-pressure/vectors/<file>` on BUS from now on.
+    pub fn publish_pressure(&self, bus: &straumr::Bus) {
+        self.handle.publish_pressure(bus);
+    }
+
+    /// The store thread takes EVENT as a measurement of its own: a test's way to put the cache under pressure.
+    #[cfg(feature = "test-hooks")]
+    pub async fn observe_pressure(&self, event: urdr::pressure::Event) -> Result<(), StoreError> {
+        Ok(self.handle.observe(event).await?)
+    }
+
     /// The full fingerprint (64 hex characters) its vectors are of.
     pub fn fp_hex(&self) -> &str {
         &self.fp_hex
@@ -567,6 +588,7 @@ impl VectorCache {
         let idle = i64::try_from(idle.as_millis()).unwrap_or(i64::MAX);
         Ok(self
             .handle
+            .background()
             .write(move |c| {
                 let due: Vec<(String, String)> = c
                     .prepare(
@@ -664,6 +686,7 @@ impl VectorCache {
         let cap = i64::try_from(cap_bytes).unwrap_or(i64::MAX);
         Ok(self
             .handle
+            .background()
             .write(move |c| {
                 let unheld = |kind: KeyKind| {
                     format!(

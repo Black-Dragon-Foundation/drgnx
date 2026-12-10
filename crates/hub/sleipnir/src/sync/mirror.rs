@@ -249,7 +249,9 @@ impl Mirror {
             }
         }
         let r = run(b, "fetch from the origin", c, None);
-        drop(served);
+        if let Some(s) = served {
+            s.end(b);
+        }
         r.map(|_| ())
     }
 

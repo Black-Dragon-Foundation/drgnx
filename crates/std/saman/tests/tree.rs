@@ -293,6 +293,72 @@ fn a_store_owners_end_comes_only_after_its_thread_is_joined() {
 }
 
 #[test]
+fn a_stuck_blocking_owner_does_not_hold_the_runtimes_drop() {
+    let clock = Manual::default();
+    let _clock = clock.on_this_thread();
+    let ex = saman::Executor::new(1).expect("a pool");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let end = ex.block_on(async {
+        let tree = Tree::strict("t", Mode::InOrder);
+        // an owner whose stop waits on a channel: it does not come until the test lets it
+        tree.blocking(Spec::new("hung", Kind::Thread), move || {
+            saman::delivered(held.recv(), "the test owner's hold");
+        });
+        drive(&clock, tree.stop(&Cancel::new())).await
+    });
+    assert!(
+        matches!(end.as_slice(), [(p, End::Stuck { .. })] if p == "t/hung"),
+        "the owner is Stuck at its bound: {end:?}"
+    );
+    // the runtime goes on a helper thread: a stop that sat on the runtime's blocking pool would hold this drop
+    let (dropped, ended) = std::sync::mpsc::channel::<()>();
+    saman::spawn_thread("tree-test-runtime-drop", move |_b| {
+        drop(ex);
+        saman::delivered(dropped.send(()), "the drop's end");
+    })
+    .expect("a helper thread");
+    let in_time = ended
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .is_ok();
+    saman::delivered(release.send(()), "the owner's release");
+    assert!(in_time, "the runtime's drop waited for the stuck owner");
+}
+
+#[test]
+fn a_thread_owner_ends_with_no_pool_thread() {
+    let ex = saman::Executor::tuned(1, |b| {
+        b.max_blocking_threads(1);
+    })
+    .expect("a pool");
+    // the pool's one blocking thread is held for the whole stop
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let pool = ex.handle();
+    let _in_pool = pool.enter();
+    let _hold = saman::spawn_blocking("tree-test-hold", move |_b| {
+        saman::delivered(held.recv(), "the pool's hold");
+    });
+    let ends = ex.block_on(async {
+        let tree = Tree::strict("t", Mode::InOrder);
+        let (ask_tx, asked) = std::sync::mpsc::channel::<()>();
+        let ask_tx = Mutex::new(ask_tx);
+        let thread = saman::owner::ThreadEnd::start(
+            "tree-test-thread-owner",
+            move || {
+                saman::delivered(lock(&ask_tx).send(()), "the owner's ask");
+            },
+            move |_b| {
+                saman::delivered(asked.recv(), "the owner's wait for its ask");
+            },
+        )
+        .expect("a thread");
+        tree.thread(Spec::new("owner", Kind::Thread), thread);
+        tree.stop(&Cancel::new()).await
+    });
+    saman::delivered(hold.send(()), "the hold's release");
+    assert_eq!(ends.as_slice(), [("t/owner".to_string(), End::Stopped)]);
+}
+
+#[test]
 fn a_restarted_tree_ends_only_what_started_after_the_restart() {
     saman::block_on_current(async move {
         let tree = Tree::strict("t", Mode::InOrder);

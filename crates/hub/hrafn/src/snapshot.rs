@@ -231,21 +231,28 @@ pub enum PlanRead {
 /// The store thread's one writer: the connection's transactions. Its methods are private to this module and its children
 /// (`ngram`, `tier1`), so nothing else in the crate can write a row; the store holds it as a field.
 #[derive(Clone)]
-pub(crate) struct Writer(urdr::Handle);
+pub(crate) struct Writer(urdr::Handle, urdr::Handle);
 
 impl Writer {
+    /// The writer on HANDLE: its requests on the interactive lane, and the same thread's background lane (what a pass
+    /// writes yields to what a user waits for, [`lane_of`]).
     pub(crate) fn new(handle: urdr::Handle) -> Writer {
-        Writer(handle)
+        let background = handle.background();
+        Writer(handle, background)
     }
 
-    /// F in a transaction on the store thread, then THEN once it ended (see [`urdr::Handle::write_then`]).
+    /// F in a transaction on the store thread, on LANE, then THEN once it ended (see [`urdr::Handle::write_then`]).
     #[track_caller]
     fn write_then<R: Send + 'static>(
         &self,
+        lane: urdr::Lane,
         f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
         then: impl FnOnce(Option<&R>) + Send + 'static,
     ) -> impl std::future::Future<Output = urdr::Result<R>> + Send {
-        self.0.write_then(f, then)
+        match lane {
+            urdr::Lane::Interactive => self.0.write_then(f, then),
+            urdr::Lane::Background => self.1.write_then(f, then),
+        }
     }
 
     /// F on the store thread outside a transaction (`VACUUM`, a connection's pragma).
@@ -308,9 +315,11 @@ impl CodeStore {
         // the instance the batch committed under (a reset makes a new one), read in its own transaction
         let instance = Arc::new(Mutex::new(String::new()));
         let seen = Arc::clone(&instance);
+        let lane = lane_of(&changes);
         let (applied, _) = self
             .writer
             .write_then(
+                lane,
                 move |c| {
                     let done = apply_in(c, &changes)?;
                     *saman::lock(&seen) = urdr::meta(c, META_INSTANCE)?.unwrap_or_default();
@@ -504,6 +513,17 @@ impl CodeStore {
             View::Base => Ok(shared.published.current()),
             View::Tree(_) => blocking(move || shared.snapshot(view)).await,
         }
+    }
+}
+
+/// The lane a batch is written on: a batch of metadata only (the user's pause or stop bit, a setting) is what someone
+/// waits for, so it goes on the interactive lane; every other batch is a pass of tier 1 or a sweep, whose answer no query
+/// waits for (a query reads the files that changed at query time), so it yields to the interactive requests.
+fn lane_of(changes: &[Change]) -> urdr::Lane {
+    if changes.iter().all(|c| matches!(c, Change::Meta { .. })) {
+        urdr::Lane::Interactive
+    } else {
+        urdr::Lane::Background
     }
 }
 
@@ -1305,4 +1325,27 @@ fn sync_keys_of(c: &Connection, paths: &[String]) -> urdr::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod lane_tests {
+    //! test-pattern: pure (no store, no clock): which lane a batch is written on.
+    use super::*;
+
+    /// A batch of metadata is the interactive lane's; a pass's batch and a mixed one are the background's.
+    #[test]
+    fn a_meta_batch_is_interactive_and_every_other_batch_is_background() {
+        let meta = || Change::Meta {
+            key: "index_state".into(),
+            value: "paused".into(),
+        };
+        let remove = || Change::Remove {
+            view: View::Base,
+            path: "a.rs".into(),
+        };
+        assert_eq!(lane_of(&[meta()]), urdr::Lane::Interactive);
+        assert_eq!(lane_of(&[meta(), meta()]), urdr::Lane::Interactive);
+        assert_eq!(lane_of(&[remove()]), urdr::Lane::Background);
+        assert_eq!(lane_of(&[meta(), remove()]), urdr::Lane::Background);
+    }
 }

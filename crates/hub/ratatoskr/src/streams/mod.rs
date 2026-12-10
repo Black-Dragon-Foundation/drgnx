@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use hulda::Secret;
-use saman::owner::Mailbox;
+use saman::owner::{Mailbox, ThreadEnd};
 use skra::{StreamId, TaskId};
 use spor::{Cause, Store};
 use straumr::{Bus, Cursor, StoreId};
@@ -53,35 +53,44 @@ type Job = Box<dyn FnOnce(&saman::Blocking, &mut Store) + Send>;
 
 /// The store's one thread and its mailbox.
 struct Owner {
-    mailbox: Mutex<Option<Mailbox<Job>>>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    mailbox: Arc<Mutex<Option<Mailbox<Job>>>>,
+    thread: Mutex<Option<ThreadEnd>>,
 }
 
 impl Owner {
     fn start(mut store: Store) -> villa::Result<Owner> {
         let (mailbox, mut inbox) = Mailbox::<Job>::new("streams", 64);
-        let thread = saman::spawn_thread("streams", move |b| {
-            while let Some(batch) = inbox.batch(16) {
-                for job in batch.msgs {
-                    // a job that panics fails its own caller (its reply is dropped with it) and is told; the owner goes on
-                    // with the next job, so one bad job never stops the machine's streams
-                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        job(b, &mut store)
-                    }));
-                    if let Err(panic) = ran {
-                        let what = panic
-                            .downcast_ref::<&str>()
-                            .map(|s| (*s).to_owned())
-                            .or_else(|| panic.downcast_ref::<String>().cloned())
-                            .unwrap_or_else(|| "a panic with no text".to_owned());
-                        tracing::error!("streams: a job of the owner panicked and failed: {what}");
+        let mailbox = Arc::new(Mutex::new(Some(mailbox)));
+        let asked = Arc::clone(&mailbox);
+        // the ask: the mailbox goes, and the thread ends when its inbox is empty
+        let thread = ThreadEnd::start(
+            "streams",
+            move || drop(saman::lock(&asked).take()),
+            move |b| {
+                while let Some(batch) = inbox.batch(16) {
+                    for job in batch.msgs {
+                        // a job that panics fails its own caller (its reply is dropped with it) and is told; the owner goes on
+                        // with the next job, so one bad job never stops the machine's streams
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            job(b, &mut store)
+                        }));
+                        if let Err(panic) = ran {
+                            let what = panic
+                                .downcast_ref::<&str>()
+                                .map(|s| (*s).to_owned())
+                                .or_else(|| panic.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "a panic with no text".to_owned());
+                            tracing::error!(
+                                "streams: a job of the owner panicked and failed: {what}"
+                            );
+                        }
                     }
+                    drop(batch.holds);
                 }
-                drop(batch.holds);
-            }
-        })?;
+            },
+        )?;
         Ok(Owner {
-            mailbox: Mutex::new(Some(mailbox)),
+            mailbox,
             thread: Mutex::new(Some(thread)),
         })
     }
@@ -95,17 +104,13 @@ impl Owner {
     /// its store closes. Returns once the thread has ended; a second call finds it gone.
     fn end(&self) {
         drop(saman::lock(&self.mailbox).take());
-        if let Some(t) = saman::lock(&self.thread).take()
-            && t.join().is_err()
-        {
-            tracing::warn!("the streams owner thread ended with a panic");
+        if let Some(mut t) = saman::lock(&self.thread).take() {
+            // every job already sent runs first: no bound (the service's stop is the one caller)
+            let end = t.end_unbounded();
+            if !end.is_clean() {
+                tracing::warn!(%end, "the streams owner thread did not end cleanly");
+            }
         }
-    }
-}
-
-impl Drop for Owner {
-    fn drop(&mut self) {
-        self.end();
     }
 }
 

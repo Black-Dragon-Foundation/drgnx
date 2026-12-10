@@ -96,7 +96,7 @@ impl Fx {
         let launch =
             launch_on(b, &env, &sb, plan, shape).unwrap_or_else(|r| panic!("refused: {r}"));
         between();
-        saman::block_on_current(async {
+        saman::apart(b, "launch-wait", async {
             let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
             let deadline = std::time::Duration::from_secs(20);
             if let Some(fd) = launch.status {
@@ -106,6 +106,7 @@ impl Fx {
             let status = child.wait().await.expect("wait").expect("status");
             status.code().unwrap_or(-1)
         })
+        .unwrap()
     }
 
     fn shape(&self, net: NetCell) -> SessionShape {

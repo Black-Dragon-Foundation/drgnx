@@ -788,6 +788,9 @@ fn usages_steps_at_50k_chunks() {
                 base: None,
                 #[cfg(feature = "test-hooks")]
                 test_permits: None,
+                // a timing row: the store judges its own disk
+                #[cfg(feature = "test-hooks")]
+                test_pressure: None,
             })
             .await
             .unwrap();

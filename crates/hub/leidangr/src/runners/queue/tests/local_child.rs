@@ -72,6 +72,16 @@ fn runner_beat(
         .find(|b| b.now().name == "local-runner")
 }
 
+/// Waits (bounded) until the supervisor is in its backoff: its own state says so (its beat), and its wait is on the clock.
+/// A wait on the clock alone is not the supervisor's (another timer of the queue may sleep on it), and an `advance` before
+/// the supervisor sleeps is lost: the sleep would wait for a time that never comes.
+async fn in_backoff(beat: &saman::beat::Beat, clock: &stund::Manual) {
+    skuld::wait_until_async("the supervisor waits its backoff", 20, || async {
+        (beat.now().label == "backoff" && clock.sleepers() >= 1).then_some(())
+    })
+    .await;
+}
+
 // the hub's own runner is a process: `sleipnir serve` with the runner's flags, not a pid of the hub, and no thread of
 // `serve` (link, telemetry, the runner itself) in the hub
 #[test]
@@ -123,6 +133,7 @@ fn the_local_runner_is_a_child_process() {
 fn a_killed_local_runner_comes_back() {
     let clock = stund::Manual::default();
     let _guard = clock.on_this_thread();
+    let beats = saman::beat::listen();
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(d.path(), None, true);
@@ -136,14 +147,12 @@ fn a_killed_local_runner_comes_back() {
             },
         )
         .unwrap();
+        let beat = runner_beat(&beats).expect("the supervisor's beat");
         let first = started(&marker, 1).await;
         let pid = pid_of(&first[0]);
         // SAFETY: kill(2) on the child the hub started (its own process group leader)
         assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-        skuld::wait_until_async("the supervisor waits its backoff", 20, || async {
-            (clock.sleepers() >= 1).then_some(())
-        })
-        .await;
+        in_backoff(&beat, &clock).await;
         clock.advance(Duration::from_secs(8));
         let both = started(&marker, 2).await;
         assert_ne!(pid_of(&both[1]), pid, "a new process: {both:?}");
@@ -220,16 +229,14 @@ fn a_local_runner_that_keeps_crashing_stays_down() {
             },
         )
         .unwrap();
+        // the beat is made when the supervisor is: taken once (the listener hands each beat out once)
+        let beat = runner_beat(&beats).expect("the supervisor's beat");
         for n in 1..=3 {
             started(&marker, n).await;
-            skuld::wait_until_async("the supervisor waits its backoff", 20, || async {
-                (clock.sleepers() >= 1).then_some(())
-            })
-            .await;
+            in_backoff(&beat, &clock).await;
             clock.advance(Duration::from_secs(8));
         }
         started(&marker, 4).await;
-        let beat = runner_beat(&beats).expect("the supervisor's beat");
         skuld::wait_until_async("the runner is down", 20, || async {
             (beat.now().label == "down").then_some(())
         })

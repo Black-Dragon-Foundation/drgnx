@@ -269,6 +269,72 @@ mod tests {
         tokio::join!(sleeper, driver);
     }
 
+    /// A thread clock's guard gives back the clock the thread had before it (a reused pool thread keeps its own), and
+    /// the caller's local clock is the scope's, else the thread's, never the installed one.
+    #[test]
+    fn a_thread_clock_gives_back_the_one_before_it_and_the_local_clock_is_the_callers() {
+        let (first, second) = (Manual::default(), Manual::default());
+        first.advance(Duration::from_secs(1));
+        second.advance(Duration::from_secs(2));
+        assert!(crate::local_provider().is_none(), "no clock of its own");
+        let _first = first.on_this_thread();
+        {
+            let _second = second.on_this_thread();
+            assert_eq!(crate::now(), Duration::from_secs(2));
+        }
+        assert_eq!(
+            crate::now(),
+            Duration::from_secs(1),
+            "the first clock again"
+        );
+        assert_eq!(
+            crate::local_provider().map(|p| p.now()),
+            Some(Duration::from_secs(1))
+        );
+        let in_scope =
+            saman_free_block_on(second.scope(async { crate::local_provider().map(|p| p.now()) }));
+        assert_eq!(
+            in_scope,
+            Some(Duration::from_secs(2)),
+            "the scope's clock first"
+        );
+    }
+
+    /// FUT to its end on this thread (stund cannot use saman, a cycle): a future that never waits on a timer.
+    fn saman_free_block_on<F: Future>(fut: F) -> F::Output {
+        let mut fut = std::pin::pin!(fut);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        loop {
+            if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    /// A future with a 16 KiB state: the pad lives across its await.
+    async fn big() -> usize {
+        let pad = [0u8; 16 * 1024];
+        std::future::ready(()).await;
+        std::hint::black_box(&pad).len()
+    }
+
+    /// A timeout and a scope keep their future once, on the heap or in place: their own state never holds it twice.  A
+    /// debug build held it three times in the hub's nested timeout (the async fn's argument, then each branch's
+    /// timeout), and a request's dispatcher overflowed a small stack.
+    #[test]
+    fn a_timeout_or_a_scope_keeps_its_future_once() {
+        let big_size = std::mem::size_of_val(&big());
+        assert!(big_size >= 16 * 1024, "{big_size}");
+        let d = Duration::from_secs(1);
+        let timeout = std::mem::size_of_val(&crate::timeout(d, big()));
+        let real = std::mem::size_of_val(&crate::real::timeout(d, big()));
+        let scope = std::mem::size_of_val(&crate::scope(Arc::new(Manual::default()), big()));
+        assert!(timeout < big_size, "timeout: {timeout} for {big_size}");
+        assert!(real < big_size, "real::timeout: {real} for {big_size}");
+        assert!(scope < 2 * big_size, "scope: {scope} for {big_size}");
+    }
+
     /// Outside the scope a timer is tokio's: another test's clock never reaches it.
     #[tokio::test]
     async fn a_timer_outside_the_scope_does_not_see_the_clock() {

@@ -269,6 +269,7 @@ pub fn scan(file: &syn::File, rules: &Rules) -> Vec<Hit> {
         aliases: &aliases,
         hits: Vec::new(),
         observers: Vec::new(),
+        token_fns: Vec::new(),
     };
     v.visit_file(file);
     v.hits
@@ -409,6 +410,40 @@ struct Scanner<'a> {
     hits: Vec<Hit>,
     /// The observer locals of each function being visited, innermost last.
     observers: Vec<std::collections::BTreeSet<String>>,
+    /// Whether each function being visited takes the blocking token (`&saman::Blocking`), innermost last: its closures
+    /// are its own; a function inside it is not.
+    token_fns: Vec<bool>,
+}
+
+/// The waits of a `Drop` body (`join-in-drop`): a thread's `.join()` with no argument, and a `blocking_send`.
+struct WaitsInDrop(Vec<(Span, &'static str)>);
+
+impl<'ast> Visit<'ast> for WaitsInDrop {
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if m.method == "join" && m.args.is_empty() {
+            self.0.push((m.method.span(), ".join()"));
+        } else if m.method == "blocking_send" {
+            self.0.push((m.method.span(), ".blocking_send(..)"));
+        }
+        visit::visit_expr_method_call(self, m);
+    }
+}
+
+/// The calls that start a runtime on the calling thread and run a future to its end there (`no-runtime-under-token`).
+const RUNTIME_STARTS: &[&str] = &["block_on", "block_on_current", "block_on_paused"];
+
+/// Whether SIG takes the blocking token: a parameter whose type is `Blocking` (`&saman::Blocking`, `&Blocking`).
+fn takes_token(sig: &syn::Signature) -> bool {
+    sig.inputs.iter().any(|a| {
+        let syn::FnArg::Typed(t) = a else {
+            return false;
+        };
+        let mut ty = &*t.ty;
+        while let syn::Type::Reference(r) = ty {
+            ty = &r.elem;
+        }
+        matches!(ty, syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Blocking"))
+    })
 }
 
 impl Scanner<'_> {
@@ -556,6 +591,25 @@ impl Scanner<'_> {
 
     fn rule(&self, rule: &str) -> Option<String> {
         self.rules.scan.get(rule).cloned()
+    }
+
+    /// `no-runtime-under-token`: NAME, a call that starts a runtime on this thread, in a function that takes the token.
+    fn check_runtime_start(&mut self, span: Span, name: &str) {
+        if RUNTIME_STARTS.contains(&name)
+            && self.token_fns.last().copied().unwrap_or(false)
+            && let Some(id) = self.rule("no-runtime-under-token")
+        {
+            self.hit(
+                span,
+                &id,
+                "no-runtime-under-token",
+                format!(
+                    "`{name}` in a function that takes the token starts a runtime on its caller's thread, which panics \
+                     under a `block_on`: its async work goes through `saman::apart` (a pool the function holds is \
+                     driven with `Executor::drive`)"
+                ),
+            );
+        }
     }
 
     /// A path in an expression: a disallowed method, or a path under a disallowed type.
@@ -976,10 +1030,37 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 "a hand-written `UserData` impl: Luau bindings are generated from the WIT (mal-gen), in sattr".into(),
             );
         }
+        if let Some((_, path, _)) = &i.trait_
+            && path.segments.last().is_some_and(|s| s.ident == "Drop")
+            && let Some(id) = self.rule("join-in-drop")
+        {
+            let mut found = WaitsInDrop(Vec::new());
+            for item in &i.items {
+                if let syn::ImplItem::Fn(f) = item {
+                    found.visit_block(&f.block);
+                }
+            }
+            for (span, what) in found.0 {
+                self.hit(
+                    span,
+                    &id,
+                    "join-in-drop",
+                    format!(
+                        "`{what}` in a `Drop`: a drop never waits for a thread. The owner is a `saman::owner::ThreadEnd`, \
+                         ended by an explicit `end` of its holder; its drop only reports"
+                    ),
+                );
+            }
+        }
         visit::visit_item_impl(self, i);
     }
 
     fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(p) = &*c.func
+            && let Some(last) = p.path.segments.last()
+        {
+            self.check_runtime_start(last.ident.span(), &last.ident.to_string());
+        }
         if let Expr::Path(p) = &*c.func
             && let Some(id) = self.rule("no-colour-literal")
         {
@@ -1010,6 +1091,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         self.check_sink(&m.method.to_string(), &m.args);
+        if m.method == "block_on" {
+            self.check_runtime_start(m.method.span(), "block_on");
+        }
         // `OpenOptions::new()….open(path)`: a method of a value, so no path names it, but clippy's disallowed-methods
         // lint does; the two agree here
         if m.method == "open"
@@ -1072,6 +1156,19 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         visit::visit_item_static(self, s);
     }
 
+    // a `move` closure runs elsewhere (a thread's body, a hook a store thread calls, a task): its calls are not on the
+    // token's thread; a plain closure runs where its function does
+    fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
+        let pushed = c.capture.is_some();
+        if pushed {
+            self.token_fns.push(false);
+        }
+        visit::visit_expr_closure(self, c);
+        if pushed {
+            self.token_fns.pop();
+        }
+    }
+
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         self.check_fn(&f.vis, &f.sig);
         self.check_dependency_api(&f.vis, &f.sig);
@@ -1080,7 +1177,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         } else {
             Default::default()
         });
+        self.token_fns.push(takes_token(&f.sig));
         visit::visit_item_fn(self, f);
+        self.token_fns.pop();
         self.observers.pop();
     }
 
@@ -1092,7 +1191,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         } else {
             Default::default()
         });
+        self.token_fns.push(takes_token(&f.sig));
         visit::visit_impl_item_fn(self, f);
+        self.token_fns.pop();
         self.observers.pop();
     }
 

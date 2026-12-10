@@ -970,7 +970,8 @@ fn rebuild_runtime_db(hub: &std::path::Path) {
 fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
     {
         use ratatoskr::search::install::{By, Event, Install, InstallFailure, Installs, Refused};
-        saman::block_on_current(async move {
+        // the body's token steps (the stores' opens) run on this thread, between its awaits (form 5)
+        saman::Executor::new(1).unwrap().drive(async move {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("weights");
             eitri::fs::write_async(&file, b"w").await.unwrap();

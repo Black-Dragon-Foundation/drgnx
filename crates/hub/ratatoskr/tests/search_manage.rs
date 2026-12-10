@@ -200,6 +200,8 @@ async fn open(
         power_root: power.to_path_buf(),
         base: None,
         test_permits: Some(permits.clone()),
+        // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     })
     .await
     .unwrap();
@@ -902,6 +904,214 @@ fn the_disk_floor_pauses_even_index_now() {
     .unwrap()
 }
 
+/// Puts the project's code store under the pressure of EVENT (its thread takes it as a measurement of its own).
+async fn press(p: &Project, event: urdr::pressure::Event) {
+    p.store().observe_pressure(event).await.unwrap();
+}
+
+/// The store judges by its own limits again (`open` took the disk's speed out of the judgement): for a test that puts
+/// the store under pressure by the events of [`press`].
+async fn senses_the_store(p: &Project) {
+    press(
+        p,
+        urdr::pressure::Event::JudgeBy(urdr::pressure::Limits::DEFAULT),
+    )
+    .await;
+}
+
+/// Fast commits as the store thread measures them: enough of them end any pressure.
+async fn calm(p: &Project) {
+    for _ in 0..80 {
+        press(
+            p,
+            urdr::pressure::Event::Commit(std::time::Duration::from_millis(1)),
+        )
+        .await;
+    }
+}
+
+/// Until the code store's thread says its pressure is not `normal`.
+async fn pressed(p: &Project) {
+    let mut h = p.store().pressure_watch();
+    stund::real::timeout(LIMIT, async {
+        loop {
+            if h.borrow_and_update().pressure != urdr::pressure::Pressure::Normal {
+                return;
+            }
+            if h.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the store thread took the measurement");
+}
+
+/// Pattern C. A store whose disk is slow holds tier 2 with the reason the thread gave; nothing is asked of the source;
+/// when the thread's pressure clears, tier 2 goes on by itself (no resume, no poll).
+#[test]
+fn a_slow_store_holds_tier_2_until_its_pressure_clears() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            senses_the_store(&p).await;
+            press(
+                &p,
+                urdr::pressure::Event::QueueAge(std::time::Duration::from_secs(5)),
+            )
+            .await;
+            pressed(&p).await;
+            p.start_tier2();
+            until(&p, "held by the store", |t| {
+                matches!(
+                    t,
+                    Tier2::Waiting(Wait::StoreSlow(urdr::pressure::PressureWhy::QueueAge {
+                        ms: 5000
+                    }))
+                )
+            })
+            .await;
+            assert!(matches!(
+                p.state(),
+                RootState::Paused(PauseWhy::StoreSlow(_))
+            ));
+            assert!(local.texts().is_empty(), "a slow store embedded");
+            let stores = p.store_pressures().await;
+            let code = stores
+                .iter()
+                .find(|s| s.store.starts_with("code/"))
+                .unwrap();
+            assert_eq!(code.state, "elevated");
+            assert!(code.why.as_deref().is_some_and(|w| w.contains("5000 ms")));
+            assert!(
+                code.seen_ago_s.is_some(),
+                "the status says how old the reading is"
+            );
+            calm(&p).await;
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C. `index now` goes through an `elevated` store, as it goes through the load.
+#[test]
+fn index_now_goes_through_an_elevated_store() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            senses_the_store(&p).await;
+            press(
+                &p,
+                urdr::pressure::Event::QueueAge(std::time::Duration::from_secs(5)),
+            )
+            .await;
+            pressed(&p).await;
+            p.index_now().await.unwrap();
+            p.start_tier2();
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(
+                !local.texts().is_empty(),
+                "index now waited for an elevated store"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C. `index now` stops at a `saturated` store, as it stops at the disk floor: the disk cannot take more. When the
+/// thread's pressure clears it goes on.
+#[test]
+fn index_now_stops_at_a_saturated_store() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            // saturated: `index now` waits too
+            senses_the_store(&p).await;
+            press(&p, urdr::pressure::Event::Wal(80 << 20)).await;
+            pressed(&p).await;
+            p.index_now().await.unwrap();
+            p.start_tier2();
+            until(&p, "held by the saturated store", |t| {
+                matches!(
+                    t,
+                    Tier2::Waiting(Wait::StoreSlow(
+                        urdr::pressure::PressureWhy::CheckpointBehind { .. }
+                    ))
+                )
+            })
+            .await;
+            assert!(
+                local.texts().is_empty(),
+                "index now embedded on a saturated store"
+            );
+            // the commits are fast again: the pressure clears, and tier 2 goes on by itself
+            calm(&p).await;
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D and C. Each reason has its words, and a root says which one holds: no embedder at all, an embedder that
 /// is down, the battery (above), the user.
 #[test]
@@ -986,7 +1196,8 @@ fn t2_ev() -> impl proptest::strategy::Strategy<Value = T2Ev> {
 }
 
 /// Tier 2 has settled: the user's pause or stop holds it (it waits on the user), or it is idle, or it waits with its
-/// reason and a bound (a failure with its retry, no source answering until the next probe).
+/// reason and a bound (a failure with its retry, no source answering until the next probe, a store whose disk is slow:
+/// the wait ends when the reading of that disk goes stale, so a slow commit on a loaded machine is a settled state too).
 fn settled(p: &Project) -> bool {
     let t = p.status().borrow().tier2.clone();
     match p.state() {
@@ -998,7 +1209,7 @@ fn settled(p: &Project) -> bool {
                     retry_at: Some(_),
                     ..
                 }
-                | Tier2::Waiting(Wait::NoSource(_))
+                | Tier2::Waiting(Wait::NoSource(_) | Wait::StoreSlow(_))
         ),
     }
 }

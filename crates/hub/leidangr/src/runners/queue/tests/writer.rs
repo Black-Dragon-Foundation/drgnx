@@ -229,12 +229,15 @@ fn a_panic_with_a_pending_ask_keeps_the_sent_batches_effects_and_cancels_the_ope
         q.job_on_owner("xb");
         assert!(q.writer_seq() > q.writer_acked(), "the batch waits");
         let mut boom = Box::pin(q.owner_panics());
-        drop(polled(&mut boom));
+        // the owner thread runs the panic while this poll still runs: the poll may already hold the cancelled answer, and
+        // a future that answered is never polled again
+        let first = polled(&mut boom);
         hold.release();
-        assert!(
-            bounded("the panicking ask's end", boom).await.is_err(),
-            "the panicking ask is cancelled"
-        );
+        let panicked = match first {
+            Some(answer) => answer,
+            None => bounded("the panicking ask's end", boom).await,
+        };
+        assert!(panicked.is_err(), "the panicking ask is cancelled");
         let answer = bounded("the sent batch's answer", sub)
             .await
             .expect("the sent batch's answer still comes");

@@ -13,8 +13,21 @@ A root's index has one state the user sees, typed on the wire (`runstav::methods
 |---|---|---|
 | `idle` | nothing to do | none |
 | `running` | tier 2 is filling vectors | none |
-| `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
+| `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `store-slow`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
 | `stopped` | the user stopped it; the next change or `search/index` continues | none |
+
+**Store pressure.** Each store thread judges its own disk (`urdr::pressure`): the time of its commits (smoothed), the
+age and the depth of the background requests it takes, and its WAL's size. It publishes one typed state, `normal`,
+`elevated` or `saturated`, with the reason and the time it last measured. The thread is the one writer; everyone else
+reads it (`Handle::pressure`) or waits for it to move (`Handle::pressure_watch`). Only events move the state: a commit,
+a background request taken, a write's WAL size. No timer and no probe writes it, so an idle store keeps its last reading
+and `search/status` says how old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). Eight commits in a row under the
+state's level step it down. Tier 2 holds while a store it writes to (the code store, a vector cache) is `elevated`
+(`store-slow`, with the reason); `index now` goes through `elevated` and stops at `saturated`, like the disk floor. The
+hold ends when a reading moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old
+reading is no evidence of the disk now, so tier 2 goes on and its next write measures again. The code store writes
+a pass's batches on the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
+interactive lane.
 
 The hub's own type is `muninn::search::manage::RootState`; `From<&RootState>` for the wire's enum is the one mapping (an
 exhaustive `match`). The user's pause or stop comes first, then what tier 2's one state says.
@@ -71,6 +84,24 @@ no epoch moves. A worktree's snapshot is read from its rows and kept by its epoc
 
 `hrafn::maintain` folds when due and runs the merge a step at a time; the owner calls it after a pass and after saves,
 never inside a pass's last batch.
+
+**The structural answers close their gap at read time.** A saved file has its row at once (its text is searched at once)
+and its symbols and references come with the next pass: its row is *owed* (`file.owed`). `outline`, `symbols` and
+`find_usages` read the index alone, so an owed file would be missing from them, or show the lines of the version before
+the save. `hrafn::live::read` takes the owed files of the view, reads their bytes under the view's root (pinned, bounded
+by the index's file size limit; a path the hub's deny-list refuses is never read and never named) and parses them with
+the index's own parser. `symbols::outline_in`, `symbols::find_in` and `map::usages_in` then answer from the rows of every
+file that is not owed and from those parses for the ones that are (an owed file's definitions at the lines of its bytes
+now; its uses; its own definition not counted as a use). The work of one answer is bounded: at most `OWED_MAX` (32)
+files and `OWED_BUDGET` (150 ms on `stund`'s clock). A file past the bound is *unread*: its stored rows are out of the
+answer, and the answer's `owed` lag names it (an owed file that was read is no lag). A worktree view owes its own rows,
+read under the worktree's root. `Project::live_of` is the hub's one door (it holds the deny-list); the map and the
+text searches are not closed this way (the map is the index's ranking; text is searched in the newer bytes already).
+
+**A store under pressure and the answer.** Tier 1 never pauses for the pressure of its disk: an answer is exact or says
+that it lags. When the code store's reading is `saturated` (fresh) and tier 1 is behind (files owed, or a git or base
+pass that waits), the answer's lag carries `store-busy` (`LagWhy::StoreBusy`) with the owed files. The pressure of each
+store file also goes out on the change bus as `store-pressure/<folder>/<file>`; see [bus.md](bus.md).
 
 ## The read pool and one version per query
 

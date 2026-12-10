@@ -54,10 +54,10 @@ fn mock_bin() -> PathBuf {
     bin
 }
 
-/// `ratatoskr-mock llm` with `script`, on 127.0.0.1; killed when dropped.
+/// `ratatoskr-mock llm` with `script`, on 127.0.0.1; asked to end when dropped (its keeper thread ends the child and its
+/// group; the child also ends with its parent process, which is this test's).
 struct Mock {
-    stop: Option<std::sync::mpsc::Sender<()>>,
-    keeper: Option<std::thread::JoinHandle<()>>,
+    keeper: Option<saman::owner::ThreadEnd>,
     port: u16,
     log: PathBuf,
     /// The mock's stdout lines after the port line (`--print-closed`: `MOCK-LLM-CLOSED` per hang-up).
@@ -69,37 +69,43 @@ impl Mock {
     fn start(script: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let script_path = dir.path().join("script.json");
+        eitri::replace_file(&script_path, script.to_string().as_bytes()).unwrap();
         let log = dir.path().join("log.jsonl");
         let pid = std::process::id().to_string();
         let (script_arg, log_arg) = (script_path.clone(), log.clone());
         let (ready, started) = std::sync::mpsc::channel();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        // the ask: the sender goes, and the child's thread sees its end
+        let stop = std::sync::Mutex::new(Some(stop));
         // the child lives on a thread of its own: `TestChild` runs a reactor, which a test's runtime cannot host
-        let keeper = saman::spawn_thread("mock-child", move |b| {
-            eitri::replace_file(b, &script_arg, script.to_string().as_bytes()).unwrap();
-            let mut child = raun::proc::TestChild::start(
-                &mock_bin(),
-                &[
-                    "llm".as_ref(),
-                    "--script".as_ref(),
-                    script_arg.as_os_str(),
-                    "--log".as_ref(),
-                    log_arg.as_os_str(),
-                    "--parent".as_ref(),
-                    pid.as_ref(),
-                    "--print-closed".as_ref(),
-                ],
-                &[],
-            )
-            .unwrap();
-            let line = child.read_line().unwrap();
-            let out = child.take_stdout().unwrap();
-            saman::delivered(ready.send((line, out)), "mock start");
-            // until the `Mock` drops its end: then the child and its group end
-            let gone = stopped.recv().is_err();
-            tracing::debug!(gone, "mock stopped");
-            drop(child);
-        })
+        let keeper = saman::owner::ThreadEnd::start(
+            "mock-child",
+            move || drop(saman::lock(&stop).take()),
+            move |_b| {
+                let mut child = raun::proc::TestChild::start(
+                    &mock_bin(),
+                    &[
+                        "llm".as_ref(),
+                        "--script".as_ref(),
+                        script_arg.as_os_str(),
+                        "--log".as_ref(),
+                        log_arg.as_os_str(),
+                        "--parent".as_ref(),
+                        pid.as_ref(),
+                        "--print-closed".as_ref(),
+                    ],
+                    &[],
+                )
+                .unwrap();
+                let line = child.read_line().unwrap();
+                let out = child.take_stdout().unwrap();
+                saman::delivered(ready.send((line, out)), "mock start");
+                // until the `Mock` drops its end: then the child and its group end
+                let gone = stopped.recv().is_err();
+                tracing::debug!(gone, "mock stopped");
+                drop(child);
+            },
+        )
         .unwrap();
         let (line, out) = started.recv().unwrap();
         let port = line
@@ -118,7 +124,6 @@ impl Mock {
         })
         .unwrap();
         Self {
-            stop: Some(stop),
             keeper: Some(keeper),
             port,
             log,
@@ -142,9 +147,8 @@ impl Mock {
         format!("http://127.0.0.1:{}{prefix}", self.port)
     }
 
-    async fn log(&self) -> Vec<Value> {
-        eitri::read_string_async(&self.log, 64 << 20)
-            .await
+    fn log(&self) -> Vec<Value> {
+        eitri::read_string(&self.log, 64 << 20)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str(l).ok())
@@ -152,17 +156,15 @@ impl Mock {
     }
 
     /// The requests it was sent, in order: `{method, path, headers, body}`.
-    async fn requests(&self) -> Vec<Value> {
+    fn requests(&self) -> Vec<Value> {
         self.log()
-            .await
             .into_iter()
             .filter_map(|v| v.get("request").cloned())
             .collect()
     }
 
-    async fn paths(&self) -> Vec<String> {
+    fn paths(&self) -> Vec<String> {
         self.requests()
-            .await
             .iter()
             .map(|r| r["path"].as_str().unwrap().to_owned())
             .collect()
@@ -170,10 +172,10 @@ impl Mock {
 }
 
 impl Drop for Mock {
+    /// The keeper's thread is asked to end and not waited for: the child ends with it, or with this test's process.
     fn drop(&mut self) {
-        drop(self.stop.take());
         if let Some(keeper) = self.keeper.take() {
-            drop(keeper.join());
+            keeper.detach();
         }
     }
 }
@@ -529,11 +531,10 @@ fn a_rate_limit_moves_to_the_next_provider() {
         fallbacks(&gw.pending()),
         vec![("a".to_string(), "b".to_string(), "HTTP 429".to_string())]
     );
-    assert_eq!(mock.paths().await, vec!["/a/v1/messages", "/b/v1/messages"]);
+    assert_eq!(mock.paths(), vec!["/a/v1/messages", "/b/v1/messages"]);
     // each step's own model
     let bodies: Vec<Value> = mock
         .requests()
-        .await
         .iter()
         .map(|r| serde_json::from_str(r["body"].as_str().unwrap()).unwrap())
         .collect();
@@ -708,7 +709,7 @@ fn no_fallback_once_the_answer_started() {
     let row = gw.row().await;
     assert_eq!(row.provider, "a");
     assert!(fallbacks(&gw.pending()).is_empty());
-    assert_eq!(mock.paths().await, vec!["/a/v1/messages"], "b was never asked");
+    assert_eq!(mock.paths(), vec!["/a/v1/messages"], "b was never asked");
         });
 }
 
@@ -771,7 +772,7 @@ fn a_skipped_step_records_nothing() {
         gw.settled().await;
         assert_eq!(book.rows(), vec![row.clone()]);
         assert_eq!((row.provider.as_str(), row.input, row.output), ("a", 4, 2));
-        assert_eq!(mock.paths().await, vec!["/a/v1/messages"]);
+        assert_eq!(mock.paths(), vec!["/a/v1/messages"]);
     });
 }
 
@@ -806,7 +807,7 @@ fn a_responses_request_skips_steps_without_the_wire() {
             .await;
         assert_eq!(reply.status, 200, "{}", reply.body);
         assert_eq!(reply.json()["id"], "resp-1");
-        assert_eq!(mock.paths().await, vec!["/r/api/v1/responses"]);
+        assert_eq!(mock.paths(), vec!["/r/api/v1/responses"]);
         let row = gw.row().await;
         assert_eq!(
             (row.provider.as_str(), row.input, row.output, row.status),
@@ -839,7 +840,7 @@ fn no_responses_step_is_refused_with_the_reason() {
             error["error"]["message"],
             "no provider of this agent's chain speaks the Responses API"
         );
-        assert!(mock.paths().await.is_empty(), "{:?}", mock.paths().await);
+        assert!(mock.paths().is_empty(), "{:?}", mock.paths());
         let book = gw.book.clone();
         gw.settled().await;
         assert!(book.rows().is_empty());
@@ -873,7 +874,7 @@ fn the_budget_stops_new_requests_at_equal() {
                 budget: 1.0
             }]
         );
-        assert!(mock.requests().await.is_empty());
+        assert!(mock.requests().is_empty());
     });
 }
 
@@ -904,7 +905,7 @@ fn budget_event_after_the_crossing_request() {
         _ => unreachable!(),
     }
     assert_eq!(gw.call(AGENT, "/v1/messages", "{}").await.status, 429);
-    assert_eq!(mock.requests().await.len(), 1);
+    assert_eq!(mock.requests().len(), 1);
         });
 }
 
@@ -945,7 +946,7 @@ fn a_run_budget_refuses_past_its_sum_over_two_registrations() {
                 .is_some_and(|m| m.contains("recording cap")),
             "{error}"
         );
-        assert_eq!(mock.requests().await.len(), 2, "the third never reached the provider");
+        assert_eq!(mock.requests().len(), 2, "the third never reached the provider");
     });
 }
 
@@ -994,7 +995,7 @@ fn a_request_racing_the_spend_commit_sees_the_spend() {
         status, 429,
         "the second request passed the budget before the first's row landed: {body}"
     );
-    assert_eq!(mock.requests().await.len(), 1);
+    assert_eq!(mock.requests().len(), 1);
         });
 }
 
@@ -1107,7 +1108,7 @@ fn the_key_never_reaches_the_agent() {
         }
         // the provider got it, as the provider's auth header
         assert_eq!(
-            mock.requests().await[0]["headers"]["authorization"],
+            mock.requests()[0]["headers"]["authorization"],
             format!("Bearer {canary}")
         );
     });
@@ -1149,7 +1150,7 @@ fn keep_alive_checks_the_token_on_each_request() {
             second.json()["error"]["message"],
             "not a drgnx gateway token"
         );
-        assert_eq!(mock.requests().await.len(), 1);
+        assert_eq!(mock.requests().len(), 1);
     });
 }
 
@@ -1221,7 +1222,7 @@ fn a_chunked_body_over_the_limit_is_413_and_drained() {
         assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
         assert!(answer.contains("over 32 MiB"), "{answer}");
         drop(writer.await);
-        assert_eq!(mock.requests().await.len(), 0);
+        assert_eq!(mock.requests().len(), 0);
     });
 }
 
@@ -1266,7 +1267,7 @@ fn a_session_token_is_401_on_tcp() {
         let (mut sender, _conn) = open(UnixStream::connect(&path).await.unwrap()).await;
         let reply = read(sender.send_request(on_socket(AGENT)).await.unwrap()).await;
         assert_eq!(reply.status, 401);
-        assert_eq!(mock.requests().await.len(), 1);
+        assert_eq!(mock.requests().len(), 1);
     });
 }
 
@@ -1353,7 +1354,7 @@ fn the_editor_route_passes_the_body_unchanged() {
             .await;
         assert_eq!(reply.status, 200, "{}", reply.body);
     }
-    for request in mock.requests().await {
+    for request in mock.requests() {
         assert_eq!(request["path"], "/api/v1/chat/completions");
         assert_eq!(
             request["body"], sent,
@@ -1361,7 +1362,7 @@ fn the_editor_route_passes_the_body_unchanged() {
         );
         assert_eq!(request["headers"]["authorization"], "Bearer sk-or");
     }
-    assert_eq!(mock.requests().await.len(), 2);
+    assert_eq!(mock.requests().len(), 2);
         });
 }
 
@@ -1388,7 +1389,7 @@ fn the_editor_route_never_falls_back() {
     assert_eq!(reply.status, 429);
     assert_eq!(reply.headers[RETRY_AFTER], "9");
     assert_eq!(reply.body, "{\"error\":\"later\"}");
-    assert_eq!(mock.paths().await, vec!["/o/chat/completions"]);
+    assert_eq!(mock.paths(), vec!["/o/chat/completions"]);
     assert!(fallbacks(&gw.pending()).is_empty());
         });
 }
@@ -1531,7 +1532,7 @@ fn the_editor_route_without_a_key_is_503_and_need_keys() {
                 providers: vec!["or".into()]
             }]
         );
-        assert!(mock.requests().await.is_empty());
+        assert!(mock.requests().is_empty());
     });
 }
 

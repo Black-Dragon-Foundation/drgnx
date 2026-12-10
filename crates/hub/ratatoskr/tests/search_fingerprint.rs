@@ -163,6 +163,7 @@ async fn project(b: &saman::Blocking, embedders: Vec<Arc<dyn DocEmbedder>>) -> F
             power_root: PathBuf::from("/nonexistent"),
             base: None,
             test_permits: None,
+            test_pressure: Some(urdr::pressure::Limits::never_moved()),
         })
         .await
         .unwrap(),

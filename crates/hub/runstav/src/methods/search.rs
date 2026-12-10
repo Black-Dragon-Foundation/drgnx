@@ -149,7 +149,7 @@ pub struct QueryView {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryViewLag {
-    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.
+    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.
     pub why: String,
     /// The first paths it concerns (none where they are not known).
     pub files: Vec<String>,
@@ -199,6 +199,7 @@ impl QueryViewLag {
             "checking" => "the worktree's check has not ended, its stored rows answer",
             "git-locked" => "git is writing the index, the last pass answered",
             "base-pass" => "the base's pass has not ended, the last pass answered",
+            "store-busy" => "the store's disk is saturated, so tier 1 is behind",
             "owed" => "saved files not parsed yet",
             "budget" => "files changed since the last pass and not read in time",
             other => other,
@@ -331,8 +332,12 @@ pub struct StatusAnswer {
     pub sources: Vec<ChainStatus>,
     pub worker: WorkerStatus,
     /// Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,
-    /// `disk-floor`, `no-source` or `failed` (tried again when due).
+    /// `disk-floor`, `store-slow`, `no-source` or `failed` (tried again when due).
     pub tier2: String,
+    /// The pressure of this root's stores (its code store and the vector caches opened): the state each store thread
+    /// judged from its own commits, with its reason and when it last measured.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<super::hub::StorePressure>,
     /// The root's state as the user sees it (Hrafn redesign §11A): idle, running, paused with its typed reason, or
     /// stopped.
     pub state: IndexState,
@@ -463,6 +468,9 @@ pub enum PauseWhy {
     Engine,
     /// The last pass failed; tried again when due.
     Failed,
+    /// A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait
+    /// until it clears. The `text` says which store and why.
+    StoreSlow,
 }
 
 /// One root the hub keeps an index of.

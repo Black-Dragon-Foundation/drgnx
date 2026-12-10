@@ -78,6 +78,11 @@ impl Ring {
         }
     }
 
+    /// The newest entry.
+    pub(crate) fn newest(&self) -> Option<&Change> {
+        self.entries.back()
+    }
+
     /// The first entry after version V.
     pub(crate) fn after(&self, v: u64) -> Option<&Change> {
         let i = self.entries.partition_point(|c| c.version <= v);

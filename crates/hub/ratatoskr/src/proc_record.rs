@@ -20,8 +20,12 @@ use saman::beat::Beat;
 use stund::real::timeout;
 use tokio::sync::{oneshot, watch};
 
-/// How long a stop follows the children that are still ending, in real time (the hub's own stop is real time too).
-const STOP_DRAIN: Duration = Duration::from_secs(5);
+/// How long a stop follows the children that are still ending by themselves, in real time (the hub's own stop is real
+/// time too). A child still live after it gets SIGTERM to its group.
+const TERM_AFTER: Duration = Duration::from_secs(1);
+
+/// How long a child has between SIGTERM and SIGKILL at the stop.
+const KILL_AFTER: Duration = Duration::from_secs(1);
 
 /// What the `proc` rows need to equal the live groups.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -105,7 +109,7 @@ pub async fn run<W, F>(
             // process is waited for a moment after its queue's end) until none is live, within STOP_DRAIN; then one
             // last diff, and the task ends
             _ = &mut stop => {
-                let drained = timeout(STOP_DRAIN, async {
+                let drained = timeout(TERM_AFTER, async {
                     loop {
                         sync(&mut written, &beat, &mut write).await;
                         // a job's process outlives the hub: only the hub's own children are waited for
@@ -121,7 +125,27 @@ pub async fn run<W, F>(
                 })
                 .await;
                 if drained.is_err() {
-                    tracing::warn!("a child of the hub still ran at its stop: its row stays for the next start");
+                    // a child that did not end in its share of the stop: SIGTERM to its group, SIGKILL after KILL_AFTER
+                    // (one stop for every child at once), so the whole drain is TERM_AFTER + KILL_AFTER at most
+                    let pids: Vec<i32> = draugr::groups::live_of(Owner::Hub)
+                        .iter()
+                        .filter_map(|r| r.pid)
+                        .collect();
+                    tracing::warn!(
+                        still = pids.iter().map(|p| describe(*p)).collect::<Vec<_>>().join("; "),
+                        "a child of the hub still ran at its stop: its group is ended"
+                    );
+                    let ending: Vec<_> = pids
+                        .into_iter()
+                        .map(|pid| {
+                            saman::spawn("proc-rows:end-child", async move {
+                                draugr::kill_group(pid, KILL_AFTER, &draugr::RealSignaller).await
+                            })
+                        })
+                        .collect();
+                    for task in ending {
+                        annall::done(task.await, "ending a child of the hub");
+                    }
                 }
                 sync(&mut written, &beat, &mut write).await;
                 synced.send_replace(round + 1);
@@ -129,6 +153,14 @@ pub async fn run<W, F>(
             }
         }
     }
+}
+
+/// A child for the log: its pid and the start of its command line (empty when `/proc` does not say).
+fn describe(pid: i32) -> String {
+    let cmd = eitri::read_file(std::path::Path::new(&format!("/proc/{pid}/cmdline")), 256)
+        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+        .unwrap_or_default();
+    format!("pid {pid} {}", cmd.trim())
 }
 
 /// One diff of the live groups against the rows written, and its write. A write that failed is logged and left for

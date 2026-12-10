@@ -45,6 +45,14 @@ a pause, a resume, a stop or a change of the reason is one change with the delta
 `muninn::search::project::Inner::announce`; see [hrafn-index.md](hrafn-index.md)) and `settings` (what is in effect
 moved).
 
+`store-pressure/<folder>/<file>` is the pressure of one Hrafn store file (the code store and the vector cache of each
+project). The store's own thread is the one owner (a `Volatile`, made when the hub gives the store a bus: `Handle::publish_pressure`)
+and publishes one change, with the delta kind `pressure` (`store`, `state`, `why`, `at_ms`), for each move of its
+pressure, never a repeat. A pressure fact is the whole state of its store, so two changes of it join into the newer one.
+A store that never leaves `normal` publishes nothing. Readers ask the bus for the newest change (`Bus::last`,
+`Bus::lasts_of`): `hub/status` (`pressure`, with the age of the move) and `ratatoskr doctor` do, and no list of stores is
+kept anywhere else.
+
 An owner registers its store when its file is open (`Bus::register(store, instance, version)`), so a restarted hub serves
 a cursor of the same file again, and a cursor of another file gets one resync. The rings are memory; a restart empties
 them, which a subscriber sees as `bus/resync` with `behind` when the store moved while it was away.

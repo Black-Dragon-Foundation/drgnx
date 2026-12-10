@@ -293,8 +293,10 @@ impl Platform for Fake {
         saman::lock(&self.up).contains(unit)
     }
     fn kill(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
-        self.at("kill");
+        // recorded before the gate hears it: a test that heard the kill reads it in `killed` (said first, a loaded
+        // machine let the test read `killed` between the two)
         saman::lock(&self.calls).killed.push(id.to_string());
+        self.at("kill");
         Ok(())
     }
     fn pause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {

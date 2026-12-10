@@ -18,6 +18,7 @@ mod graph;
 mod hand_set;
 mod history_set;
 mod index;
+mod live;
 mod map;
 mod merges;
 mod ngram;

@@ -266,6 +266,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
     let data = data_dir(env);
     match cmd.sub {
         Sub::Install { version } => {
+            let log = |line: &str| {
+                if !cmd.json {
+                    annall::err_line(line);
+                }
+            };
+            // the command's own pool, driven on this thread (the log callback stays here: it is not `Sync`)
             let runtime = match saman::Executor::new(1) {
                 Ok(r) => r,
                 Err(e) => {
@@ -273,12 +279,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
                     return 1;
                 }
             };
-            let log = |line: &str| {
-                if !cmd.json {
-                    annall::err_line(line);
-                }
-            };
-            match runtime.block_on(install::install(&data, version.as_deref(), &log)) {
+            match runtime.drive(install::install(&data, version.as_deref(), &log)) {
                 Ok(done) if cmd.json => {
                     annall::out_line(&(json!({"ok": true, "installed": done})).to_string());
                     0

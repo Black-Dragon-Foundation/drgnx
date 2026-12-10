@@ -33,6 +33,9 @@
 mod events;
 mod flight;
 mod gate;
+mod pressure;
+
+pub use pressure::wire as store_pressure_wire;
 
 use super::caches::Caches;
 use super::history::{Filter, History, HistoryStatus, SyncReport};
@@ -241,6 +244,10 @@ pub struct ProjectSpec {
     /// Test-hooks: tier 2 takes one permit before each request.
     #[cfg(feature = "test-hooks")]
     pub test_permits: Option<Arc<tokio::sync::Semaphore>>,
+    /// Test-hooks: the code store's thread judges its disk by these limits from the open on (a test that waits for tier 2's
+    /// work takes the machine's disk speed out of it: `urdr::pressure::Limits::never_moved()`); none: the store's own.
+    #[cfg(feature = "test-hooks")]
+    pub test_pressure: Option<urdr::pressure::Limits>,
 }
 
 #[derive(Debug)]
@@ -312,6 +319,10 @@ pub enum Wait {
     Load,
     /// The state directory's disk is near its floor ([`super::host::below_floor`]).
     DiskFloor,
+    /// A store thread says its disk is slow (its pressure, [`urdr::pressure`]): `elevated` holds tier 2, `saturated`
+    /// holds it even for `index now`. It ends when the thread's reading moves, or when the reading is older than
+    /// [`urdr::pressure::STALE`].
+    StoreSlow(urdr::pressure::PressureWhy),
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
     NoSource(Option<String>),
 }
@@ -546,6 +557,12 @@ impl Project {
         let store = saman::blocking::SQLITE
             .run("open_store", move |b| caches.open_store(b, &sid, parsers))
             .await??;
+        #[cfg(feature = "test-hooks")]
+        if let Some(limits) = spec.test_pressure {
+            store
+                .observe_pressure(urdr::pressure::Event::JudgeBy(limits))
+                .await?;
+        }
         // another base: the base is built again from it, and every tree re-seeds against it
         let named = base.to_string_lossy().into_owned();
         if store.meta_get(META_BASE_ROOT).await?.as_deref() != Some(named.as_str()) {
@@ -655,6 +672,17 @@ impl Project {
 
     pub fn store(&self) -> &CodeStore {
         &self.inner.store
+    }
+
+    /// The pressure of this project's stores, each as its thread last said it: the code store and the vector caches
+    /// opened ([`store_pressure_wire`]).
+    pub async fn store_pressures(&self) -> Vec<runstav::methods::hub::StorePressure> {
+        self.inner
+            .stores()
+            .await
+            .iter()
+            .map(|(name, r, _)| store_pressure_wire(name, r))
+            .collect()
     }
 
     /// Whether the deny-list lets REL under ROOT (the base or one of its worktrees) in: the `allow` every listing and
@@ -1039,6 +1067,8 @@ impl Project {
     pub async fn publish_to(&self, bus: straumr::Bus) -> Result<(), ProjectError> {
         let name = format!("hrafn/{}", self.inner.id);
         self.inner.store.publish_to(bus.clone(), &name).await?;
+        // the vector caches' pressure is a fact on the bus too (the state's, shared by every project)
+        self.inner.caches.publish_pressure_to(&bus);
         let state_name = format!("hrafn-state/{}", self.inner.id);
         let owner = straumr::Volatile::new(&bus, &state_name, urdr::new_instance());
         if self
@@ -1148,7 +1178,9 @@ impl Project {
         let threads: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.threads));
         annall::done(
             crate::clock::blocking(move |_b| {
-                drop(watcher);
+                if let Some(w) = &watcher {
+                    hrafn::Watch::end(&**w);
+                }
                 for t in threads {
                     annall::done(t.join(), "project");
                 }
@@ -1287,6 +1319,16 @@ impl Project {
             state: Some(state),
             fresh,
         })
+    }
+
+    /// What the view OF owes, read now: the owed files of the view (a save wrote their rows, their symbols and references
+    /// come with the next pass), parsed from their bytes under the view's root, within the budget of
+    /// [`hrafn::live`]. The hub's deny-list decides which paths are read at all. The structural answers (`outline`,
+    /// `symbols`, `find_usages`) close their gap with it.
+    pub async fn live_of(&self, of: &ViewOf) -> Result<hrafn::live::Live, ProjectError> {
+        let (me, under) = (self.inner.clone(), of.root.clone());
+        let allow = Arc::new(move |p: &str| me.deny.check(&under.join(p)) == Verdict::Allowed);
+        Ok(hrafn::live::read(&self.inner.store, of.view, &of.root, allow).await?)
     }
 
     /// Every worktree overlay of the project.
@@ -2253,6 +2295,26 @@ impl Inner {
         Ok(())
     }
 
+    /// The stores tier 2 writes to: this project's code store and the vector caches opened. Each with its name, the
+    /// thread's reading and its watch; the reading is taken from the watch (`borrow_and_update`), so the watch tells only
+    /// what moves after it.
+    async fn stores(&self) -> Vec<(String, urdr::pressure::Reading, urdr::pressure::Watch)> {
+        let mut out = Vec::new();
+        let mut take = |name: String, mut w: urdr::pressure::Watch| {
+            let r = *w.borrow_and_update();
+            out.push((name, r, w));
+        };
+        take(format!("code/{}.db", self.id), self.store.pressure_watch());
+        for c in self.caches.opened().await {
+            let file = c
+                .path()
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            take(format!("vectors/{file}"), c.pressure_watch());
+        }
+        out
+    }
+
     /// ID's cache, holding the store's live key set (told again when the store was written since it was last told).
     async fn cache_held(&self, id: &Identity) -> Result<Arc<VectorCache>, ProjectError> {
         let cache = self.caches.get(id).await?;
@@ -2399,6 +2461,7 @@ impl Inner {
             Tier2::Waiting(Wait::Battery) => RootState::Paused(PauseWhy::Battery),
             Tier2::Waiting(Wait::Load) => RootState::Paused(PauseWhy::Load),
             Tier2::Waiting(Wait::DiskFloor) => RootState::Paused(PauseWhy::DiskFloor),
+            Tier2::Waiting(Wait::StoreSlow(why)) => RootState::Paused(PauseWhy::StoreSlow(why)),
             // no source at all, or none answered its probe (a built-in model not downloaded, a server not there)
             Tier2::Waiting(Wait::NoSource(Some(why))) => RootState::Paused(PauseWhy::Engine(why)),
             Tier2::Waiting(Wait::NoSource(None)) => RootState::Paused(PauseWhy::NoEmbedder),
@@ -2461,6 +2524,27 @@ impl Inner {
                 tokio::select! {
                     () = self.wake.notified() => {}
                     () = clock::sleep(POWER_POLL) => {}
+                }
+                continue;
+            }
+            // a store whose disk is slow holds every source: tier 2 writes vectors and its key sets. The state is the store
+            // threads' own reading (never a copy here); the wait ends when a reading moves, when a hub wake comes, or when
+            // the reading that holds goes stale
+            let stores = self.stores().await;
+            let readings: Vec<_> = stores.iter().map(|s| s.1).collect();
+            if let Some(why) = pressure::holds(&readings, overriding) {
+                self.publish(Tier2::Waiting(Wait::StoreSlow(why)));
+                let bound = pressure::recheck_in(&readings, overriding);
+                let mut watches: Vec<_> = stores.into_iter().map(|s| s.2).collect();
+                tokio::select! {
+                    () = self.wake.notified() => {}
+                    () = urdr::pressure::changed_any(&mut watches) => {}
+                    () = async {
+                        match bound {
+                            Some(d) => clock::sleep(d).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
                 }
                 continue;
             }
