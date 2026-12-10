@@ -22,5 +22,4 @@
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/send", "params": {"id": "$sid", "text": "call:plan_write {\"plan\": \"$plana\", \"tasks\": [{\"number\": \"1\", \"title\": \"a edited\"}]}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
 {"do": "file", "path": "$ROOT/w.log", "contains": "a edited", "within_ms": 30000}
-{"do": "run", "bin": "/bin/sleep", "args": ["4"], "expect_code": 0}
-{"do": "sql_expect", "sql": "select title, status from entity where title in ('a task', 'a edited', 'b task', 'hacked') order by title", "rows": [["a edited", "open"], ["b task", "open"]]}
+{"do": "poll", "conn": "c", "json": {"id": 9, "method": "graph/sql", "params": {"sql": "select title, status from entity where title in ('a task', 'a edited', 'b task', 'hacked') order by title", "params": []}}, "expect": {"id": 9, "result": {"rows": [["a edited", "open"], ["b task", "open"]]}}, "within_ms": 30000, "every_ms": 300}
