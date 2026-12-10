@@ -229,7 +229,9 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   save that raced the render and are seen as an edit. Then `clean`, with the last 32 render digests.
 - **Who edits a mirror.** The user, by hand; agents never (they use `task_write`, `plans/write`, `records/write`).
   The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`notify` on the mirrors' folders, not recursive,
-  no poll; an overflow is a rescan of every mirror) and sends each change to the worker as `FileSeen` by the agent of
+  no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
+  because the OS tells only of changes after that, and an edit saved in place while the pass after an adoption read it
+  half written is otherwise never seen again) and sends each change to the worker as `FileSeen` by the agent of
   an open claim, else by nobody (`records/saved` sends the user's own saves as the user's; when the watch saw the
   write first and held it, the user's save of the same bytes is taken again as the user's). The bytes are stored
   (`mirror_edit`) before anything else; then one transaction parses them, compares each piece's text digest with its
