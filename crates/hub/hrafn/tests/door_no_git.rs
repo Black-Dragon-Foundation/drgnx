@@ -64,7 +64,7 @@ fn touched_tree_seeds_without_git_cli() {
         let f = d.filtered(b2, r, &["u.rs".to_string()]);
         assert!(matches!(&f, Ok(v) if v.is_empty()), "{f:?}");
         // the fallback: the file list on the gix door's listing
-        let l = list(b2, r, d.as_git(), &Config::default(), &|_| true);
+        let l = list(b2, r, d.as_git(), &Config::default(), &|_, _| true);
         let paths: Vec<String> = l
             .map(|v| v.into_iter().map(|x| x.path).collect())
             .unwrap_or_default();

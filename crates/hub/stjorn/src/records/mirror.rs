@@ -412,6 +412,14 @@ fn coord(e: CoordError) -> villa::Error {
     villa_of(fail(e))
 }
 
+/// F in a store writer's transaction, with the token of that thread: the writer's thread is no runtime's, so it takes
+/// its own.
+fn with_token<T>(
+    f: impl FnOnce(&saman::Blocking) -> Result<T, CoordError>,
+) -> Result<T, CoordError> {
+    saman::entry(f).map_err(|e| CoordError::Sql(e.to_string()))?
+}
+
 fn hub_meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "records:mirror")
 }
@@ -1070,7 +1078,7 @@ async fn render(
     let p = path.to_path_buf();
     let text = db
         .write(meta, move |tx| match row_of(tx.sql(), &p)? {
-            Some(row) => begin_render(tx, &row, event, cause, base),
+            Some(row) => with_token(|b| begin_render(b, tx, &row, event, cause, base)),
             None => Ok(None),
         })
         .await
@@ -1321,7 +1329,9 @@ fn decide(
 async fn apply(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()> {
     let p = path.to_path_buf();
     let text = db
-        .write(user_meta("records:mirror"), move |tx| apply_in(tx, &p))
+        .write(user_meta("records:mirror"), move |tx| {
+            with_token(|b| apply_in(b, tx, &p))
+        })
         .await
         .map_err(coord)?;
     match text {
@@ -1598,16 +1608,19 @@ pub async fn resolve(
                     let row = row_of(tx.sql(), &p)?.ok_or_else(|| {
                         CoordError::Refused(format!("{} is no mirror", p.display()))
                     })?;
-                    begin_render(
-                        tx,
-                        &row,
-                        "resolve",
-                        Cause::Resolved,
-                        Base {
-                            on_disk: held,
-                            ..base
-                        },
-                    )
+                    with_token(|b| {
+                        begin_render(
+                            b,
+                            tx,
+                            &row,
+                            "resolve",
+                            Cause::Resolved,
+                            Base {
+                                on_disk: held,
+                                ..base
+                            },
+                        )
+                    })
                 })
                 .await
                 .map_err(coord)?;
@@ -1671,7 +1684,7 @@ async fn attach_in(
     );
     let text = db
         .write(user_meta("records:mirror"), move |tx| {
-            attach_row(tx, &p, head, kind, root, now_disk)
+            with_token(|b| attach_row(b, tx, &p, head, kind, root, now_disk))
         })
         .await
         .map_err(coord)?;
@@ -1751,7 +1764,8 @@ pub async fn create<T: Send + 'static>(
     let (text, t) = db
         .write(meta, move |tx| {
             let (head, t) = import(tx)?;
-            Ok((attach_row(tx, &p, head, kind, root, now_disk)?, t))
+            let row = with_token(|b| attach_row(b, tx, &p, head, kind, root, now_disk))?;
+            Ok((row, t))
         })
         .await
         .map_err(coord)?;

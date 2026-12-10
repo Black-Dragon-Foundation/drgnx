@@ -264,7 +264,14 @@ async fn create_file(
         .root
         .as_deref()
         .ok_or_else(|| invalid("a new record needs a project with a root folder"))?;
-    let file = paths::planning_path(root, rel, rk).map_err(invalid)?;
+    let (at_root, at_rel) = (root.to_path_buf(), rel.to_owned());
+    let file = saman::blocking::FS
+        .run("stjorn-record-path", move |b| {
+            paths::planning_path(b, &at_root, &at_rel, rk)
+        })
+        .await
+        .map_err(|e| invalid(format!("the record's place was not read: {e}")))?
+        .map_err(invalid)?;
     actor.scope.allows_path(&file).map_err(fail)?;
     let (ops, data) = graph_of(&file, rk, super::parse_of(rk), text, false)?;
     let (r, f, t) = (root.to_path_buf(), file.clone(), text.to_string());

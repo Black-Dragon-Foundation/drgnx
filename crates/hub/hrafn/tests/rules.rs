@@ -17,12 +17,12 @@ fn set(include: &[&str], ignore: &[&str], no_embed: &[&str]) -> RuleSet {
     }
 }
 
-fn allow_all(_: &str) -> bool {
+fn allow_all(_: &saman::Blocking, _: &str) -> bool {
     true
 }
 
 fn decide(r: &Rules, path: &str) -> Decision {
-    r.decide(path, &allow_all)
+    saman::entry(|b| r.decide(b, path, &allow_all)).unwrap()
 }
 
 fn none() -> RuleSet {
@@ -121,21 +121,24 @@ fn deny_list_beats_every_layer() {
         &[],
     );
     let r = Rules::new(&all, &all, &all, &["sub/nested".to_string()]);
-    let deny = |p: &str| !p.starts_with("private/");
-    for path in [
-        "private/a.rs",
-        ".env",
-        "id_rsa",
-        ".hidden/x.rs",
-        "dir/.dot.rs",
-        "sub/nested/a.rs",
-        "new\nline.rs",
-    ] {
-        let d = r.decide(path, &deny);
-        assert_eq!(vl(&d), (Verdict::Ignored, Layer::Builtin), "{path}: {d:?}");
-        assert!(d.rule.is_some(), "{path} says why");
-    }
-    assert_eq!(r.decide("ok.rs", &deny).verdict, Verdict::Index);
+    let deny = |_: &saman::Blocking, p: &str| !p.starts_with("private/");
+    saman::entry(|b| {
+        for path in [
+            "private/a.rs",
+            ".env",
+            "id_rsa",
+            ".hidden/x.rs",
+            "dir/.dot.rs",
+            "sub/nested/a.rs",
+            "new\nline.rs",
+        ] {
+            let d = r.decide(b, path, &deny);
+            assert_eq!(vl(&d), (Verdict::Ignored, Layer::Builtin), "{path}: {d:?}");
+            assert!(d.rule.is_some(), "{path} says why");
+        }
+        assert_eq!(r.decide(b, "ok.rs", &deny).verdict, Verdict::Index);
+    })
+    .unwrap();
 }
 
 #[test]

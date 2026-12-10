@@ -1224,7 +1224,7 @@ impl Hub {
         let found = crate::clock::blocking(move |b| {
             let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
             // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
-            let allow = |rel: &str| project.allowed_under(&root, rel);
+            let allow = |b: &saman::Blocking, rel: &str| project.allowed_under(b, &root, rel);
             match &pattern {
                 Some(pat) => hrafn::exact::scan_pattern(
                     b,
@@ -1651,10 +1651,13 @@ impl Hub {
         let base = Self::base_for(front, &real).await.map_err(unread)?;
         let base = base.unwrap_or(real);
         let config = self.config_for(front, &base).await.map_err(unread)?;
-        let deny = norn::deny::DenyList::load(&dirs.home, &dirs.config);
+        let (home, config_dir) = (dirs.home.clone(), dirs.config.clone());
         let (root, path) = (base.clone(), a.path.clone());
         let d = crate::clock::blocking(move |b| {
-            let allow = |p: &str| deny.check(&root.join(p)) == norn::deny::Verdict::Allowed;
+            let deny = norn::deny::DenyList::load(b, &home, &config_dir);
+            let allow = |b: &saman::Blocking, p: &str| {
+                deny.check(b, &root.join(p)) == norn::deny::Verdict::Allowed
+            };
             hrafn::files::why(b, &root, &hrafn::GitCli, &config, &allow, &path)
         })
         .await

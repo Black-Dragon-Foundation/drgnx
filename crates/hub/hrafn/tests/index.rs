@@ -830,7 +830,7 @@ mod fresh {
     /// The listing of DIR, on the blocking class.
     async fn listed(dir: &Path, config: &Config) -> Vec<Listed> {
         let (dir, config) = (dir.to_path_buf(), config.clone());
-        crate::on_class(move |b| list(b, &dir, &GitCli, &config, &|_: &str| true))
+        crate::on_class(move |b| list(b, &dir, &GitCli, &config, &|_, _| true))
             .await
             .unwrap()
     }

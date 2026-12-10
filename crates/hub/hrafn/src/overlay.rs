@@ -31,7 +31,7 @@ use crate::door::{Blob, TreeGit};
 use crate::exact::blob_id;
 use crate::files::{Config, Probe, listed, listed_unparsed, probe, read_admitted};
 use crate::index::{Built, META_BUILT_FROM, build_fitted, known_blobs, row_of};
-use crate::rules::{Admit, RuleSet, Rules, builtin_rules};
+use crate::rules::{Admit, Allow, RuleSet, Rules, builtin_rules};
 use crate::snapshot::{Applied, Change, Content, content_ids};
 use crate::store::{CodeStore, FileRow, StoreError};
 use crate::tree::{SeedWhy, TreeId, TreeState, View};
@@ -60,7 +60,7 @@ pub struct Cx<'a> {
     pub config: &'a Config,
     /// The base's `.drgnx/search.toml` ([`crate::files::read_repo`]), read for this run.
     pub repo: &'a RuleSet,
-    pub allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub allow: Arc<Allow>,
 }
 
 /// What one seed, re-diff or re-check did.
@@ -212,7 +212,7 @@ struct Settle {
     root: std::path::PathBuf,
     config: Config,
     repo: RuleSet,
-    allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    allow: Arc<Allow>,
     root_fd: eitri::Pinned,
     base: HashMap<String, String>,
     rows: HashMap<String, Option<String>>,
@@ -297,7 +297,7 @@ fn settle(b: &saman::Blocking, s: Settle) -> Result<Settled, StoreError> {
     let admit: HashMap<&String, Admit> = candidates
         .iter()
         .filter(|_| !config.off)
-        .filter_map(|p| match rules.admit(p, &*allow) {
+        .filter_map(|p| match rules.admit(b, p, &*allow) {
             Admit::Out => None,
             a => Some((p, a)),
         })

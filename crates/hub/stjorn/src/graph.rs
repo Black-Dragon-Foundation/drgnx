@@ -306,7 +306,9 @@ pub async fn put_parsed(
     let now = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
         let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
-        parsed::put_with(tx, &deny, &mut projects, req)
+        // the writer's thread is no runtime's: it takes its own token
+        saman::entry(|b| parsed::put_with(b, tx, &deny, &mut projects, req))
+            .map_err(|e| WriteError::Sql(e.to_string()))?
     })
     .await?;
     w.signals.wrote();
@@ -321,7 +323,11 @@ pub async fn record(
     p: api::RecordParams,
 ) -> Result<Value, Error> {
     let (g, deny) = store(tools)?;
-    let mut projects = resolve(parsed::record_dir(&deny, &p).into_iter().collect()).await?;
+    let (d, repo) = (deny.clone(), p.clone());
+    let dir = crate::clock::blocking(move |b| parsed::record_dir(b, &d, &repo))
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    let mut projects = resolve(dir.into_iter().collect()).await?;
     #[cfg(test)]
     hooks::between_resolve_and_write(g.writer.path()).await;
     let mut meta = coord::tx_meta(caller, "graph/record");
@@ -330,7 +336,9 @@ pub async fn record(
     let now = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
         let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
-        parsed::record(tx, &deny, &mut projects, p)
+        // the writer's thread is no runtime's: it takes its own token
+        saman::entry(|b| parsed::record(b, tx, &deny, &mut projects, p))
+            .map_err(|e| WriteError::Sql(e.to_string()))?
     })
     .await?;
     if !written.replayed {
@@ -901,7 +909,12 @@ async fn excise_of(
         }
         Err(e) => tracing::warn!("the scrub after an excise failed: {e}"),
     }
-    let holding = excise::holding(&excise::kept_copies(writer.path()), &rep.needles);
+    let (work_db, kept_needles) = (writer.path().to_path_buf(), rep.needles.clone());
+    let holding = crate::clock::blocking(move |b| {
+        excise::holding(b, &excise::kept_copies(b, &work_db), &kept_needles)
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?;
     for f in holding {
         if p.rotate_backups == Some(true) {
             let gone = f.clone();
@@ -1947,8 +1960,9 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
         with_activity: p.with_activity == Some(true),
     };
     // door 5: the personal-notes deny-list (`norn::deny::may_export`)
+    // the filter runs on the export's thread, which no runtime owns: it takes its own token (none: not let through)
     let allow: export::Allow = Arc::new(move |e: &Ent| {
-        may_export(&deny, e.source.as_deref(), &e.id, &e.data)
+        saman::entry(|b| may_export(b, &deny, e.source.as_deref(), &e.id, &e.data)).unwrap_or(false)
             && project.is_none_or(|n| e.project == Some(n))
     });
     Ok(port(export::export(&g.pool, dir, opts, allow).await))
@@ -1958,8 +1972,11 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
 async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value, Error> {
     let (g, deny) = store(tools)?;
     // door 2: the personal-notes deny-list (`norn::deny::may_import`)
+    // the filter runs on the import's thread, which no runtime owns: it takes its own token (none: not let through)
     let allow: export::Allow = Arc::new(move |e: &Ent| {
-        e.kind != "grant" && may_import(&deny, e.source.as_deref(), &e.id, &e.data)
+        e.kind != "grant"
+            && saman::entry(|b| may_import(b, &deny, e.source.as_deref(), &e.id, &e.data))
+                .unwrap_or(false)
     });
     let r = export::import(&g.writer, PathBuf::from(p.dir.as_str()), allow).await;
     w.signals.wrote();
@@ -1989,10 +2006,18 @@ pub async fn run_backup(g: &GraphStore, hub: &hattr::Settings) -> api::BackupAns
         .collect();
     let r = backup::vacuum_into(&g.pool, dir.join(format!("work-{day}.db"))).await;
     let removed = if r.ok {
-        backup::rotate(&dir, policy).unwrap_or_else(|e| {
-            tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
-            Vec::new()
-        })
+        let at = dir.clone();
+        match crate::clock::blocking(move |b| backup::rotate(b, &at, policy)).await {
+            Ok(Ok(gone)) => gone,
+            Ok(Err(e)) => {
+                tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
+                Vec::new()
+            }
+            Err(e) => {
+                tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
+                Vec::new()
+            }
+        }
     } else {
         Vec::new()
     };

@@ -400,10 +400,10 @@ fn bash(command: &str) -> ToolCallInfo {
 // before). A rule for another kind does not subscribe either; one for this kind does.
 #[test]
 fn no_match_is_todays_seam() {
-    saman::entry(|b| {
+    saman::entry(|_| {
     saman::block_on_current(async move {
         let r = rig().await;
-        assert!(prepare(b, &r.plugins, &site(None), &bash("ls")).is_none());
+        assert!(prepare(&r.plugins, &site(None), &bash("ls"), None).is_none());
         r.set(
         None,
         &[(
@@ -412,7 +412,7 @@ fn no_match_is_todays_seam() {
         )],
     )
     .await;
-        assert!(prepare(b, &r.plugins, &site(None), &bash("ls")).is_none());
+        assert!(prepare(&r.plugins, &site(None), &bash("ls"), None).is_none());
         r.set(
         None,
         &[(
@@ -421,8 +421,8 @@ fn no_match_is_todays_seam() {
         )],
     )
     .await;
-        assert!(prepare(b, &r.plugins, &site(None), &bash("ls")).is_none());
-        assert!(prepare(b, &r.plugins, &site(None), &bash("rm -rf x")).is_some());
+        assert!(prepare(&r.plugins, &site(None), &bash("ls"), None).is_none());
+        assert!(prepare(&r.plugins, &site(None), &bash("rm -rf x"), None).is_some());
     })
 }).unwrap();
 }
@@ -431,7 +431,7 @@ fn no_match_is_todays_seam() {
 // `id` on its off list removes that global rule, for that project only.
 #[test]
 fn project_rules_add_to_global_rules() {
-    saman::entry(|b| {
+    saman::entry(|_| {
     saman::block_on_current(async move {
         let r = rig().await;
         let deny = |id: &str| json!({"id": id, "point": "before-tool", "tool-kinds": ["execute"], "verdict": "deny", "reason": id});
@@ -449,7 +449,7 @@ fn project_rules_add_to_global_rules() {
         )
         .await;
         let ids = |p: Option<&str>| -> Vec<String> {
-            prepare(b, &r.plugins, &site(p), &bash("ls"))
+            prepare(&r.plugins, &site(p), &bash("ls"), None)
                 .map(|p| p.rules.iter().filter_map(|r| r.id.clone()).collect())
                 .unwrap_or_default()
         };
@@ -465,7 +465,7 @@ fn project_rules_add_to_global_rules() {
 // raw input's; the name is the adapter's tool name, else the folded one.
 #[test]
 fn a_tool_call_as_the_hooks_see_it() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let read = ToolCallInfo::from_acp(
             Some(&json!({"title": "Read src/a.rs", "locations": [{"path": "/w/src/a.rs"}]})),
             Some("read"),
@@ -506,7 +506,7 @@ fn a_tool_call_as_the_hooks_see_it() {
         assert!(!hub_tool_name(None));
         // and the step's paths are relative to the project's root in the hook's input
         let s = site(None);
-        let input = hook_input(b, &s, &read, None);
+        let input = hook_input(&s, &read, None, None);
         assert_eq!(input.paths, [PathBuf::from("src/a.rs")]);
         assert_eq!(input.detail["tool"]["paths"], json!(["src/a.rs"]));
         assert_eq!(input.detail["tool"]["kind"], json!("read"));

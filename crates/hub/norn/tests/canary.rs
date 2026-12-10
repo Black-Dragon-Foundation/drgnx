@@ -86,8 +86,8 @@ impl Fx {
         self.root.join("work.db")
     }
 
-    fn deny(&self) -> Arc<DenyList> {
-        Arc::new(DenyList::load(&self.home, &self.root.join("config")))
+    fn deny(&self, b: &saman::Blocking) -> Arc<DenyList> {
+        Arc::new(DenyList::load(b, &self.home, &self.root.join("config")))
     }
 
     /// An empty `work.db`, made whole.
@@ -208,7 +208,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
         .await
         .unwrap();
-    let deny = fx.deny();
+    let deny = fx.deny(b);
 
     // Door 1, put-parsed with what a scan without its own door (or a forged one) could send.
     let (notes, other, link) = (
@@ -373,7 +373,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
         json!({"version": 1, "entries": [{"kind": "folder", "path": "~/docs"}]}).to_string(),
     );
     eitri::fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-    let now_deny = fx.deny();
+    let now_deny = fx.deny(b);
     let export_dir = fx.root.join("export").join("all");
     let pool = ReadPool::open(fx.db(), 2);
     let allow: Allow =
@@ -478,7 +478,7 @@ fn rust_doors_never_store_the_canary() {
         // Door 4, the embedder: a round over every stale entity sends none of the canaries, nor the record the user's deny
         // file kept out after it was stored (it stays in the store, unsent), and the allowed ones are sent.
         let recorder = Recorder::default();
-        let out = ratatoskr::embed::fill(&ran.db, &recorder, &fx.deny()).await;
+        let out = ratatoskr::embed::fill(&ran.db, &recorder, &fx.deny(b)).await;
         assert!(
             matches!(out, ratatoskr::embed::Outcome::Filled { embedded, denied: 1 } if embedded >= 4),
             "door 4: {out:?}"

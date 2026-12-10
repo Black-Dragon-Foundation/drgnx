@@ -409,15 +409,14 @@ fn users_only(c: &Caller) -> Result<(), Error> {
 }
 
 /// `$HOME` as a truename.
-fn home_dir(b: &saman::Blocking) -> Option<PathBuf> {
-    std::env::var_os(stig::HOME_VAR)
-        .filter(|h| !h.is_empty())
-        .and_then(|h| eitri::fs::canonicalize(b, h).ok())
+async fn home_dir() -> Option<PathBuf> {
+    let home = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())?;
+    eitri::fs::canonicalize_async(home).await.ok()
 }
 
 /// `outside/bind`.
 pub async fn bind(f: &dyn Host, c: &Caller, p: BindParams) -> Result<BindingRow, Error> {
-    bind_in(f, c, p, home_dir()).await
+    bind_in(f, c, p, home_dir().await).await
 }
 
 /// `outside/bind` with HOME for the home folder: ROOT's project top-level (a worktree's main repository) is bound;

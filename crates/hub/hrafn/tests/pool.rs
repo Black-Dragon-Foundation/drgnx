@@ -71,12 +71,18 @@ fn a_query_is_answered_while_the_writer_is_held() {
             hold.await.unwrap().unwrap();
             outcome.unwrap();
             let n = ask.await.unwrap();
-            let with = crate::scan_on(&n.snap, &r.root, |_| true, &q("needle"), n.narrow.as_ref())
-                .await
-                .unwrap();
+            let with = crate::scan_on(
+                &n.snap,
+                &r.root,
+                |_, _| true,
+                &q("needle"),
+                n.narrow.as_ref(),
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 with,
-                crate::scan_on(&n.snap, &r.root, |_| true, &q("needle"), None)
+                crate::scan_on(&n.snap, &r.root, |_, _| true, &q("needle"), None)
                     .await
                     .unwrap()
             );
@@ -140,13 +146,13 @@ fn a_read_pairs_the_index_and_the_snapshot_of_one_epoch() {
             let with = crate::scan_on(
                 &n.snap,
                 &r.root,
-                |_| true,
+                |_, _| true,
                 &q("latecomer"),
                 n.narrow.as_ref(),
             )
             .await
             .unwrap();
-            let without = crate::scan_on(&n.snap, &r.root, |_| true, &q("latecomer"), None)
+            let without = crate::scan_on(&n.snap, &r.root, |_, _| true, &q("latecomer"), None)
                 .await
                 .unwrap();
             assert_eq!(with, without);

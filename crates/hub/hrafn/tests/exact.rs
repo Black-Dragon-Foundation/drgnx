@@ -31,7 +31,7 @@ async fn write(root: &Path, rel: &str, bytes: &[u8]) {
         .unwrap();
 }
 
-const ALLOW_ALL: fn(&str) -> bool = |_| true;
+const ALLOW_ALL: fn(&saman::Blocking, &str) -> bool = |_, _| true;
 
 /// A repository with FILES committed, indexed by tier 1 as the hub indexes it.
 pub(crate) struct Repo {
@@ -307,7 +307,7 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
             let r = Repo::new(b, &[(".gitignore", b"build/\n"), ("a.rs", b"needle\n")]).await;
             write(&r.root, "build/out.txt", b"needle\n").await;
             write(&r.root, "build/private/notes.txt", b"needle\n").await;
-            let deny = |p: &str| !p.starts_with("build/private/");
+            let deny = |_: &saman::Blocking, p: &str| !p.starts_with("build/private/");
             let snap = r.snap().await;
             for caller in [Caller::Agent, Caller::User] {
                 let q = ExactQuery {

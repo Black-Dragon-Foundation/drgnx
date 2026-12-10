@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use tempfile::TempDir;
 use urdr::graph::search::Embedder;
 
@@ -455,7 +456,11 @@ fn entity_vectors_fill_with_builtin() {
             for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
                 put(&db, id, title).await;
             }
-            let deny = DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
+            let deny = Arc::new(DenyList::load(
+                b,
+                &dir.path().join("home"),
+                &dir.path().join("config"),
+            ));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&down, &own], &deny, &mut chain, now, &mut changes).await;
@@ -503,7 +508,11 @@ fn entity_round_writes_fingerprint_hex() {
             for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
                 put(&db, id, title).await;
             }
-            let deny = DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
+            let deny = Arc::new(DenyList::load(
+                b,
+                &dir.path().join("home"),
+                &dir.path().join("config"),
+            ));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
@@ -546,7 +555,7 @@ fn f6_a_denied_entity_is_recorded_and_not_listed_again() {
                 json!({"path": home.join("org/notes.org")}),
             )
             .await;
-            let deny = DenyList::load(&home, &dir.path().join("config"));
+            let deny = Arc::new(DenyList::load(b, &home, &dir.path().join("config")));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;

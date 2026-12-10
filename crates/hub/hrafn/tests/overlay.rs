@@ -72,7 +72,7 @@ fn commit(b: &saman::Blocking, root: &Path, msg: &str) -> String {
     git_out(b, root, &["rev-parse", "HEAD"])
 }
 
-const ALLOW_ALL: fn(&str) -> bool = |_| true;
+const ALLOW_ALL: fn(&saman::Blocking, &str) -> bool = |_, _| true;
 
 /// A main checkout with FILES committed, and a linked worktree `t` on its own branch.
 struct Fixture {
@@ -84,7 +84,7 @@ struct Fixture {
     config: Config,
     /// The base's `.drgnx/search.toml` (none in these fixtures).
     repo: hrafn::rules::RuleSet,
-    allow: fn(&str) -> bool,
+    allow: fn(&saman::Blocking, &str) -> bool,
 }
 
 impl Fixture {
@@ -92,7 +92,7 @@ impl Fixture {
         b: &saman::Blocking,
         files: &[(&str, &str)],
         config: Config,
-        allow: fn(&str) -> bool,
+        allow: fn(&saman::Blocking, &str) -> bool,
     ) -> Fixture {
         Fixture::build(b, files, config, allow, false).await
     }
@@ -103,7 +103,7 @@ impl Fixture {
         b: &saman::Blocking,
         files: &[(&str, &str)],
         config: Config,
-        allow: fn(&str) -> bool,
+        allow: fn(&saman::Blocking, &str) -> bool,
     ) -> Fixture {
         Fixture::build(b, files, config, allow, true).await
     }
@@ -112,7 +112,7 @@ impl Fixture {
         b: &saman::Blocking,
         files: &[(&str, &str)],
         config: Config,
-        allow: fn(&str) -> bool,
+        allow: fn(&saman::Blocking, &str) -> bool,
         early: bool,
     ) -> Fixture {
         // under the temp dir's real path: a root with a link in its path is refused
@@ -696,7 +696,7 @@ fn excluded_file_absent_in_every_view() {
                     },
                     ..Config::default()
                 },
-                |p| p != "deny.txt",
+                |_, p| p != "deny.txt",
             )
             .await;
             write_async(
@@ -1088,7 +1088,7 @@ struct Mover {
     store: Arc<CodeStore>,
     main: PathBuf,
     config: Config,
-    allow: fn(&str) -> bool,
+    allow: fn(&saman::Blocking, &str) -> bool,
 }
 
 impl Mover {

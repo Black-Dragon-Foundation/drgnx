@@ -584,7 +584,7 @@ mod listed {
                     ..Config::default()
                 };
                 let root = dir.path().to_path_buf();
-                let l = crate::on_class(move |b| list(b, &root, &GitCli, &config, &|_: &str| true))
+                let l = crate::on_class(move |b| list(b, &root, &GitCli, &config, &|_, _| true))
                     .await
                     .unwrap();
                 let s = crate::open_store_on(&dir.path().join("code.db"))

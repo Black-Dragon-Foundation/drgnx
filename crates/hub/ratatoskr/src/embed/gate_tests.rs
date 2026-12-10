@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use urdr::graph::search::{Embedder, vec_stale};
 
 struct Mock {
@@ -159,8 +160,14 @@ fn vecs(n: usize) -> String {
     json!(vec![[1.0, 0.0, 0.5, 0.25]; n]).to_string()
 }
 
-fn allow_all(dir: &Path) -> DenyList {
-    DenyList::load(&dir.join("home"), &dir.join("config"))
+/// The deny-list of DIR's `home` and `config`, loaded on a blocking thread.
+async fn allow_all(dir: &Path) -> Arc<DenyList> {
+    let dir = dir.to_owned();
+    crate::clock::blocking(move |b| {
+        Arc::new(DenyList::load(b, &dir.join("home"), &dir.join("config")))
+    })
+    .await
+    .unwrap()
 }
 
 #[test]
@@ -175,7 +182,7 @@ fn never_starts_the_provider() {
         let (gate, e, tree) = tei(dir.path(), port).await;
         let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:a", None, "alpha", json!({})).await;
-        let out = fill(&db, &e, &allow_all(dir.path())).await;
+        let out = fill(&db, &e, &allow_all(dir.path()).await).await;
         assert!(
             matches!(out, Outcome::Stopped { embedded: 0, .. }),
             "{out:?}"
@@ -234,7 +241,7 @@ fn a_denied_source_is_never_sent() {
         )
         .await;
         put(&db, "task:ok2", Some("commit"), "fine two", json!({})).await;
-        let deny = DenyList::load(&home, &dir.path().join("config"));
+        let deny = allow_all(dir.path()).await;
         let out = fill(&db, &e, &deny).await;
         assert_eq!(
             out,
@@ -276,7 +283,7 @@ fn fills_stale_vectors_in_batches() {
             )
             .await;
         }
-        let out = fill(&db, &e, &allow_all(dir.path())).await;
+        let out = fill(&db, &e, &allow_all(dir.path()).await).await;
         assert_eq!(
             out,
             Outcome::Filled {
@@ -296,7 +303,7 @@ fn fills_stale_vectors_in_batches() {
         assert!(stale.is_empty());
         // a second round has nothing to do and sends nothing
         assert_eq!(
-            fill(&db, &e, &allow_all(dir.path())).await,
+            fill(&db, &e, &allow_all(dir.path()).await).await,
             Outcome::Nothing
         );
         assert_eq!(mock.requests().await.len(), 3);
@@ -332,7 +339,7 @@ fn embed_idle_dead_provider() {
             )
             .await;
         }
-        let deny = allow_all(dir.path());
+        let deny = allow_all(dir.path()).await;
         let t0 = Instant::ORIGIN;
         let mut d = Driver::new(t0);
         let span = MIN * 10;

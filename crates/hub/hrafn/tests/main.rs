@@ -112,7 +112,7 @@ pub(crate) async fn list_on(root: &std::path::Path) -> Vec<hrafn::Listed> {
             &root,
             &hrafn::GitCli,
             &hrafn::Config::default(),
-            &|_: &str| true,
+            &|_: &saman::Blocking, _: &str| true,
         )
     })
     .await
@@ -124,7 +124,7 @@ pub(crate) async fn list_on(root: &std::path::Path) -> Vec<hrafn::Listed> {
 pub(crate) async fn scan_on(
     snap: &std::sync::Arc<hrafn::Snapshot>,
     root: &std::path::Path,
-    allow: fn(&str) -> bool,
+    allow: fn(&saman::Blocking, &str) -> bool,
     q: &hrafn::exact::ExactQuery,
     narrow: Option<&hrafn::ngram::Candidates>,
 ) -> Result<hrafn::exact::ExactAnswer, hrafn::exact::ExactError> {

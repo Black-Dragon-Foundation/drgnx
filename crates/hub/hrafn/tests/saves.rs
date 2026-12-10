@@ -62,7 +62,7 @@ pub(crate) async fn save(r: &Repo, paths: &[(&str, u64)]) -> Saved {
         git: std::sync::Arc::new(GitCli),
         door: std::sync::Arc::new(GitCli),
         config: &config,
-        allow: std::sync::Arc::new(|_: &str| true),
+        allow: std::sync::Arc::new(|_: &saman::Blocking, _: &str| true),
         now_ms: 0,
     };
     saved(&r.store, &ctx, &saves).await.unwrap()
@@ -82,10 +82,10 @@ pub(crate) async fn both(r: &Repo, query: &ExactQuery) -> hrafn::exact::ExactAns
         .snapshot_planned(View::Base, need(query))
         .await
         .unwrap();
-    let with = crate::scan_on(&n.snap, &r.root, |_| true, query, n.narrow.as_ref())
+    let with = crate::scan_on(&n.snap, &r.root, |_, _| true, query, n.narrow.as_ref())
         .await
         .unwrap();
-    let without = crate::scan_on(&n.snap, &r.root, |_| true, query, None)
+    let without = crate::scan_on(&n.snap, &r.root, |_, _| true, query, None)
         .await
         .unwrap();
     assert_eq!(with, without, "{:?}: the index only narrows", query.pattern);

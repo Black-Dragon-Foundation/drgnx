@@ -542,7 +542,7 @@ async fn index(
 ) -> villa::Result<Vec<hrafn::Listed>> {
     let at = root.to_path_buf();
     let listed = crate::clock::blocking(move |b| {
-        hrafn::list(b, &at, &GitCli, &Config::default(), &|_| true)
+        hrafn::list(b, &at, &GitCli, &Config::default(), &|_, _| true)
     })
     .await?
     .map_err(|e| villa::Error::invalid(format!("listing {}: {e}", root.display())))?;

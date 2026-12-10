@@ -239,6 +239,17 @@ pub async fn start(
     r
 }
 
+/// The first 3 lines of job ID's log, joined with ` / ` (the log is read on a blocking thread).
+pub(super) async fn log_head(exec: &leidangr::exec::Runner, id: &str) -> String {
+    exec.log_bytes_async(id, 0, 4096)
+        .await
+        .text
+        .lines()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 /// [`start`] once CLAIM holds the run's place.
 async fn start_claimed(
     front: &dyn Host,
@@ -258,11 +269,14 @@ async fn start_claimed(
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     if let Some((class, job)) = vordr::evidence::no_rerun(&evidence, key, &rerun.selector) {
         // a gate's own words on the run (its tree moved) before what the job said
-        let said = evidence
+        let said = match evidence
             .iter()
             .find(|e| e.job == job)
             .and_then(|e| e.note.clone())
-            .unwrap_or_else(|| front.exec().log_slice(&job, 0, 3).join(" / "));
+        {
+            Some(note) => note,
+            None => log_head(front.exec(), &job).await,
+        };
         let cmd = rerun.argv.join(" ");
         return Ok(Some(match class {
             vordr::rows::Class::Error => {

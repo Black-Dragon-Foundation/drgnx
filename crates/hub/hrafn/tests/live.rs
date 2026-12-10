@@ -19,8 +19,8 @@ const BEFORE: &str = "pub fn old_name() {}\n";
 /// on line 5.
 const AFTER: &str = "\n\npub fn fresh_name() {}\n\npub fn another() { fresh_name(); }\n";
 
-fn allow_all() -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
-    Arc::new(|_: &str| true)
+fn allow_all() -> Arc<hrafn::rules::Allow> {
+    Arc::new(|_: &saman::Blocking, _: &str| true)
 }
 
 fn exact(name: &str) -> Find {
@@ -253,7 +253,7 @@ fn a_denied_path_is_never_read() {
                 &s,
                 View::Base,
                 root.path(),
-                Arc::new(|p: &str| p != "src/secret.rs"),
+                Arc::new(|_: &saman::Blocking, p: &str| p != "src/secret.rs"),
             )
             .await
             .unwrap();

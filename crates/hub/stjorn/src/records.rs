@@ -882,7 +882,8 @@ async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
     let root = mirror::root_of(db, path)
         .await
         .map_err(structure::wire_of)?;
-    Ok(ignore::git_ignored(root.as_deref(), path))
+    let at = path.to_path_buf();
+    on_fs(move |b| ignore::git_ignored(b, root.as_deref(), &at)).await
 }
 
 impl Mirrors {
@@ -1689,8 +1690,8 @@ async fn ledger_branch(
             &dir,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?;
-        let same = |a: &str, b: &str| {
-            eitri::fs::canonicalize(b, a).ok() == eitri::fs::canonicalize(b, b).ok()
+        let same = |x: &str, y: &str| {
+            eitri::fs::canonicalize(b, x).ok() == eitri::fs::canonicalize(b, y).ok()
         };
         if same(&git_dir, &common) {
             return None;
@@ -2102,9 +2103,15 @@ pub async fn import_core(
     } = pick;
     // the user's personal notes (`~/org`) are never read: the hard tier, whatever the user opted in; the one
     // exception is exactly `~/org/board.org`, which the product reads (`only: board` names it, nothing else of the root)
-    let board_only =
-        only == Some(RecordKind::Board) && deny.check(&root.join("board.org")) == Verdict::Board;
-    if !board_only && let RootVerdict::Denied { .. } = deny.check_root(root) {
+    let (d, at) = (deny.clone(), root.to_path_buf());
+    let (board_only, denied) = on_fs(move |b| {
+        let board_only =
+            only == Some(RecordKind::Board) && d.check(b, &at.join("board.org")) == Verdict::Board;
+        let denied = !board_only && matches!(d.check_root(b, &at), RootVerdict::Denied { .. });
+        (board_only, denied)
+    })
+    .await?;
+    if denied {
         return Err(err(PERSONAL_NOTES_REFUSAL));
     }
     // "not for this project": a root (or a folder of one) whose `records.adopt` is off adopts nothing
@@ -2116,14 +2123,15 @@ pub async fn import_core(
     }
     // a file the hard tier denies (a spec a plan names inside `~/org`, even through a link) is never read; one the user
     // opted in (`personal-notes-allow.json`) is
-    let ign = Ignore::load(root).map_err(err)?;
-    let git = GitIgnore::load(root).map_err(err)?;
     let at = root.to_path_buf();
     let (ign, mut found, mut skips) = on_fs(move |b| {
+        let ign = Ignore::load(b, &at)?;
+        let git = GitIgnore::load(b, &at)?;
         let (found, skips) = discover(b, &at, only, &ign, &git);
-        (ign, found, skips)
+        Ok::<_, villa::Error>((ign, found, skips))
     })
-    .await?;
+    .await?
+    .map_err(err)?;
     // a folder below the root that was forgotten stays forgotten: nothing under it is adopted or listed as skipped
     let forgotten = forgotten_below(mirrors, root).await?;
     found.retain(|f| !forgotten.iter().any(|g| f.path.starts_with(g)));
@@ -2156,12 +2164,18 @@ pub async fn import_core(
             )));
         }
     }
-    found.retain(|f| {
-        let v = deny.check(&f.path);
-        v == Verdict::Allowed
-            || v == Verdict::OptedIn
-            || (board_only && f.kind == RecordKind::Board && v == Verdict::Board)
-    });
+    let (d, listed) = (deny.clone(), std::mem::take(&mut found));
+    found = on_fs(move |b| {
+        let mut listed = listed;
+        listed.retain(|f| {
+            let v = d.check(b, &f.path);
+            v == Verdict::Allowed
+                || v == Verdict::OptedIn
+                || (board_only && f.kind == RecordKind::Board && v == Verdict::Board)
+        });
+        listed
+    })
+    .await?;
     // a file the graph holds no records of yet is new: the import backs up and tells of it
     let mut fresh = Vec::new();
     for f in &found {
@@ -2173,7 +2187,19 @@ pub async fn import_core(
     let backup_dir = if dry || fresh.is_empty() {
         None
     } else {
-        let dir = backup(hub, root, &found, now())?;
+        let (hub_dir, root_dir, files) = (
+            hub.to_path_buf(),
+            root.to_path_buf(),
+            found
+                .iter()
+                .map(|f| Found {
+                    path: f.path.clone(),
+                    kind: f.kind,
+                    parse: f.parse,
+                })
+                .collect::<Vec<_>>(),
+        );
+        let dir = on_fs(move |b| backup(b, &hub_dir, &root_dir, &files, now())).await??;
         // the older backups go by urdr's one policy (the newest days and Sundays stay), never by the disk engine
         let base = hub.join("records-backup");
         let rotation =
@@ -2417,15 +2443,28 @@ pub async fn adopt_files(
         .get()
         .ok_or_else(|| err("the graph store is not open"))?;
     let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move |b| DenyList::load(b, &home, &config))
-        .await
-        .map_err(|e| err(format!("deny-list: {e}")))?;
     let root = lexical(Path::new(p.root.as_str()));
+    let asked: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|a| lexical(Path::new(a.as_str())))
+        .collect();
+    let verdicts = crate::clock::blocking(move |b| {
+        let deny = DenyList::load(b, &home, &config);
+        asked
+            .into_iter()
+            .map(|path| {
+                let allowed = matches!(deny.check(b, &path), Verdict::Allowed | Verdict::OptedIn);
+                (path, allowed)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| err(format!("deny-list: {e}")))?;
     let mut problems = Vec::new();
     let mut paths = Vec::new();
-    for a in &p.paths {
-        let path = lexical(Path::new(a.as_str()));
-        if matches!(deny.check(&path), Verdict::Allowed | Verdict::OptedIn) {
+    for (path, allowed) in verdicts {
+        if allowed {
             paths.push(path);
         } else {
             problems.push(AdoptProblem {

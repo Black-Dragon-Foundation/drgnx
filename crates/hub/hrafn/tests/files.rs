@@ -21,7 +21,7 @@ fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
-fn all(_: &str) -> bool {
+fn all(_: &saman::Blocking, _: &str) -> bool {
     true
 }
 
@@ -197,9 +197,13 @@ fn no_embed_lists_the_file_without_embedding() {
 fn denied_path_never_listed() {
     saman::entry(|b| {
         let d = repo(b, &[("a.el", "a\n"), ("private/b.el", "b\n")]);
-        let l = list(b, d.path(), &GitCli, &Config::default(), &|p: &str| {
-            !p.starts_with("private/")
-        })
+        let l = list(
+            b,
+            d.path(),
+            &GitCli,
+            &Config::default(),
+            &|_: &saman::Blocking, p: &str| !p.starts_with("private/"),
+        )
         .unwrap();
         assert_eq!(paths(&l), ["a.el"]);
     })

@@ -105,7 +105,7 @@ async fn with_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
         .snapshot_narrowed(View::Base, need(query))
         .await
         .unwrap();
-    let a = crate::scan_on(&snap, &r.root, |_| true, query, narrow.as_ref())
+    let a = crate::scan_on(&snap, &r.root, |_, _| true, query, narrow.as_ref())
         .await
         .unwrap();
     (began.elapsed(), a.hits.len())
@@ -114,7 +114,7 @@ async fn with_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
 /// The same without the index: every file read.
 async fn without_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
     let began = stund::real::instant();
-    let a = crate::scan_on(&r.snap().await, &r.root, |_| true, query, None)
+    let a = crate::scan_on(&r.snap().await, &r.root, |_, _| true, query, None)
         .await
         .unwrap();
     (began.elapsed(), a.hits.len())
@@ -310,7 +310,7 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
         let mut whole = Vec::new();
         for _ in 0..ROUNDS {
             let t = stund::real::instant();
-            crate::scan_on(&snap_c, &r.root, |_| true, query, Some(&narrow))
+            crate::scan_on(&snap_c, &r.root, |_, _| true, query, Some(&narrow))
                 .await
                 .unwrap();
             whole.push(t.elapsed());
@@ -375,7 +375,7 @@ async fn row(b2: &saman::Blocking, b: &Budget) {
             None => snap.len(),
         });
         let began = stund::real::instant();
-        crate::scan_on(&snap, &r.root, |_| true, query, narrow.as_ref())
+        crate::scan_on(&snap, &r.root, |_, _| true, query, narrow.as_ref())
             .await
             .unwrap();
         scan_t.push(began.elapsed());

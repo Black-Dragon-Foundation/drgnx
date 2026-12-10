@@ -269,7 +269,7 @@ fn candidates_are_ids_and_the_answer_is_the_same() {
             );
             let narrow = n.narrow.as_ref().expect("narrows");
             assert_eq!(narrow.len(), 1);
-            let with = crate::scan_on(&n.snap, &r.root, |_| true, &q("zanzibar"), Some(narrow))
+            let with = crate::scan_on(&n.snap, &r.root, |_, _| true, &q("zanzibar"), Some(narrow))
                 .await
                 .unwrap();
             assert_eq!(with.hits.len(), 1);

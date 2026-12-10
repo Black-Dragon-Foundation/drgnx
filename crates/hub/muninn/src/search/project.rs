@@ -1345,7 +1345,9 @@ impl Project {
     /// `symbols`, `find_usages`) close their gap with it.
     pub async fn live_of(&self, of: &ViewOf) -> Result<hrafn::live::Live, ProjectError> {
         let (me, under) = (self.inner.clone(), of.root.clone());
-        let allow = Arc::new(move |p: &str| me.deny.check(&under.join(p)) == Verdict::Allowed);
+        let allow = Arc::new(move |b: &saman::Blocking, p: &str| {
+            me.deny.check(b, &under.join(p)) == Verdict::Allowed
+        });
         Ok(hrafn::live::read(&self.inner.store, of.view, &of.root, allow).await?)
     }
 
@@ -1532,8 +1534,8 @@ impl Project {
     pub async fn history_sync(&self) -> Result<SyncReport, ProjectError> {
         let h = self.inner.history().await?;
         let inner = self.inner.clone();
-        let allow: Arc<dyn Fn(&str) -> bool + Send + Sync> =
-            Arc::new(move |p: &str| inner.allowed(p));
+        let allow: Arc<hrafn::rules::Allow> =
+            Arc::new(move |b: &saman::Blocking, p: &str| inner.allowed(b, p));
         let (base, user) = (self.inner.base.clone(), self.inner.config.user.clone());
         let filter = clock::blocking(move |b| Filter::read(b, &base, &user, allow))
             .await
@@ -1876,7 +1878,9 @@ impl Inner {
         // owned: the overlay's git work runs on a blocking class
         let door: Arc<dyn hrafn::TreeGit + Send + Sync> = Arc::from(hrafn::door(row.door));
         let (me, under) = (self.clone(), root.clone());
-        let allow = Arc::new(move |p: &str| me.deny.check(&under.join(p)) == Verdict::Allowed);
+        let allow = Arc::new(move |b: &saman::Blocking, p: &str| {
+            me.deny.check(b, &under.join(p)) == Verdict::Allowed
+        });
         // the repo's rules are read for every run, so an edit of `.drgnx/search.toml` takes effect at once
         let base = self.base.clone();
         let repo = crate::clock::blocking(move |b| hrafn::files::read_repo(b, &base))
@@ -1984,7 +1988,7 @@ impl Inner {
             &self.base,
             &GitCli,
             &self.config,
-            &|p: &str| self.allowed(b, p),
+            &|b: &saman::Blocking, p: &str| self.allowed(b, p),
             &mut snap,
         )
     }
@@ -2089,7 +2093,7 @@ impl Inner {
                 git: Arc::new(GitCli),
                 door: Arc::new(GitCli),
                 config: &self.config,
-                allow: Arc::new(move |p: &str| me.allowed(p)),
+                allow: Arc::new(move |b: &saman::Blocking, p: &str| me.allowed(b, p)),
                 now_ms: now,
             };
             let out = hrafn::save::saved(&self.store, &ctx, &saves).await?;

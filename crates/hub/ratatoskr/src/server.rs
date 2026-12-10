@@ -1359,9 +1359,12 @@ async fn open_store(
         Some(other) => tracing::warn!("work.db is not open for writing: {other:?}"),
         None => {}
     }
-    let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(
-        norn::deny::DenyList::load(&home, &config),
-    )));
+    // the list reads the personal-notes entries: on a blocking thread
+    let at_home = home.clone();
+    let list = crate::clock::blocking(move |b| norn::deny::DenyList::load(b, &at_home, &config))
+        .await
+        .map_err(|e| e.to_string())?;
+    let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(list)));
     let graph = norn::tools::GraphStore {
         writer: handle.clone(),
         pool: urdr::graph::ReadPool::open(&path, 4),

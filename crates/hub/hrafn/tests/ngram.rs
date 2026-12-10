@@ -358,7 +358,7 @@ fn a_scan_with_the_index_answers_what_a_scan_without_it_answers() {
                 if narrow.is_some() {
                     narrowed += 1;
                 }
-                let with = crate::scan_on(&snap, &r.root, |_| true, query, narrow.as_ref())
+                let with = crate::scan_on(&snap, &r.root, |_, _| true, query, narrow.as_ref())
                     .await
                     .unwrap();
                 let without = r.scan(query).await;
@@ -461,7 +461,7 @@ fn a_blob_the_index_does_not_hold_is_always_read() {
                 "the rare word narrows, so the unindexed blob is what keeps the file"
             );
             assert!(!snap.get("new.txt").unwrap().indexed);
-            let with = crate::scan_on(&snap, &r.root, |_| true, &query, narrow.as_ref())
+            let with = crate::scan_on(&snap, &r.root, |_, _| true, &query, narrow.as_ref())
                 .await
                 .unwrap();
             assert_eq!(with.hits.len(), 1, "{with:?}");
@@ -500,7 +500,7 @@ fn segments_merge_and_the_answers_stay() {
                     .snapshot_narrowed(View::Base, need(&query))
                     .await
                     .unwrap();
-                let with = crate::scan_on(&snap, &r.root, |_| true, &query, narrow.as_ref())
+                let with = crate::scan_on(&snap, &r.root, |_, _| true, &query, narrow.as_ref())
                     .await
                     .unwrap();
                 // the one blob, through the merged segments, and the fixture's `wild` blob every folded need admits
