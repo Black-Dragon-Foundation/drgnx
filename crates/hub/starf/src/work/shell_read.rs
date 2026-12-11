@@ -1203,7 +1203,7 @@ pub fn resolve_with_home(
             .and_then(|c| c.as_ref())
             .and_then(|base| target(cd, base, home))
             .map(|t| realpath(b, &t))
-            .filter(|r| eitri::fs::is_dir(b, &r));
+            .filter(|r| eitri::fs::is_dir(b, r));
         cwds.push(next);
     }
     let mut budget = glob_cap;
@@ -1245,18 +1245,18 @@ pub fn resolve_with_home(
         &mut out.patterns,
     );
     // A read or a listing of something that is not there is no read; a write may create its file.
-    let (dirs, files): (Vec<_>, Vec<_>) = reads.into_iter().partition(|r| eitri::fs::is_dir(b, &r));
+    let (dirs, files): (Vec<_>, Vec<_>) = reads.into_iter().partition(|r| eitri::fs::is_dir(b, r));
     listed.extend(dirs);
     out.reads = dedup(
         files
             .into_iter()
-            .filter(|r| eitri::fs::present(b, &r))
+            .filter(|r| eitri::fs::present(b, r))
             .collect(),
     );
     out.listed = dedup(
         listed
             .into_iter()
-            .filter(|r| eitri::fs::present(b, &r))
+            .filter(|r| eitri::fs::present(b, r))
             .collect(),
     );
     out.writes = dedup(writes);

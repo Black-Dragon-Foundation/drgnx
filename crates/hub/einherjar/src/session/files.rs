@@ -29,11 +29,11 @@ pub(super) fn normalize(p: &Path) -> PathBuf {
 }
 
 /// P with its longest existing part resolved (symlinks included), the rest as written.
-pub(super) fn resolve(p: &Path) -> PathBuf {
+pub(super) fn resolve(b: &saman::Blocking, p: &Path) -> PathBuf {
     let mut cur = normalize(p);
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        if let Ok(mut c) = eitri::fs::canonicalize(&cur) {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, &cur) {
             for r in rest.iter().rev() {
                 c.push(r);
             }

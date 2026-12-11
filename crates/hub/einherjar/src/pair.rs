@@ -44,14 +44,14 @@ fn absolute(path: &Path) -> Result<(), Refusal> {
 /// PATH's true name and its path relative to ROOT's, or why not: absolute only; every link and `..` that exists is
 /// resolved (the deepest existing ancestor through `canonicalize`, the rest, which cannot hold a link, lexically), so a
 /// link or `..` out of the checkout is outside it.
-fn inside(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), Refusal> {
+fn inside(b: &saman::Blocking, root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), Refusal> {
     use std::path::Component;
     absolute(path)?;
-    let root = eitri::fs::canonicalize(&root).unwrap_or_else(|_| root.to_path_buf());
+    let root = eitri::fs::canonicalize(b, &root).unwrap_or_else(|_| root.to_path_buf());
     let (base, rest) = path
         .ancestors()
         .find_map(|a| {
-            eitri::fs::canonicalize(&a)
+            eitri::fs::canonicalize(b, &a)
                 .ok()
                 .map(|real| (real, path.strip_prefix(a).unwrap_or(Path::new(""))))
         })

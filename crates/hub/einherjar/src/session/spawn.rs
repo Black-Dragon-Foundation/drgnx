@@ -945,7 +945,7 @@ pub(super) async fn bridge(
     };
     let env = runstav::paths::Env::process();
     let installed = runstav::paths::data_dir(&env).join("bin").join("ratatoskr");
-    let command = if eitri::fs::present(&installed) {
+    let command = if eitri::fs::present_async(&installed).await {
         installed
     } else {
         std::env::current_exe().unwrap_or(installed)

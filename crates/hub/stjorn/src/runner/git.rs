@@ -128,7 +128,7 @@ async fn fresh_store(
 ) -> Result<PathBuf, GitError> {
     let store = root.join(format!("{run}.git"));
     let r = repo.to_string_lossy().into_owned();
-    if store.exists() {
+    if eitri::fs::present_async(&store).await {
         ctx.git_in(
             &store,
             &["fetch", "-q", "--no-tags", &r, "+refs/heads/*:refs/heads/*"],

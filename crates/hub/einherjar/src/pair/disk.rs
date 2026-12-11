@@ -284,7 +284,8 @@ pub fn replace(
     record: Option<Record>,
     raced: &str,
 ) -> Result<Vec<String>, Refusal> {
-    let root = eitri::fs::canonicalize(&root).map_err(|e| io(&root.display().to_string(), e))?;
+    let root =
+        eitri::fs::canonicalize(b2, &root).map_err(|e| io(&root.display().to_string(), e))?;
     let rel = real
         .strip_prefix(&root)
         .map_err(|_| Refusal(format!("{}: outside your project", real.display())))?;

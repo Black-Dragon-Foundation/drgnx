@@ -550,7 +550,7 @@ impl Door {
                         .get(&(session.to_string(), real.clone()))
                         .filter(|s| s.version.is_some());
                     (
-                        plan_whole(served, eitri::fs::present(&real), &content)?,
+                        plan_whole(served, eitri::fs::present_async(&real).await, &content)?,
                         Some(content),
                     )
                 }
