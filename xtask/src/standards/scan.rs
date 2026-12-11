@@ -272,6 +272,7 @@ pub fn scan(file: &syn::File, rules: &Rules) -> Vec<Hit> {
         hits: Vec::new(),
         observers: Vec::new(),
         token_fns: Vec::new(),
+        tokens: Vec::new(),
     };
     v.visit_file(file);
     v.hits
@@ -415,6 +416,8 @@ struct Scanner<'a> {
     /// Whether each function being visited takes the blocking token (`&saman::Blocking`), innermost last: its closures
     /// are its own; a function inside it is not.
     token_fns: Vec<bool>,
+    /// The names that hold the token where the scan is: the parameters of the functions and closures around it.
+    tokens: Vec<String>,
 }
 
 /// The waits of a `Drop` body (`join-in-drop`): a thread's `.join()` with no argument, and a `blocking_send`.
@@ -522,6 +525,73 @@ impl<'ast> Visit<'ast> for TokenInDrop<'_> {
         }
         visit::visit_expr_method_call(self, m);
     }
+}
+
+/// The calls of a statement that pass the blocking token (`no-guard-across-token`). A closure is not entered: it runs
+/// elsewhere or later, and its own token is its own.
+struct TokenCalls<'a> {
+    tokens: &'a [String],
+    found: Vec<Span>,
+}
+
+impl<'ast> Visit<'ast> for TokenCalls<'_> {
+    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if c.args.iter().any(|a| passes_token(a, self.tokens)) {
+            self.found.push(c.span());
+        }
+        visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if m.args.iter().any(|a| passes_token(a, self.tokens)) {
+            self.found.push(m.method.span());
+        }
+        visit::visit_expr_method_call(self, m);
+    }
+}
+
+/// Whether E is one of TOKENS (the token's names in scope), as it is passed: `b`, `&b`, `&*b`.
+fn passes_token(e: &Expr, tokens: &[String]) -> bool {
+    match e {
+        Expr::Reference(r) => passes_token(&r.expr, tokens),
+        Expr::Unary(u) => passes_token(&u.expr, tokens),
+        Expr::Paren(p) => passes_token(&p.expr, tokens),
+        Expr::Path(p) => p
+            .path
+            .get_ident()
+            .is_some_and(|i| tokens.iter().any(|t| i == t)),
+        _ => false,
+    }
+}
+
+/// Whether NAME is one the fixer gives the token: `b`, `b2`, `b3`, … with or without a leading `_`.
+fn is_token_name(name: &str) -> bool {
+    let name = name.strip_prefix('_').unwrap_or(name);
+    name.strip_prefix('b')
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The names of SIG's parameters that hold the token.
+fn token_params(sig: &syn::Signature) -> Vec<String> {
+    sig.inputs
+        .iter()
+        .filter_map(|a| {
+            let syn::FnArg::Typed(t) = a else {
+                return None;
+            };
+            let syn::Pat::Ident(name) = &*t.pat else {
+                return None;
+            };
+            let mut ty = &*t.ty;
+            while let syn::Type::Reference(r) = ty {
+                ty = &r.elem;
+            }
+            matches!(ty, syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Blocking"))
+                .then(|| name.ident.to_string())
+        })
+        .collect()
 }
 
 /// Whether SIG takes the blocking token: a parameter whose type is `Blocking` (`&saman::Blocking`, `&Blocking`).
@@ -731,7 +801,70 @@ impl Scanner<'_> {
     }
 
     /// `no-guard-across-token`: a call that passes the token while a `saman::lock` guard of BLK is alive.
-    fn check_guards(&mut self, _blk: &syn::Block) {}
+    fn check_guards(&mut self, blk: &syn::Block) {
+        let Some(id) = self.rule("no-guard-across-token") else {
+            return;
+        };
+        // the names of the guards alive at this statement, in this block (a guard of an inner block ends with it)
+        let mut held: Vec<String> = Vec::new();
+        for stmt in &blk.stmts {
+            if let syn::Stmt::Local(l) = stmt
+                && let syn::Pat::Ident(name) = &l.pat
+                && let Some(init) = &l.init
+                && self.makes_guard(&init.expr)
+            {
+                held.push(name.ident.to_string());
+                continue;
+            }
+            if let syn::Stmt::Expr(Expr::Call(c), _) = stmt
+                && let Expr::Path(f) = &*c.func
+                && f.path.segments.last().is_some_and(|s| s.ident == "drop")
+                && let Some(Expr::Path(arg)) = c.args.first()
+                && let Some(name) = arg.path.get_ident()
+            {
+                held.retain(|h| name != h);
+                continue;
+            }
+            if held.is_empty() {
+                continue;
+            }
+            let found = {
+                let mut calls = TokenCalls {
+                    tokens: &self.tokens,
+                    found: Vec::new(),
+                };
+                calls.visit_stmt(stmt);
+                calls.found
+            };
+            for span in found {
+                self.hit(
+                    span,
+                    &id,
+                    "no-guard-across-token",
+                    format!(
+                        "a call that takes the token while the `saman::lock` guard `{}` is alive: every taker of the lock waits \
+                         for this step. End the guard first (`drop`, or an inner block), run the step, take the lock again",
+                        held.join("`, `")
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Whether E makes a `saman::lock` guard (written `saman::lock(..)`, or through the file's `use`).
+    fn makes_guard(&self, e: &Expr) -> bool {
+        let Expr::Call(c) = e else {
+            return false;
+        };
+        let Expr::Path(p) = &*c.func else {
+            return false;
+        };
+        self.aliases.resolve(&segments(&p.path)).iter().any(|full| {
+            full.len() >= 2
+                && full.last().is_some_and(|l| l == "lock")
+                && full.get(full.len() - 2).is_some_and(|s| s == "saman")
+        })
+    }
 
     /// `no-runtime-under-token`: NAME, a call that starts a runtime on this thread, in a function that takes the token.
     fn check_runtime_start(&mut self, span: Span, name: &str) {
@@ -1334,7 +1467,16 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         if pushed {
             self.token_fns.push(false);
         }
+        let mark = self.tokens.len();
+        for input in &c.inputs {
+            if let syn::Pat::Ident(name) = input
+                && is_token_name(&name.ident.to_string())
+            {
+                self.tokens.push(name.ident.to_string());
+            }
+        }
         visit::visit_expr_closure(self, c);
+        self.tokens.truncate(mark);
         if pushed {
             self.token_fns.pop();
         }
@@ -1349,7 +1491,10 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             Default::default()
         });
         self.token_fns.push(takes_token(&f.sig));
+        let mark = self.tokens.len();
+        self.tokens.extend(token_params(&f.sig));
         visit::visit_item_fn(self, f);
+        self.tokens.truncate(mark);
         self.token_fns.pop();
         self.observers.pop();
     }
@@ -1363,7 +1508,10 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             Default::default()
         });
         self.token_fns.push(takes_token(&f.sig));
+        let mark = self.tokens.len();
+        self.tokens.extend(token_params(&f.sig));
         visit::visit_impl_item_fn(self, f);
+        self.tokens.truncate(mark);
         self.token_fns.pop();
         self.observers.pop();
     }
