@@ -22,7 +22,7 @@ pub struct Unit {
 /// What the cleanup reads.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
-    /// `podman ps -a --format json` of the containers labelled with this hub (`linux::podman::leftovers` reads it).
+    /// `podman ps -a --format json` of the containers labelled with this hub (`linux::sweep::leftovers` reads it).
     pub containers: serde_json::Value,
     pub units: Vec<Unit>,
     /// Every attempt folder under the root, of any hub.
@@ -97,7 +97,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
         // a job whose slice is gone has no unit left to own its containers: they are orphans (design §5.7)
         .filter(|job| seen.slices.as_ref().is_none_or(|s| s.contains(job)))
         .collect();
-    let left = crate::linux::podman::leftovers(
+    let left = crate::linux::sweep::leftovers(
         &seen.containers,
         None,
         ("drgnx.runner", owner.hub_id),

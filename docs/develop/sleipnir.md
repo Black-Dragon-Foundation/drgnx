@@ -550,7 +550,11 @@ shape, not captured), whose `stats.cache_hits.counts` and `stats.cache_misses.co
 count it cannot find makes no stats; hits and misses both zero make none either (no cache was used).
 
 The tool keeps its counts in a server process that ends with the container, so the stats command runs in the stage's
-own container, after the stage's own command: `cachestats::wrap_argv` makes the argv `sh -c SCRIPT drgnx-stats ARGV…`.
+own container, after the stage's own command: `cachestats::attach` (the one place `launch` and the repository pack's
+own test, `every_stage_of_the_repos_own_pack_passes_the_runners_setup`, take it from) wraps the argv with
+`cachestats::wrap_argv`, which makes it `sh -c SCRIPT drgnx-stats ARGV…`, and adds the folder as an output. `podman::argv`
+takes `/drgnx-stats` as an output path besides `/outputs/…` and `/work/…`; any other refused path is the job's own fault
+(`Refusal::job`: `infra: pack`, never a strike), while a refusal caused by the runner's own state is `infra: setup`.
 The script runs the job (`"$@"`), keeps its exit code, runs the stats command (in `timeout 10` where the image has it)
 into `/drgnx-stats/cache-stats.json`, removes the file when the command failed, and exits with the job's code. The folder
 is `<attempt dir>/cache-stats`, an extra `OutputMount` of the plan (`serve::platform::linux`, `launch`); an artifact's
@@ -1361,7 +1365,7 @@ loop that answers pings and frames: a pass inline once kept a runner under load 
 runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). What it removes:
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
-  container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::podman::leftovers`, the sweep the
+  container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::sweep::leftovers`, the sweep the
   hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt counts as running only
   while its job slice `drgnx-runner-work-<id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`;
   when that can't be asked, the folders alone decide): a labelled container whose slice is gone is an orphan and goes.

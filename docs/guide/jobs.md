@@ -139,7 +139,9 @@ ratatoskr runner switch --jobs on|off                     # off: this machine ta
 Only your own connection changes them (an agent's session may not set one). The laptop keeps its 2 GiB for you in
 laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.
 
-With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. A job that you fixed to
+With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. That includes a light
+job of a project whose send mode is `heavy` (the default), which stays on this machine only while its jobs are on; the
+send mode `none` still keeps every job here, so a job of such a project waits for the switch. A job that you fixed to
 this machine (`jobs run --machine local`, a pack pinned here) waits and never starts: `jobs why J` says `local: this
 machine's jobs are switched off (`ratatoskr runner switch --jobs on`)`, and the job starts at the next try after you
 switch jobs on. `ratatoskr jobs` shows the machine as `jobs off`, and `status` and `doctor` list a `jobs-off` part.

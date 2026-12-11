@@ -4569,7 +4569,7 @@ command stays the hub's child. `Runner::open` re-attaches every folder without a
 job's (its meta names a `relay`): its relay died with the old hub, so the job's container is removed and the job
 recorded `infra` ("the hub restarted, and a networked job can't keep its relay"); a graceful stop ends the running
 ones the same way first (`Runner::end_networked`, "the hub stopped"). Then it sweeps: the containers labelled `drgnx.owner=<this hub's
-tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::linux::podman::leftovers`, shared with
+tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::linux::sweep::leftovers`, shared with
 the runners), and relay images (`localhost/drgnx-px:<tag>`) other than the current binary's. A sibling hub's
 containers carry its own tag and stay; unlabelled ones (made before the labels) are left. Every job but the editor's
 servers (a user's `no_timebox` job, up for days, started at once) goes through the queue ("Runners: the queue"), whose
@@ -5310,7 +5310,8 @@ splitter's (`Origin::Splitter`), 3 for an agent's `job_start`, 4 for a plan's or
 **A tick** (`Queue::tick(now)`, every 2 s on the hub's clock, at every start and on every link event): the detached
 attempts whose grace ended; then the queued jobs in `forseti`'s order (`effective_priorities`, `queue_order`, then
 `Drr::order` by project, weighted by `drgnx-runners-weight`); each placed by `forseti::pick_with` over this machine and every
-runner (trust, pin, features, state, the project's send mode, the `machines` cell). `Pick::Local` asks the local
+runner (trust, pin, features, state, the project's send mode, the `machines` cell; `heavy` is read as `all` while this
+machine's jobs are switched off, `SendMode::forseti`). `Pick::Local` asks the local
 runner's admission: admitted, the job starts (`Ticked.starts`; the job layer holds a `Slot` until it ends, and dropping
 it frees the room); refused, the pick is made again without this machine, so the job may still go to a runner.
 `Pick::Runner` offers it there (a new attempt, a random nonce, `Placed` into the attempt state machine, an `offer`
