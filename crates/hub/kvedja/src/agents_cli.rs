@@ -475,7 +475,7 @@ fn handle(
 ) -> villa::Result<Done> {
     let socket = runstav::paths::socket_path(b, env);
     let ctl = crate::control::client::ctl_of(&socket);
-    let mut alive = || crate::client::watchdog_holds(b, &ctl, HOOK_SLICE);
+    let mut alive = || crate::client::hub_listens(b, &ctl);
     let client = {
         let mut wait = Wait::While {
             slice: HOOK_SLICE,

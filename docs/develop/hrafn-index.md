@@ -103,6 +103,10 @@ that it lags. When the code store's reading is `saturated` (fresh) and tier 1 is
 pass that waits), the answer's lag carries `store-busy` (`LagWhy::StoreBusy`) with the owed files. The pressure of each
 store file also goes out on the change bus as `store-pressure/<folder>/<file>`; see [bus.md](bus.md).
 
+**Grammars and the answer.** A hub whose built-in packs are not built (`ratatoskr packs sync --builtin`) reads their
+files as text, so `symbols`, `outline`, `map` and `usages` find no definitions in them. Such an answer is never `exact`:
+its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names the packs whose grammar is missing.
+
 ## The read pool and one version per query
 
 A planned read (`CodeStore::snapshot_planned`) runs on a read-only connection of a small pool (`reads.rs`,

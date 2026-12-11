@@ -149,7 +149,8 @@ pub struct QueryView {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryViewLag {
-    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.
+    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or
+    /// `no-grammar` (the packs whose grammar is not built are the `files`).
     pub why: String,
     /// The first paths it concerns (none where they are not known).
     pub files: Vec<String>,
@@ -201,6 +202,7 @@ impl QueryViewLag {
             "base-pass" => "the base's pass has not ended, the last pass answered",
             "store-busy" => "the store's disk is saturated, so tier 1 is behind",
             "owed" => "saved files not parsed yet",
+            "no-grammar" => "these packs' grammars are not built, their files read as text",
             "budget" => "files changed since the last pass and not read in time",
             other => other,
         };
@@ -2493,5 +2495,13 @@ mod tests {
                 .line()
                 .ends_with("; lags: git is writing the index, the last pass answered"),
         );
+        let packs = QueryViewLag {
+            why: "no-grammar".into(),
+            files: vec!["go".into(), "rust".into()],
+            more: 0,
+        };
+        assert!(view_of(None, vec![packs]).line().ends_with(
+            "; lags: these packs' grammars are not built, their files read as text: go, rust"
+        ));
     }
 }

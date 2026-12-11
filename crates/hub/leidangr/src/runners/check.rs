@@ -753,10 +753,25 @@ fn preset_and_caches(
     found: &Found,
     e: &Entry,
     canon: &Canon,
-) -> villa::Result<(Option<vordr::preset::Preset>, Vec<CacheSpec>)> {
-    let preset = match &e.preset {
-        Some(_) => Some(vordr::preset::resolve(&found.pack, e, canon.clone())?.preset),
-        None => None,
+) -> villa::Result<(
+    Option<vordr::preset::Preset>,
+    Vec<CacheSpec>,
+    Option<String>,
+)> {
+    // the preset's report, unless the stage's parser is `exit`: the exit code decides there, and a report that the stage
+    // never writes would only be said as missing
+    let (preset, report) = match &e.preset {
+        Some(_) => {
+            let r = vordr::preset::resolve(&found.pack, e, canon.clone())?;
+            let report = r
+                .parser
+                .as_deref()
+                .is_some_and(|p| p != "exit")
+                .then(|| r.preset.results.report.clone())
+                .flatten();
+            (Some(r.preset), report)
+        }
+        None => (None, None),
     };
     let mut caches = caches_of(canon);
     for c in caches.iter_mut().filter(|c| c.size_env.is_none()) {
@@ -765,7 +780,7 @@ fn preset_and_caches(
             .and_then(|p| p.caches.iter().find(|d| d.name == c.name))
             .and_then(|d| d.size_env.clone());
     }
-    Ok((preset, caches))
+    Ok((preset, caches, report))
 }
 
 fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
@@ -868,7 +883,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     };
     // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
     // where the stage wrote it) go to the runner with the job
-    let (preset, caches) = preset_and_caches(found, &e, &canon)?;
+    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
     // the stage's own `unit-mib`, else its preset's (a rustc of the `cargo` preset peaks near 2.5 GiB)
     let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
     let mut derived = Derived {
@@ -877,7 +892,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .map(|p| p.outputs.clone())
             .unwrap_or_default(),
         unpooled: !e.outputs_pool,
-        report: preset.and_then(|p| p.results.report),
+        report,
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
         caches,
         expand: true,
@@ -2154,7 +2169,7 @@ run = ["true"]
             let mut with_stats = 0;
             for e in f.pack.stages.iter().filter(|e| !e.host) {
                 let canon = f.pack.resolve(&e.name).unwrap();
-                let (preset, caches) = preset_and_caches(&f, e, &canon).unwrap();
+                let (preset, caches, _) = preset_and_caches(&f, e, &canon).unwrap();
                 let mut outputs: Vec<OutputMount> = preset
                     .map(|p| p.outputs)
                     .unwrap_or_default()
@@ -2207,6 +2222,65 @@ run = ["true"]
                 }
             }
             assert!(with_stats > 0, "no stage of the pack has a stats command");
+        })
+        .unwrap();
+    }
+
+    /// [D] (the switch proof run of 2026-12-11: conformance ran without the pack grammars that nextest got, and `deny` got
+    /// a flag that cargo-deny 0.20 no longer has, and a report it never writes) each stage of the repository's own pack
+    /// has the inputs and the arguments that its command needs:
+    /// - a stage that runs the hub's search rows (`nextest`, `conformance`) uses the `hub-grammars` and `test-models`
+    ///   artifacts, reads the grammars' variables from the one script (`test/packs/hub-grammars.sh`) and names the
+    ///   artifact's folder to it;
+    /// - the `deny` stage's command is `cargo deny` with the flags of the version the image pins, and its job reads no
+    ///   report (the exit code decides);
+    /// - the `hub-grammars` artifact, a compile of the hub, has the compiler cache and the tarballs the build script reads.
+    #[test]
+    fn every_stage_of_the_repos_own_pack_has_the_inputs_and_arguments_its_command_needs() {
+        saman::entry(|b| {
+            let text = include_str!("../../../../../.drgnx/jobs.toml").to_string();
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let stage = |n: &str| f.pack.stages.iter().find(|s| s.name == n).unwrap();
+            let runs = |n: &str| strs(&f.pack.resolve(n).unwrap(), "run");
+            for n in ["nextest", "conformance"] {
+                let uses: Vec<&str> = stage(n).uses.iter().map(|u| u.artifact.as_str()).collect();
+                for a in ["hub-grammars", "test-models"] {
+                    assert!(uses.contains(&a), "stage {n} does not use `{a}`: {uses:?}");
+                }
+                let run = runs(n);
+                assert!(
+                    run.iter().any(|a| a.contains("test/packs/hub-grammars.sh"))
+                        && run.iter().any(|a| a == "{art:hub-grammars}"),
+                    "stage {n} does not read the grammars' variables: {run:?}"
+                );
+            }
+            // cargo-deny 0.20: the flags before `check` are the global ones; `check` takes no `--disable-fetch`
+            let deny = runs("deny").join(" ");
+            assert!(
+                deny.contains("cargo deny --locked --offline check"),
+                "{deny}"
+            );
+            assert!(!deny.contains("--disable-fetch"), "{deny}");
+            let (_, _, report) =
+                preset_and_caches(&f, stage("deny"), &f.pack.resolve("deny").unwrap()).unwrap();
+            assert_eq!(report, None, "the deny stage reads no report");
+            let (_, _, report) =
+                preset_and_caches(&f, stage("nextest"), &f.pack.resolve("nextest").unwrap())
+                    .unwrap();
+            assert_eq!(report.as_deref(), Some("target/nextest/ci/junit.xml"));
+            // `hub-grammars` runs `cargo run -p ratatoskr`: the hub's build script needs the tarballs
+            let g = f
+                .pack
+                .artifacts
+                .iter()
+                .find(|a| a.name == "hub-grammars")
+                .unwrap();
+            let uses: Vec<&str> = g.uses.iter().map(|u| u.artifact.as_str()).collect();
+            assert!(uses.contains(&"ghostty-vt-tarballs"), "{uses:?}");
+            let canon = f.pack.resolve("hub-grammars").unwrap();
+            assert!(caches_of(&canon).iter().any(|c| c.name == "sccache"));
         })
         .unwrap();
     }

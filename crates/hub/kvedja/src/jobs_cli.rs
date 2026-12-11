@@ -33,7 +33,7 @@ use runstav::paths::Env;
 use serde_json::{Value, json};
 
 use crate::cli::ENSURE_TIMEOUT;
-use crate::client::{Client, Patient, Wait, watchdog_holds};
+use crate::client::{Client, Patient, Wait, hub_listens};
 use leidangr::runners::check;
 use leidangr::runners::green::{self, Green};
 
@@ -1371,7 +1371,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     // every wait on the hub is for as long as its watchdog holds it alive (the control socket's `health`), never a deadline
     let socket = runstav::paths::socket_path(b, env);
     let ctl = crate::control::client::ctl_of(&socket);
-    let mut alive = || watchdog_holds(b, &ctl, SLICE);
+    let mut alive = || hub_listens(b, &ctl);
     let connected = {
         let mut wait = Wait::While {
             slice: SLICE,

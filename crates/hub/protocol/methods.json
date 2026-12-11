@@ -51416,7 +51416,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or\n`no-grammar` (the packs whose grammar is not built are the `files`).",
                 "type": "string"
               }
             },
@@ -51780,7 +51780,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or\n`no-grammar` (the packs whose grammar is not built are the `files`).",
                 "type": "string"
               }
             },
@@ -52521,7 +52521,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or\n`no-grammar` (the packs whose grammar is not built are the `files`).",
                 "type": "string"
               }
             },
@@ -55009,7 +55009,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or\n`no-grammar` (the packs whose grammar is not built are the `files`).",
                 "type": "string"
               }
             },
@@ -55364,7 +55364,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or\n`no-grammar` (the packs whose grammar is not built are the `files`).",
                 "type": "string"
               }
             },

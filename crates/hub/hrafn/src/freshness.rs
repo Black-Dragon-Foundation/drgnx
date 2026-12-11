@@ -26,6 +26,9 @@ pub enum LagWhy {
     /// Tier 1 is behind (a pass is due, a save is owed) and the store thread says its disk is saturated
     /// (`urdr::pressure`): the pass goes on, and the rows come when the disk can take them.
     StoreBusy,
+    /// A built-in pack's grammar is not built in this hub: the files of its language read as text, so a structural answer
+    /// (symbols, outline, map, usages) has no definitions from them. The paths of the lag are the packs.
+    NoGrammar,
 }
 
 impl LagWhy {
@@ -40,6 +43,7 @@ impl LagWhy {
             LagWhy::Owed => "owed",
             LagWhy::Budget => "budget",
             LagWhy::StoreBusy => "store-busy",
+            LagWhy::NoGrammar => "no-grammar",
         }
     }
 }
@@ -63,6 +67,17 @@ impl Lagging {
             files: Vec::new(),
             more: 0,
         }
+    }
+
+    /// The lag of the built-in packs of SET whose grammar is not built, named by pack; none when every grammar is built.
+    pub fn no_grammar(set: &crate::chunk::ParserSet) -> Option<Lagging> {
+        let packs: Vec<String> = set
+            .packs()
+            .into_iter()
+            .filter(|(_, built)| built.is_err())
+            .map(|(pack, _)| pack.to_string())
+            .collect();
+        (!packs.is_empty()).then(|| Lagging::with_files(LagWhy::NoGrammar, packs))
     }
 
     /// A lag of FILES, sorted: the first [`LAG_FILES`] named, the rest counted.
@@ -93,5 +108,26 @@ impl Freshness {
     /// Whether the answer is exact.
     pub fn exact(&self) -> bool {
         self.lags.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [D] (the switch proof run of 2026-12-11: a symbols answer from a hub with no grammars said `exact`) a parser set
+    /// whose grammars are not built is a lag that names the packs, and its wire name is `no-grammar`
+    #[test]
+    fn a_set_with_no_grammars_lags_by_name() {
+        let lag = Lagging::no_grammar(&crate::chunk::ParserSet::text_only())
+            .expect("a text-only set has no grammar");
+        assert_eq!(lag.why, LagWhy::NoGrammar);
+        assert_eq!(lag.why.as_str(), "no-grammar");
+        assert!(lag.files.iter().any(|p| p == "rust"), "{lag:?}");
+        let f = Freshness {
+            lags: vec![lag],
+            ..Freshness::default()
+        };
+        assert!(!f.exact());
     }
 }

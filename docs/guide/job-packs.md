@@ -129,7 +129,8 @@ the build-output folders the tool writes (`[outputs.NAME]`: its `path`, how a bo
 its caches (`[caches.NAME]`: `kind`, `env`, and `size-env`, the variable that sets the tool's own size limit, such as
 `SCCACHE_CACHE_SIZE`: the runner sets it to the cache's share, in MiB), where `{jobs}` goes (`jobs-env`, `jobs-flag`), how its units are listed and selected
 (`[units]`) and how its results are read (`[results]`). A stage's own fields win over its preset's, field by field, and
-the resolved preset is part of the stage's key: a change to a preset is a change to the key. A stage that names no
+the resolved preset is part of the stage's key: a change to a preset is a change to the key. A stage whose `parser` is
+`exit` reads no report of its preset: the exit code decides, so the report is not looked for. A stage that names no
 preset uses `plain`, which adds nothing.
 
 Built in (one file each, shipped with the hub):
