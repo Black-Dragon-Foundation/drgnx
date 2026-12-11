@@ -413,7 +413,7 @@ pub mod keychain {
     impl KeyStore for Keychain {
         fn key(&self, create: bool) -> BoxFut<'_, Result<Key, Unavailable>> {
             Box::pin(async move {
-                crate::clock::blocking(move || blocking(create))
+                crate::clock::blocking(move |_b| blocking(create))
                     .await
                     .map_err(|e| Unavailable::Failed(e.to_string()))?
             })

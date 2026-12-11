@@ -238,7 +238,7 @@ pub fn scope_leader(b: &saman::Blocking, id: &str) -> Option<(i32, u64)> {
 
 /// See the Linux one: no scope elsewhere.
 #[cfg(not(target_os = "linux"))]
-pub fn scope_leader(_id: &str) -> Option<(i32, u64)> {
+pub fn scope_leader(_b: &saman::Blocking, _id: &str) -> Option<(i32, u64)> {
     None
 }
 

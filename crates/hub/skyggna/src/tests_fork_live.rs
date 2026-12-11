@@ -1232,10 +1232,12 @@ fn mac_forks_keep_to_their_port_block() {
                 fixture("stock.js", JS, js_config, (3, 7, 9), |i| {
                     ((i * 7) % 13).to_string()
                 })
+                .await
             } else {
                 fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
                     ((i * 7) % 13).to_string()
                 })
+                .await
             };
             let done = Arc::new(AtomicBool::new(false));
             let sweep = {

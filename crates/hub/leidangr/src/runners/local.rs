@@ -287,7 +287,7 @@ impl LocalRunner {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _only_when_used_elsewhere = &self.sys_root;
+            let _only_when_used_elsewhere = (b, &self.sys_root);
             true
         }
     }
@@ -377,7 +377,10 @@ impl LocalRunner {
             Admission::Fixed(_) => (None, None),
         };
         #[cfg(not(target_os = "linux"))]
-        let missing: Option<ProbeDown> = None;
+        let missing: Option<ProbeDown> = {
+            let _only_when_used_elsewhere = b;
+            None
+        };
         LocalRunner {
             admission,
             #[cfg(target_os = "linux")]
@@ -423,7 +426,7 @@ impl LocalRunner {
             *state = next;
             return ids;
         }
-        let _only_when_used_elsewhere = (&running, &last, &now, &self.ladder_state);
+        let _only_when_used_elsewhere = (b, &running, &last, &now, &self.ladder_state);
         vec![]
     }
 
@@ -474,7 +477,7 @@ impl LocalRunner {
         {
             return m.psi.io_full10;
         }
-        let _only_when_used_elsewhere = &now;
+        let _only_when_used_elsewhere = (b, &now);
         0.0
     }
 
@@ -493,6 +496,8 @@ impl LocalRunner {
             return Limits::for_profile(Profile::Workstation, 0, cpus.len() as u32).cores_usable
                 as usize;
         }
+        #[cfg(not(target_os = "linux"))]
+        let _only_when_used_elsewhere = b;
         FIXED_SLOTS as usize
     }
 
@@ -647,7 +652,7 @@ impl LocalRunner {
             let b = forseti::budget(&m, &limits);
             return Some((m, b));
         }
-        let _only_when_used_elsewhere = (&running, &last, &now);
+        let _only_when_used_elsewhere = (b2, &running, &last, &now);
         None
     }
 
@@ -671,7 +676,7 @@ impl LocalRunner {
             let out = ladder_on(&state, &m, &limits, &self.sizing, now).2;
             return Some((state, out));
         }
-        let _only_when_used_elsewhere = (&running, &last, &now);
+        let _only_when_used_elsewhere = (b, &running, &last, &now);
         None
     }
 
@@ -692,7 +697,7 @@ impl LocalRunner {
             tracing::debug!("runners: job {id}'s reservation: {e}");
         }
         #[cfg(not(target_os = "linux"))]
-        let _only_when_used_elsewhere = &id;
+        let _only_when_used_elsewhere = (b, &id);
     }
 }
 

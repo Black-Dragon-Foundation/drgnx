@@ -28,7 +28,7 @@ pub fn on_battery(b: &saman::Blocking, root: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         if root != Path::new(SYS) {
-            return sysfs_on_battery(root);
+            return sysfs_on_battery(b, root);
         }
         crate::proc::Command::new("pmset")
             .args(["-g", "ps"])
