@@ -137,9 +137,7 @@ async fn filled(p: &Project, e: &LocalEngine, limit: Duration) -> Duration {
         );
         // a published status (a batch filled, a state) is the next look; the timeout bounds a failure only, and the
         // assert above reports it at the next turn
-        if stund::timeout(left, rx.changed()).await.is_err() {
-            continue;
-        }
+        drop(stund::timeout(left, rx.changed()).await);
     }
 }
 

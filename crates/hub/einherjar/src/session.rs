@@ -2279,12 +2279,13 @@ async fn rekey_then<T>(
     first()
 }
 
-/// Waits up to WITHIN for OLD's turn to end, on the session's own changes (LIFE): true when none runs.
+/// Waits up to WITHIN for OLD's turn to end, on the session's own changes (LIFE): `Elapsed` when we stopped waiting
+/// (the turn may still run; the caller asks it to stop).
 async fn turn_ends(
     old: &Session,
     life: &mut tokio::sync::watch::Receiver<u64>,
     within: Duration,
-) -> bool {
+) -> Result<(), stund::Elapsed> {
     crate::clock::timeout(within, async {
         while old.status() == SessionStatus::Busy {
             if life.changed().await.is_err() {
@@ -2293,7 +2294,6 @@ async fn turn_ends(
         }
     })
     .await
-    .is_ok()
 }
 
 /// Session ID continues on PROFILE (Task 26): the old one stops after the tool running now, a new one starts in the
@@ -2319,9 +2319,12 @@ pub async fn move_session(
     hub.cancel_after_tool(id, HoldSource::Move)?;
     // (waiting on the session's own changes, not looking again on a timer)
     let mut life = old.cell().watch();
-    if !turn_ends(&old, &mut life, MOVE_WAIT).await {
+    if turn_ends(&old, &mut life, MOVE_WAIT).await.is_err() {
         old.stop_turn();
-        if !turn_ends(&old, &mut life, Duration::from_millis(500)).await {
+        if turn_ends(&old, &mut life, Duration::from_millis(500))
+            .await
+            .is_err()
+        {
             tracing::debug!(id, "the stopped turn is still ending");
         }
     }

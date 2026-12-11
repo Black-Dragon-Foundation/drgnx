@@ -629,7 +629,7 @@ fn a_wait_for_an_exit_that_never_comes_ends_at_its_bound_on_the_virtual_clock() 
             exited_within(&mut rx, END_WITHIN).await
         });
         crate::clock::advance(END_WITHIN).await;
-        assert_eq!(waiting.await.unwrap(), None);
+        assert_eq!(waiting.await.unwrap(), Err(stund::Elapsed));
         let (tx, mut rx) = watch::channel(None::<Exit>);
         let exit = Exit {
             code: Some(0),
@@ -637,7 +637,7 @@ fn a_wait_for_an_exit_that_never_comes_ends_at_its_bound_on_the_virtual_clock() 
             stderr: String::new(),
         };
         tx.send(Some(exit.clone())).unwrap();
-        assert_eq!(exited_within(&mut rx, END_WITHIN).await, Some(exit));
+        assert_eq!(exited_within(&mut rx, END_WITHIN).await, Ok(exit));
     });
 }
 

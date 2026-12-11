@@ -83,7 +83,7 @@ impl JobKeys {
         if !self.names.iter().any(|n| n == name) {
             return Zeroizing::new(keyline::not_listed(name));
         }
-        let Some(value) = self.keys.wait_for(name, self.wait).await else {
+        let Ok(value) = self.keys.wait_for(name, self.wait).await else {
             // recorded first: by the time drgnx-key exits 75, the result reads it
             self.not_delivered(name).await;
             return Zeroizing::new(keyline::TIMEOUT.to_vec());

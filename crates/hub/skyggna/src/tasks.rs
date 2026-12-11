@@ -540,17 +540,18 @@ async fn watch(s: &Step, bg: &Background, env: &[(OsString, OsString)]) -> villa
                 "rustix::process::kill_process_group",
             );
         }
-        if crate::clock::timeout(STOP_GRACE, child.wait())
-            .await
-            .is_err()
-        {
-            if let Some(g) = group {
-                annall::done(
-                    rustix::process::kill_process_group(g, rustix::process::Signal::KILL),
-                    "rustix::process::kill_process_group",
-                );
+        match crate::clock::timeout(STOP_GRACE, child.wait()).await {
+            Ok(_) => {}
+            // we stopped waiting for the term to take: the group is killed
+            Err(stund::Elapsed) => {
+                if let Some(g) = group {
+                    annall::done(
+                        rustix::process::kill_process_group(g, rustix::process::Signal::KILL),
+                        "rustix::process::kill_process_group",
+                    );
+                }
+                annall::done(child.wait().await, "tasks");
             }
-            annall::done(child.wait().await, "tasks");
         }
     });
     Ok(Watch {

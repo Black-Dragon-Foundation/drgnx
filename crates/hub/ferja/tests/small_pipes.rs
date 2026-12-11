@@ -402,12 +402,13 @@ async fn saturate(px: Px) {
             j.await.expect("a stream's job");
         }
     };
-    if timeout(HANG, all).await.is_err() {
-        panic!(
+    match timeout(HANG, all).await {
+        Ok(()) => {}
+        Err(_) => panic!(
             "a hang: {} of streams 49–64 finished; the owner's log: {}",
             done.load(Ordering::SeqCst),
             String::from_utf8_lossy(&owner_log.take())
-        );
+        ),
     }
     assert!(!owner_end.is_finished(), "the owner's channel is still up");
     if let Some(e) = &shell_end {

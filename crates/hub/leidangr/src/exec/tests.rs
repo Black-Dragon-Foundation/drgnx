@@ -1819,11 +1819,14 @@ fn a_graceful_stop_ends_networked_jobs() {
                     Box::pin(async move {
                         saman::delivered(tx.send(id.clone()), "test: a launch is held");
                         // a release that never comes lets the launch go on at the bound: the test's own waits name the side
-                        if stund::real::timeout(BOUND, go.wait_for(|g| *g))
-                            .await
-                            .is_err()
-                        {
-                            tracing::warn!(job = id, "test: the held launch was never released");
+                        match stund::real::timeout(BOUND, go.wait_for(|g| *g)).await {
+                            Ok(_) => {}
+                            Err(stund::Elapsed) => {
+                                tracing::warn!(
+                                    job = id,
+                                    "test: the held launch was never released"
+                                );
+                            }
                         }
                     })
                 })),

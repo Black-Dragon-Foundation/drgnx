@@ -1909,12 +1909,12 @@ mod tests {
             // shutdown: answered, then the hub is asked to stop
             let stop = f.stopped();
             tokio::pin!(stop);
-            assert!(
-                stund::real::timeout(Duration::from_millis(50), &mut stop)
-                    .await
-                    .is_err(),
-                "nothing asked to stop yet"
-            );
+            // one look at the stop, not a wait that ends by a clock: the answers above came before any stop was asked
+            let pending = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(stop.as_mut(), cx).is_pending())
+            })
+            .await;
+            assert!(pending, "nothing asked to stop yet");
             f.line(&mut s, &out, r#"{"id":4,"method":"shutdown"}"#)
                 .await;
             assert_eq!(answers(&out), vec![json!({"id": 4, "result": true})]);

@@ -186,11 +186,9 @@ async fn run(
                 }
                 None
             })
-            .await
-            .ok()
-            .flatten();
+            .await;
             match exit {
-                Some((code, signal, stderr)) => {
+                Ok(Some((code, signal, stderr))) => {
                     let status = match (code, signal) {
                         (Some(c), _) => format!("exit {c}"),
                         (None, Some(s)) => format!("signal {s}"),
@@ -201,7 +199,8 @@ async fn run(
                         tail_of(&stderr),
                     )
                 }
-                None => failed(e.to_string(), None),
+                // no exit seen (the events ended, or we stopped waiting): the error that ended the probe is what is told
+                Ok(None) | Err(_) => failed(e.to_string(), None),
             }
         }
     };
