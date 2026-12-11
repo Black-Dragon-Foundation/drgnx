@@ -194,7 +194,10 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
     }
     let socket = runstav::paths::socket_path(b, &hub_env);
     for _ in 0..START_TRIES {
-        if client::ping(b, &socket, Duration::from_millis(500)).is_some() {
+        if client::ping(b, &socket, Duration::from_millis(500))
+            .pid()
+            .is_some()
+        {
             annall::out_line(&format!(
                 "recording {name}: run {}, hub root {}",
                 run.display(),
@@ -225,7 +228,9 @@ pub(super) fn stop(b: &saman::Blocking, env: &Env, name: &str) -> i32 {
     };
     let socket = runstav::paths::socket_path(b, &hub_env);
     // a hub that is not answering now was killed (or never ran): the run is what its streams hold
-    let answered = client::ping(b, &socket, Duration::from_secs(2)).is_some();
+    let answered = client::ping(b, &socket, Duration::from_secs(2))
+        .pid()
+        .is_some();
     let spend = answered
         .then(|| {
             Client::user_at(b, &socket, Duration::from_secs(5))

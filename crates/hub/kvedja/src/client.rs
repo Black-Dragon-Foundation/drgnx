@@ -25,21 +25,24 @@ pub struct Client {
 /// The longest line read back (a `status` is small; this bounds a hub that never ends a line).
 const MAX_LINE: u64 = 1 << 20;
 
-pub(crate) fn read_line(
-    r: &mut BufReader<UnixStream>,
-    deadline: Instant,
-) -> Result<String, String> {
+/// The sentence of a wait that ran out: we stopped waiting, and nothing is said of the hub.
+const GAVE_UP: &str = "Gave up waiting for the hub's answer.";
+
+/// The next line of R, waited for until DEADLINE. The errors are typed: [`villa::Kind::Timeout`] when the wait ran out (the
+/// hub may be busy, and is not judged by that), [`villa::Kind::Unavailable`] when the hub closed the connection (the
+/// kernel's word that it is gone), [`villa::Kind::Io`] for a failed read.
+pub(crate) fn read_line(r: &mut BufReader<UnixStream>, deadline: Instant) -> villa::Result<String> {
     use std::io::Read;
     let left = deadline.saturating_duration_since(eykt::clock::real_now());
     if left.is_zero() {
-        return Err("no answer in time".into());
+        return Err(villa::Error::timeout(GAVE_UP));
     }
     r.get_ref()
         .set_read_timeout(Some(left))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| villa::Error::io(e.to_string()))?;
     let mut line = String::new();
     match r.by_ref().take(MAX_LINE).read_line(&mut line) {
-        Ok(0) => Err("the hub closed the connection".into()),
+        Ok(0) => Err(villa::Error::unavailable("the hub closed the connection")),
         Ok(_) => Ok(line),
         Err(e)
             if matches!(
@@ -47,9 +50,43 @@ pub(crate) fn read_line(
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
             ) =>
         {
-            Err("no answer in time".into())
+            Err(villa::Error::timeout(GAVE_UP))
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(villa::Error::io(e.to_string())),
+    }
+}
+
+/// How a call waits for its answer: until a deadline, or for as long as the hub is seen alive.
+pub enum Wait<'a> {
+    /// Until DEADLINE, then [`villa::Kind::Timeout`].
+    Until(Instant),
+    /// In slices of SLICE: after each slice with no line, ALIVE says whether the hub still holds (read from its
+    /// watchdog, never from the slice): true waits one more, false ends the call as [`villa::Kind::Unavailable`]. The
+    /// connection's own end (the hub gone) ends the call at once, whatever ALIVE says.
+    While {
+        slice: Duration,
+        alive: &'a mut dyn FnMut() -> bool,
+    },
+}
+
+impl Wait<'_> {
+    /// The next line of R.
+    fn line(&mut self, r: &mut BufReader<UnixStream>) -> villa::Result<String> {
+        match self {
+            Wait::Until(deadline) => read_line(r, *deadline),
+            Wait::While { slice, alive } => loop {
+                match read_line(r, eykt::clock::real_now() + *slice) {
+                    Err(e) if e.kind() == villa::Kind::Timeout => {
+                        if !alive() {
+                            return Err(villa::Error::unavailable(
+                                "the hub does not answer and its watchdog does not hold it alive",
+                            ));
+                        }
+                    }
+                    other => return other,
+                }
+            },
+        }
     }
 }
 
@@ -87,22 +124,54 @@ pub fn connect(b: &saman::Blocking, socket: &Path, within: Duration) -> villa::R
     Ok(s)
 }
 
-/// Does a hub answer `ping` on SOCKET?  Its pid.  (A v1 hub sends its challenge first; a v0 hub answers at once.)
-pub fn ping(b: &saman::Blocking, socket: &Path, within: Duration) -> Option<u32> {
+/// What a `ping` came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ping {
+    /// A hub answered: its pid.
+    Answered(u32),
+    /// Something listens and took the line, but no answer came in time: a busy hub looks like this, and it is not
+    /// judged down by it (read the lock's holder or the control socket's watchdog for that).
+    Silent,
+    /// No socket to connect to, a connection that ended, or an answer that is not a ping's: no hub serves here.
+    Absent,
+}
+
+impl Ping {
+    /// The pid of the hub that answered.
+    pub fn pid(self) -> Option<u32> {
+        match self {
+            Ping::Answered(pid) => Some(pid),
+            Ping::Silent | Ping::Absent => None,
+        }
+    }
+}
+
+/// Does a hub answer `ping` on SOCKET?  (A v1 hub sends its challenge first; a v0 hub answers at once.)
+pub fn ping(b: &saman::Blocking, socket: &Path, within: Duration) -> Ping {
     let deadline = eykt::clock::real_now() + within;
-    let mut s = connect(b, socket, within).ok()?;
-    s.write_all(b"{\"id\":0,\"method\":\"ping\"}\n").ok()?;
+    let Ok(mut s) = connect(b, socket, within) else {
+        return Ping::Absent;
+    };
+    if s.write_all(b"{\"id\":0,\"method\":\"ping\"}\n").is_err() {
+        return Ping::Absent;
+    }
     let mut r = BufReader::new(s);
     for _ in 0..4 {
-        let line = read_line(&mut r, deadline).ok()?;
-        let v: Value = serde_json::from_str(&line).ok()?;
+        let line = match read_line(&mut r, deadline) {
+            Ok(line) => line,
+            Err(e) if e.kind() == villa::Kind::Timeout => return Ping::Silent,
+            Err(_) => return Ping::Absent,
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            return Ping::Absent;
+        };
         if v["id"] == 0
             && let Some(pid) = v["result"]["pid"].as_u64()
         {
-            return u32::try_from(pid).ok();
+            return u32::try_from(pid).map_or(Ping::Absent, Ping::Answered);
         }
     }
-    None
+    Ping::Silent
 }
 
 /// A v0 line to a Lisp hub, which serves it without a hello: METHOD with no params.  Whether it answered.  The
@@ -133,20 +202,30 @@ impl Client {
     }
 
     pub fn user_at(b: &saman::Blocking, socket: &Path, within: Duration) -> villa::Result<Client> {
-        let deadline = eykt::clock::real_now() + within;
+        let mut wait = Wait::Until(eykt::clock::real_now() + within);
+        Client::user_waiting(b, socket, within, &mut wait)
+    }
+
+    /// A user connection to the hub at SOCKET: connected within CONNECT_WITHIN, the challenge and the hello waited for as
+    /// WAIT says.
+    pub fn user_waiting(
+        b: &saman::Blocking,
+        socket: &Path,
+        connect_within: Duration,
+        wait: &mut Wait<'_>,
+    ) -> villa::Result<Client> {
         let cap_file: PathBuf = paths::cap_path(socket);
         let dir = trusted(b, socket)?;
         let cap = paths::open_in_trusted(b, &dir, name_of(&cap_file))
             .and_then(|f| Cap::read_from(f, &cap_file))
             .map_err(|e| villa::Error::invalid(format!("cap {}: {e}", cap_file.display())))?;
         let stream =
-            connect(b, socket, within).map_err(|e| villa::Error::invalid(e.to_string()))?;
+            connect(b, socket, connect_within).map_err(|e| villa::Error::invalid(e.to_string()))?;
         let writer = stream.try_clone()?;
         let mut reader = BufReader::new(stream);
         // the challenge is the first line
         let hub_nonce = loop {
-            let line = read_line(&mut reader, deadline)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let line = wait.line(&mut reader)?;
             let v: Value =
                 serde_json::from_str(&line).map_err(|e| villa::Error::invalid(e.to_string()))?;
             if v["event"] == "challenge" {
@@ -167,11 +246,7 @@ impl Client {
             "nonce": mine,
             "proof": proof::client_proof(&cap, &hub_nonce, &mine),
         });
-        let reply = c.call(
-            "hello",
-            hello,
-            deadline.saturating_duration_since(eykt::clock::real_now()),
-        )?;
+        let reply = c.call_waiting("hello", hello, wait, &mut |_, _| {})?;
         let theirs = reply["proof"].as_str().unwrap_or_default();
         if !proof::verify(&proof::hub_proof(&cap, &mine, &hub_nonce), theirs) {
             return Err(villa::Error::invalid(
@@ -194,8 +269,9 @@ impl Client {
         loop {
             let text = match read_line(&mut self.reader, deadline) {
                 Ok(t) => t,
-                Err(e) if e == "no answer in time" => return Ok(None),
-                Err(e) => return Err(villa::Error::io(e)),
+                // no event came while we waited: that is all it says
+                Err(e) if e.kind() == villa::Kind::Timeout => return Ok(None),
+                Err(e) => return Err(e),
             };
             let v: Value =
                 serde_json::from_str(&text).map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -218,7 +294,18 @@ impl Client {
         within: Duration,
         keep: &mut dyn FnMut(String, Value),
     ) -> villa::Result<Value> {
-        let deadline = eykt::clock::real_now() + within;
+        let mut wait = Wait::Until(eykt::clock::real_now() + within);
+        self.call_waiting(method, params, &mut wait, keep)
+    }
+
+    /// [`Client::call_keeping`], waited for as WAIT says.
+    pub fn call_waiting(
+        &mut self,
+        method: &str,
+        params: Value,
+        wait: &mut Wait<'_>,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Value> {
         let id = self.next;
         self.next += 1;
         let line = json!({"id": id, "method": method, "params": params}).to_string();
@@ -226,8 +313,7 @@ impl Client {
             .write_all(format!("{line}\n").as_bytes())
             .map_err(|e| villa::Error::io(e.to_string()))?;
         loop {
-            let text = read_line(&mut self.reader, deadline)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let text = wait.line(&mut self.reader)?;
             let v: Value =
                 serde_json::from_str(&text).map_err(|e| villa::Error::invalid(e.to_string()))?;
             if v["id"] != id {
@@ -259,6 +345,16 @@ mod tests {
         b: &saman::Blocking,
         dir: &Path,
         proof: Option<&'static str>,
+    ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        stub_late(b, dir, proof, Duration::ZERO)
+    }
+
+    /// [`stub`] whose answers to every method but `hello` come DELAY late: a busy hub.
+    fn stub_late(
+        b: &saman::Blocking,
+        dir: &Path,
+        proof: Option<&'static str>,
+        delay: Duration,
     ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
@@ -294,7 +390,10 @@ mod tests {
                                 let p = proof.map_or(right, str::to_string);
                                 json!({"id": v["id"], "result": {"class": "user", "proof": p}})
                             }
-                            _ => json!({"id": v["id"], "result": {"pid": 7}}),
+                            _ => {
+                                stund::real::sleep_blocking(delay);
+                                json!({"id": v["id"], "result": {"pid": 7}})
+                            }
                         };
                         annall::done(writeln!(w, "{answer}"), "writeln");
                     }
@@ -304,6 +403,111 @@ mod tests {
         })
         .unwrap();
         (socket, taken)
+    }
+
+    /// A hub on DIR/hub-x.sock that takes each connection, sends its challenge and then says nothing: a busy hub.
+    fn mute(b: &saman::Blocking, dir: &Path) -> PathBuf {
+        let socket = dir.join("hub-x.sock");
+        eitri::fs::write(b, dir.join("hub-x.cap"), "ab".repeat(32)).unwrap();
+        let listener = eitri::socket::listen_unix(b, &socket).unwrap();
+        saman::spawn_thread("ratatoskr:client", move |_b| {
+            let mut held = Vec::new();
+            for s in listener.incoming().flatten() {
+                let mut w = s.try_clone().unwrap();
+                annall::done(
+                    writeln!(
+                        w,
+                        "{}",
+                        json!({"event": "challenge", "data": {"nonce": "c".repeat(32)}})
+                    ),
+                    "writeln",
+                );
+                held.push(s);
+            }
+        })
+        .unwrap();
+        socket
+    }
+
+    /// [D] a hub that took the line and has not answered is silent, which is not absent: a busy hub is up; and a wait
+    /// that runs out is the timeout kind, never "invalid"
+    #[test]
+    fn a_hub_that_says_nothing_is_silent_not_absent() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let socket = mute(b, &dir);
+            assert_eq!(ping(b, &socket, Duration::from_millis(100)), Ping::Silent);
+            let e = Client::user_at(b, &socket, Duration::from_millis(100))
+                .err()
+                .unwrap();
+            assert_eq!(e.kind(), villa::Kind::Timeout, "{e:?}");
+        })
+        .unwrap();
+    }
+
+    /// [D] a call that waits "while the hub is alive" keeps waiting for as long as the watchdog says so, and ends as
+    /// unavailable when it says not: the slice that ran out decides nothing
+    #[test]
+    fn a_patient_call_waits_for_the_watchdog_not_for_the_slice() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let socket = mute(b, &dir);
+            let mut looks = 0;
+            let mut alive = || {
+                looks += 1;
+                looks < 3
+            };
+            let mut wait = Wait::While {
+                slice: Duration::from_millis(50),
+                alive: &mut alive,
+            };
+            let e = Client::user_waiting(b, &socket, Duration::from_secs(2), &mut wait)
+                .err()
+                .unwrap();
+            assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+            assert_eq!(looks, 3, "the watchdog was asked after each slice");
+        })
+        .unwrap();
+    }
+
+    /// [D] a busy hub answers late, and a call that waits while the hub is held alive gets the answer: it is the same
+    /// call, on the same hub, that a bounded wait gives up on as a timeout (and a timeout is not a verdict on the hub)
+    #[test]
+    fn a_late_answer_is_the_answer_for_a_patient_call() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let (socket, _) = stub_late(b, &dir, None, Duration::from_millis(400));
+            let mut c = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
+            let e = c
+                .call("status", json!({}), Duration::from_millis(50))
+                .unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Timeout, "{e:?}");
+            let mut looks = 0;
+            let mut alive = || {
+                looks += 1;
+                true
+            };
+            let mut wait = Wait::While {
+                slice: Duration::from_millis(50),
+                alive: &mut alive,
+            };
+            // the first call's answer comes now, ahead of the second's: ids tell them apart
+            let got = c
+                .call_waiting("status", json!({}), &mut wait, &mut |_, _| {})
+                .unwrap();
+            assert_eq!(got["pid"], 7);
+            assert!(looks >= 1, "the watchdog was asked while the call waited");
+        })
+        .unwrap();
     }
 
     /// How many connections the stub has taken for the code under test. A connection is counted when the stub's thread
@@ -339,7 +543,7 @@ mod tests {
             private(b, &dir);
             let (socket, taken) = stub(b, &dir, None);
             // a private directory: served
-            assert_eq!(ping(b, &socket, Duration::from_secs(2)), Some(7));
+            assert_eq!(ping(b, &socket, Duration::from_secs(2)), Ping::Answered(7));
             assert!(v0_call(b, &socket, "ping"));
             let mut c = Client::user_at(b, &socket, Duration::from_secs(2)).unwrap();
             assert_eq!(
@@ -351,7 +555,7 @@ mod tests {
             let before = taken_by_the_code(b, &socket, &taken, &own);
             // open to others: each path refuses and nothing connects
             eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(ping(b, &socket, Duration::from_secs(2)), None);
+            assert_eq!(ping(b, &socket, Duration::from_secs(2)), Ping::Absent);
             assert!(!v0_call(b, &socket, "shutdown"));
             let e = Client::user_at(b, &socket, Duration::from_secs(2))
                 .err()
@@ -371,7 +575,7 @@ mod tests {
             let link = root.path().join("link");
             eitri::fs::symlink(b, &dir, &link).unwrap();
             let via = link.join("hub-x.sock");
-            assert_eq!(ping(b, &via, Duration::from_secs(2)), None);
+            assert_eq!(ping(b, &via, Duration::from_secs(2)), Ping::Absent);
             assert!(
                 Client::user_at(b, &via, Duration::from_secs(2))
                     .err()
@@ -385,7 +589,7 @@ mod tests {
             if rustix::process::geteuid().is_root() {
                 let before = taken_by_the_code(b, &socket, &taken, &own);
                 std::os::unix::fs::lchown(&socket, Some(65534), Some(65534)).unwrap();
-                assert_eq!(ping(b, &socket, Duration::from_secs(2)), None);
+                assert_eq!(ping(b, &socket, Duration::from_secs(2)), Ping::Absent);
                 let e = Client::user_at(b, &socket, Duration::from_secs(2))
                     .err()
                     .unwrap();
