@@ -20,6 +20,8 @@ mod background_tests;
     )
 )]
 pub mod blocks;
+#[cfg(test)]
+mod cell_tests;
 pub mod life;
 #[cfg(test)]
 mod life_tests;
@@ -843,6 +845,17 @@ impl Session {
     /// publish never moves the row's version, and goes out with a process or without one).
     fn schedule(&self) {
         self.cell.changed();
+    }
+
+    /// The turns the core started while no process served the cell, started by this process now it does.
+    fn start_unstarted(self: &Arc<Self>) {
+        let fx = self.cell.take_unstarted();
+        if !fx.is_empty() {
+            self.perform(Stepped {
+                fx,
+                ..Stepped::default()
+            });
+        }
     }
 
     /// What a turn core step decided, done: the requests it took answered cancelled, then each effect the shell
