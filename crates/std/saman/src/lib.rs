@@ -1,6 +1,8 @@
 //! saman (*saman*, together): concurrency (docs/develop/standards/concurrency.md).
 //!
 //! - [`lock`]: a mutex's guard, also after a holder panicked (the poison is cleared; the first recovery is logged).
+//! - [`Serial`]: one holder at a time across a step that blocks (a flush, an open); it holds no data. A [`lock`] guard
+//!   is short: no call that takes the token runs while it is alive (`concurrency/no-guard-across-token`).
 //! - [`Executor`]: the one tokio runtime of the work pool. [`Executor::spawn`] names each task and gives a [`Task`],
 //!   which cancels the task when dropped; [`Task::detach`] lets it run on and must say why.
 //!   [`Executor::drive`] runs a test body that mixes awaits and token steps (form 5:
@@ -39,6 +41,7 @@ mod block;
 pub mod blocking;
 pub mod ordered;
 pub mod owner;
+mod serial;
 pub mod stall;
 pub mod supervise;
 mod token;
@@ -51,6 +54,7 @@ pub mod wait;
 #[cfg(feature = "test-util")]
 pub use block::recv_held;
 pub use block::{join, recv, recv_timeout};
+pub use serial::{Serial, Turn};
 pub use token::{Blocking, entry, unwinding};
 
 use std::collections::BTreeMap;

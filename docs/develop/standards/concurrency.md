@@ -170,6 +170,20 @@ async task has none:
   opens at its start, before it serves (as `Writer::spawn` waits for its ready signal): a resource that may be absent is
   an `Option` that the owner's start fills, or the owner's `Open` message, sent once at start. The table names APIs
   (the last segment may end in `*`), never call sites; a lazy cell of a pure value (a regex, a table) is fine.
+- **No guard across a token call** (`concurrency/no-guard-across-token`, enforced outside saman). A `saman::lock`
+  guard that is alive while a call takes the token (a wait, a file read, a process, a `recv`) holds every other taker
+  of the lock behind that step. In one block, after `let g = saman::lock(..)` and before `drop(g)` or the block's end,
+  no call passes the token (`b`, `&b`, a parameter of type `&saman::Blocking`, a closure's `b`). A closure is not
+  entered. The fix is at the cause: end the guard first (an inner block, or `drop`), run the step, take the lock again.
+  A step that must run one at a time and holds no data (a flush, an open, a write of one file) takes a turn of a
+  `saman::Serial` (`enter(b)`), and the data it reads and writes sits behind short locks of its own.
+  A step that must stay atomic with its data (a journal's rotation with its appends, a listing with its snapshot, a
+  refresh with its cache) is the same form in three parts: the turn, a short lock to look at the state, the disk step
+  with no lock, a short lock to change the state. Where a lock cannot cover two changes that must go together, they are
+  one short hold (`Journal::rotate` ends a segment and switches to the next in one). The data lock is never the order
+  of steps; the turn is. Examples: `skra::Journal`, `hrafn::files::Listing`, `safn::Cache::refresh_shared`,
+  `skjal::edit_in` (an owner that keeps documents behind its lock gives a `Slot`; `mynd::DocStore` and the tests'
+  surfaces do).
 - **Beats** (`saman::beat`): a loop that must never stall (the hub's accept loop, the control thread, the runners queue's
   owner, the runtime's canary tasks) owns a `Beat`: atomics only (idle, busy or dead; a label; a progress counter; the
   time of the last change). The loop sets it busy with a label before work and idle after, and bumps the counter. The

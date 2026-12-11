@@ -40,6 +40,50 @@ fn a_closed_store_ends_under_a_held_clone_and_its_file_opens_again() {
     .unwrap();
 }
 
+/// [D] Two openers of one file at once (threads let go together) both get the one store: neither opens a second thread on
+/// the file. Many rounds, each a new file.
+#[test]
+fn openers_of_one_file_at_once_get_one_store() {
+    saman::entry(|b| {
+        let state = Arc::new(tempfile::tempdir().unwrap());
+        let stores = Arc::new(hrafn::CodeStores::default());
+        for round in 0..20 {
+            let go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let openers: Vec<_> = (0..4)
+                .map(|_| {
+                    let (state, stores, go) =
+                        (Arc::clone(&state), Arc::clone(&stores), Arc::clone(&go));
+                    saman::spawn_thread("store-opener", move |b| {
+                        while !go.load(std::sync::atomic::Ordering::Acquire) {
+                            std::hint::spin_loop();
+                        }
+                        stores
+                            .open_project(b, state.path(), &format!("p{round}"), parsers())
+                            .map_err(|e| e.to_string())
+                    })
+                    .unwrap()
+                })
+                .collect();
+            go.store(true, std::sync::atomic::Ordering::Release);
+            let got: Vec<_> = openers
+                .into_iter()
+                .map(|h| saman::join(b, h).expect("an opener ends"))
+                .collect();
+            let first = got[0]
+                .as_ref()
+                .unwrap_or_else(|e| panic!("round {round}: {e}"));
+            for g in &got {
+                let g = g.as_ref().unwrap_or_else(|e| panic!("round {round}: {e}"));
+                assert!(
+                    Arc::ptr_eq(first, g),
+                    "round {round}: two openers of one file got two stores"
+                );
+            }
+        }
+    })
+    .unwrap();
+}
+
 /// [D] One project, one handle: a second open of the same file gets the first store, a closed store is not handed out
 /// again, and another project's file is its own.
 #[test]

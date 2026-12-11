@@ -28,9 +28,10 @@ struct State {
     next: u64,
 }
 
-/// The test's document owner: the editor's `Surface` and the test's own handle on the same documents.
+/// The test's document owner: the editor's `Surface` and the test's own handle on the same documents. The second part is
+/// the writer's turn: one edit at a time, the state locked for each short step only.
 #[derive(Clone, Default)]
-struct Owner(Arc<Mutex<State>>);
+struct Owner(Arc<Mutex<State>>, Arc<saman::Serial>);
 
 impl Owner {
     fn add_doc(&self, d: Document) -> u64 {
@@ -57,6 +58,16 @@ impl Owner {
             .expect("open")
             .sync_journal(b)
             .expect("sync");
+    }
+}
+
+/// The owner's door to one document for `skjal::edit_in`.
+struct Door<'a>(&'a Owner, DocId);
+
+impl skjal::Slot for Door<'_> {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R> {
+        let mut s = saman::lock(&(self.0).0);
+        f(s.docs.get_mut(self.1)?)
     }
 }
 
@@ -98,9 +109,10 @@ impl Surface for Owner {
         del: usize,
         ins: String,
     ) -> villa::Result<()> {
-        let mut s = saman::lock(&self.0);
-        let id = doc_id(&s, doc)?;
-        s.docs.get_mut(id)?.edit(b, by, Edit { at, del, ins })
+        // the document is locked for each short step, never across the journal's disk waits
+        let _turn = self.1.enter(b);
+        let id = doc_id(&saman::lock(&self.0), doc)?;
+        skjal::edit_in(b, &Door(&*self, id), by, Edit { at, del, ins })
     }
 
     fn cursors(&self, view: u64) -> villa::Result<Vec<(usize, usize)>> {
@@ -167,6 +179,57 @@ fn luau_edit_lands_as_an_event_by_the_extension_writer() {
         assert_eq!(events.len(), 1, "one edit, one event");
         assert_eq!(events[0].id.writer, writer, "by the extension's writer");
         assert!(matches!(&events[0].op, Op::Insert { pos: 5, text, .. } if text == " world"));
+    })
+    .unwrap();
+}
+
+// two extension threads edit one document as one writer at once (each through its own handle on the owner): no two events
+// of the writer have one number, and every edit is in the text and in the journal once
+#[test]
+fn two_surface_edits_of_one_writer_at_once_never_draw_one_event_number() {
+    saman::entry(|b| {
+        const N: usize = 200;
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "");
+        let owner = Owner::default();
+        let d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(root.clone());
+        let id = d.id;
+        let doc = owner.add_doc(d);
+        let threads: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|ch| {
+                let mut surface = owner.clone();
+                saman::spawn_thread("surface-edit", move |b| {
+                    for _ in 0..N {
+                        surface
+                            .edit(b, doc, ME, 0, 0, ch.to_string())
+                            .expect("an edit");
+                    }
+                })
+                .expect("a thread")
+            })
+            .collect();
+        for t in threads {
+            saman::join(b, t).expect("an editor ends");
+        }
+        owner.sync(b, id);
+        let (events, _) = Journal::read_from(b, &root, id, JournalPos::default()).expect("reads");
+        let numbers: std::collections::BTreeSet<u64> = events.iter().map(|e| e.id.seq).collect();
+        assert_eq!(events.len(), 2 * N, "every edit is one event");
+        assert_eq!(
+            numbers.len(),
+            2 * N,
+            "two events of one writer have one number"
+        );
+        let text = Surface::text(&owner, doc, 0, usize::MAX).expect("the text");
+        assert_eq!(
+            (text.matches('a').count(), text.matches('b').count()),
+            (N, N),
+            "an edit was lost"
+        );
     })
     .unwrap();
 }

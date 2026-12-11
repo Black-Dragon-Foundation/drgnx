@@ -856,6 +856,30 @@ fn a_lazy_open_is_refused() {
 }
 
 #[test]
+fn a_guard_held_across_a_token_call_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        // a call that passes the token while a `saman::lock` guard is alive (a function's token, an aliased `lock`, a
+        // closure's token); not after the guard's `drop`, not after its block, not a call with no token, not the owner's
+        let hits = lines(
+            &out,
+            "crates/bad/src/guard_across_token.rs",
+            "[concurrency/no-guard-across-token]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["4", "9", "15"], "{out}");
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("crates/villa/") && l.contains("no-guard-across-token")),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn hand_written_luau_binding_fails() {
     saman::entry(|b| {
         let ws = fixture(b);

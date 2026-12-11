@@ -538,6 +538,58 @@ pub(crate) mod tests {
         }
     }
 
+    /// The rule's schema manager runs once for a file that was not there when the rule was made: two calls of the rule at
+    /// once (the writer's open and a tick's) do not both back up and rebuild it.
+    #[test]
+    fn two_calls_of_the_rule_at_once_open_the_schema_once() {
+        saman::entry(|b| {
+            for round in 0..10 {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("late").join("work.db");
+                let install = accepting(dir.path());
+                // the folder is not there yet: the rule's first try fails and is made again at its first call
+                let rule = crate::schema::open_rule_with(b, &file, &install);
+                eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+                make(&file, 5);
+                for n in 0..200 {
+                    job_task(&urdr::Connection::open(&file).unwrap(), &format!("j#{n}"));
+                }
+                let go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let calls: Vec<_> = (0..2)
+                    .map(|i| {
+                        let (rule, go, file) = (rule.clone(), Arc::clone(&go), file.clone());
+                        let scratch = dir.path().join(format!("scratch{i}.db"));
+                        saman::spawn_thread("norn-rule", move |b| {
+                            let mut conn = urdr::Connection::open(&scratch).unwrap();
+                            while !go.load(std::sync::atomic::Ordering::Acquire) {
+                                std::hint::spin_loop();
+                            }
+                            matches!(
+                                rule(b, &mut conn, &file),
+                                urdr::graph::OpenOutcome::Ready { .. }
+                            )
+                        })
+                        .unwrap()
+                    })
+                    .collect();
+                go.store(true, std::sync::atomic::Ordering::Release);
+                for c in calls {
+                    assert!(
+                        saman::join(b, c).expect("a call ends"),
+                        "round {round}: a call of the rule was not ready"
+                    );
+                }
+                assert_eq!(
+                    install.log.outcomes().len(),
+                    1,
+                    "round {round}: the file was rebuilt more than once: {:?}",
+                    install.log.outcomes()
+                );
+            }
+        })
+        .unwrap();
+    }
+
     #[test]
     fn spawn_makes_a_missing_file_whole_and_refuses_a_file_of_another_schema() {
         saman::block_on_current(async {

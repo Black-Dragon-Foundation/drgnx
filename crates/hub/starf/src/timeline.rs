@@ -131,11 +131,18 @@ impl Timeline {
 }
 
 /// An edit step's checkpoint, taken once: by the step writer when it writes the step's anchors, or by the session
-/// before it serves the agent's next write, whichever comes first ([`Snap::before_write`]).  The writer holds it while
-/// it takes its own, so no write is served meanwhile: each takes it on a blocking thread, for the whole of its snapshot,
-/// and never across an await.
+/// before it serves the agent's next write, whichever comes first ([`Snap::before_write`]).  The writer takes its turn
+/// of the cell while it takes its own, so no write is served meanwhile: each takes its turn on a blocking thread, for the
+/// whole of its snapshot, and never across an await. The cell's mark is locked for a short look or change only.
 #[derive(Clone, Debug, Default)]
-pub struct EditCell(Arc<std::sync::Mutex<Mark>>);
+pub struct EditCell(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    mark: std::sync::Mutex<Mark>,
+    /// The turn of whoever takes a tree for the cell.
+    step: saman::Serial,
+}
 
 #[derive(Debug, Default)]
 enum Mark {
@@ -151,14 +158,49 @@ enum Mark {
 impl EditCell {
     /// The writer is done with it: nothing more to take.
     pub fn is_done(&self) -> bool {
-        self.0.try_lock().is_ok_and(|m| matches!(*m, Mark::Done))
+        self.0
+            .mark
+            .try_lock()
+            .is_ok_and(|m| matches!(*m, Mark::Done))
+    }
+
+    /// The tree before a later write, for [`Snap::before_write`]: GIVEN (the tree of an earlier cell of the same call) or
+    /// the one MAKE takes, kept in the cell, when nobody took it yet; GIVEN again when the cell is taken or done. The
+    /// cell's mark is locked for a look and for the change, never across MAKE (a snapshot of the worktree).
+    fn take_before(
+        &self,
+        b: &saman::Blocking,
+        given: Option<String>,
+        make: impl FnOnce(&saman::Blocking) -> villa::Result<String>,
+    ) -> villa::Result<Option<String>> {
+        let _turn = self.0.step.enter(b);
+        if !matches!(*saman::lock(&self.0.mark), Mark::Open) {
+            return Ok(given);
+        }
+        let t = match given {
+            Some(t) => t,
+            None => make(b)?,
+        };
+        let mut m = saman::lock(&self.0.mark);
+        if matches!(*m, Mark::Open) {
+            *m = Mark::Before(t.clone());
+        }
+        Ok(Some(t))
+    }
+
+    /// The writer takes the cell: the tree kept before a later write, when there is one; the cell is done from now on.
+    fn finish(&self) -> Option<String> {
+        match std::mem::replace(&mut *saman::lock(&self.0.mark), Mark::Done) {
+            Mark::Before(t) => Some(t),
+            _ => None,
+        }
     }
 
     /// Its step's row was never written, so no step keeps a tree taken for it: none is taken from now on.  A tree
     /// taken already stays held by its ref (the edit steps closed before one write share it) until the session's refs
     /// are pruned.
     pub async fn close(&self) {
-        *saman::lock(&self.0) = Mark::Done;
+        *saman::lock(&self.0.mark) = Mark::Done;
     }
 }
 
@@ -225,16 +267,9 @@ impl Snap {
                 tree.take(),
             );
             match crate::clock::blocking(move |b| -> villa::Result<Option<String>> {
-                let mut m = saman::lock(&c.0);
-                if !matches!(*m, Mark::Open) {
-                    return Ok(given);
-                }
-                let t = match given {
-                    Some(t) => t,
-                    None => snapshot::write_tree_before(b, &root, &wt, &sid_)?,
-                };
-                *m = Mark::Before(t.clone());
-                Ok(Some(t))
+                c.take_before(b, given, |b| {
+                    snapshot::write_tree_before(b, &root, &wt, &sid_)
+                })
             })
             .await
             {
@@ -272,14 +307,9 @@ impl Snap {
         // the cell is taken on the blocking thread, for the whole of the snapshot: no write is served meanwhile (the
         // writer's own tree is the one the step keeps, so the cell is done whatever comes of it)
         let tree = crate::clock::blocking(move |b| {
-            let mut held = cell.as_ref().map(|c| saman::lock(&c.0));
-            let before = match held
-                .as_deref_mut()
-                .map(|m| std::mem::replace(m, Mark::Done))
-            {
-                Some(Mark::Before(t)) => Some(t),
-                _ => None,
-            };
+            // the cell's turn for the whole of the snapshot: no write is served meanwhile
+            let _turn = cell.as_ref().map(|c| c.0.step.enter(b));
+            let before = cell.as_ref().and_then(EditCell::finish);
             if stopped {
                 return None;
             }
@@ -632,6 +662,49 @@ mod tests {
             let other = Timeline::default();
             other.state.attach(&d.path().join("elsewhere"));
             assert!(other.wire(b, row(Some(5))).revertible);
+        })
+        .unwrap();
+    }
+
+    /// The tree before a later write is taken once: two callers at once make one tree, and the cell keeps it. The first
+    /// call's `make` is held until the second call has begun (or a bound of spins passes: a call that must wait for the
+    /// first ends the hold).
+    #[test]
+    fn two_callers_at_once_take_the_tree_before_a_write_once() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        saman::entry(|b| {
+            let cell = EditCell::default();
+            let (begun, made) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+            let callers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (cell, begun, made) = (cell.clone(), begun.clone(), made.clone());
+                    saman::spawn_thread("cell-take", move |b| {
+                        begun.fetch_add(1, SeqCst);
+                        cell.take_before(b, None, |_| {
+                            made.fetch_add(1, SeqCst);
+                            for _ in 0..5_000_000 {
+                                if begun.load(SeqCst) == 2 {
+                                    break;
+                                }
+                                std::hint::spin_loop();
+                            }
+                            Ok("tree".to_string())
+                        })
+                    })
+                    .unwrap()
+                })
+                .collect();
+            let got: Vec<_> = callers
+                .into_iter()
+                .map(|c| saman::join(b, c).expect("a caller ends").unwrap())
+                .collect();
+            assert_eq!(made.load(SeqCst), 1, "the tree was made once");
+            assert_eq!(
+                got.iter().flatten().count(),
+                1,
+                "one caller got the tree: {got:?}"
+            );
+            assert_eq!(cell.finish().as_deref(), Some("tree"), "the cell kept it");
         })
         .unwrap();
     }

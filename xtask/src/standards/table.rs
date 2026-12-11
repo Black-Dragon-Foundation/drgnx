@@ -25,6 +25,7 @@ pub const SCAN_RULES: &[&str] = &[
     "join-in-drop",
     "no-token-in-drop",
     "no-lazy-open",
+    "no-guard-across-token",
     "secret-has-redact",
     "no-hand-luau-binding",
     "no-raw-key-event",

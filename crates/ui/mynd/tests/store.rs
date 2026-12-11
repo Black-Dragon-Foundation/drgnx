@@ -142,6 +142,56 @@ fn an_extension_thread_and_the_ui_thread_edit_at_once() {
     .unwrap();
 }
 
+// two threads edit as one writer at once: each edit draws the writer's next number and takes it, so no two events of the
+// writer have one number, the journal holds every edit once, and the text holds every edit (the journal's open and
+// appends wait on the disk with no lock of the store held, so the numbers are ordered by the one writer, not the lock)
+#[test]
+fn two_threads_of_one_writer_never_draw_one_event_number() {
+    saman::entry(|b| {
+        const N: usize = 200;
+        let sb = raun::Sandbox::new();
+        let (d, p) = file_doc(b, sb.home(), "a.txt", "");
+        let store = DocStore::new();
+        let doc = store.open(d);
+        std::thread::scope(|t| {
+            let edits = |ch: &'static str| {
+                let store = &store;
+                move || {
+                    saman::entry(|b| {
+                        for _ in 0..N {
+                            store
+                                .edit(b, doc, EXT, ins(0, ch))
+                                .expect("an edit of the writer");
+                        }
+                    })
+                    .expect("the thread takes the token")
+                }
+            };
+            let (one, two) = (t.spawn(edits("a")), t.spawn(edits("b")));
+            one.join().expect("the first thread");
+            two.join().expect("the second thread");
+        });
+        store.sync_journals(b).expect("the journal is on disk");
+        let (events, _) = skra::Journal::read_from(
+            b,
+            &sb.home().join("journal"),
+            skra::doc_id_of(&p),
+            skra::JournalPos::default(),
+        )
+        .expect("the journal reads");
+        let ids: BTreeSet<u64> = events.iter().map(|e| e.id.seq).collect();
+        assert_eq!(events.len(), 2 * N, "every edit is one event");
+        assert_eq!(ids.len(), 2 * N, "two events of one writer have one number");
+        let text = text_of(&store, doc);
+        assert_eq!(
+            (text.matches('a').count(), text.matches('b').count()),
+            (N, N),
+            "an edit was lost"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_slow_follower_on_a_ring_of_two_ends_with_the_right_text() {
     saman::entry(|b2| {

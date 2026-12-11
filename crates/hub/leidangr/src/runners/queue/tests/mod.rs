@@ -12,6 +12,7 @@ mod link_health;
 mod live_facts;
 mod local_child;
 mod local_runner;
+mod log_copy;
 mod machine_block;
 mod never_hold;
 mod old_protocol;

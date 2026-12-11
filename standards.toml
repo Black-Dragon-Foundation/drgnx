@@ -277,12 +277,16 @@ clippy = [
 # is its one form, a token only while the thread unwinds from a panic
 # `no-lazy-open`: the closure of a `get_or_init` or `LazyLock::new` opens nothing named in `[concurrency.opens]`; the
 # owner opens at its start, before it serves
+# `no-guard-across-token`: a `saman::lock` guard that is alive while a call takes the token (a wait, a file read, a
+# process) holds every other taker of the lock behind that step; the guard ends first, the step runs, the lock is taken
+# again, or the owner of the state does the step
 scan = [
     "no-blocking-recv-on-ui",
     "no-runtime-under-token",
     "join-in-drop",
     "no-token-in-drop",
     "no-lazy-open",
+    "no-guard-across-token",
 ]
 conformance = "crates/std/saman/tests/conformance.rs"
 
