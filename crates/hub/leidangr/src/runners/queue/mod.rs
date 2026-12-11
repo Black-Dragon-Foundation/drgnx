@@ -1628,6 +1628,8 @@ impl Queue {
         cfg: QueueCfg,
         store: jb::Store,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
+        // the user's word that this machine takes no job is kept in the store: this machine's runner hears it first
+        cfg.local.set_jobs_on(store.boot_jobs_on());
         let (links, rx) = mpsc::unbounded_channel();
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let ack_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));

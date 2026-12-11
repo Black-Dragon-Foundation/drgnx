@@ -23,8 +23,11 @@ pub const BASE: u32 = 1;
 
 /// 1 to 2 (this machine's own switch, `runner switch --jobs`): `local_switch` keeps the user's word that this machine
 /// takes no job, one row per switch (`jobs`: 0 or 1), so a hub restart finds it again. No row: the switch is on.
-const STEP_2: &str = "\
-create table local_switch(name text primary key, value integer not null);";
+const STEP_2: &str = LOCAL_SWITCH;
+
+/// The `local_switch` table: a fresh file has it from its start, an older one from [`STEP_2`].
+const LOCAL_SWITCH: &str =
+    "create table local_switch(name text primary key, value integer not null);";
 
 /// The tables jobs.db holds that came from `runtime.db`, in the order they are made; [`MOVED`] names them.
 pub(crate) const TABLES: &str = "\
@@ -112,7 +115,7 @@ pub(crate) const STORE: &str = "jobs";
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}",
+        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA

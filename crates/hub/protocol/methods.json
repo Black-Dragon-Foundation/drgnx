@@ -34260,7 +34260,7 @@
             "description": "A part of the hub that is down or reduced and still answers: its state, never a silent fallback. A part with no row\nhere works as it should.",
             "properties": {
               "kind": {
-                "description": "`probe-down` or `probe-missing` (jobs admitted by count), `cpu-fallback` (the embedder lost its GPU).",
+                "description": "`probe-down` or `probe-missing` (jobs admitted by count), `jobs-off` (the user switched this machine's jobs off),\n`cpu-fallback` (the embedder lost its GPU).",
                 "type": "string"
               },
               "part": {
@@ -34914,6 +34914,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "jobs_off": {
+                "description": "The user switched this machine's jobs off (`runner switch --jobs off`): it takes none.",
+                "type": "boolean"
               },
               "name": {
                 "type": "string"
@@ -48071,7 +48075,7 @@
       "classes": [
         "user"
       ],
-      "doc": "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) and a ceiling on one job's memory; the user's connection only, and with no field it only reads them",
+      "doc": "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) a ceiling on one job's memory and jobs (false: this machine takes no job, every one goes to a runner); the user's connection only, and with no field it only reads them",
       "name": "runners/switch",
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -48091,6 +48095,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "jobs": {
+            "description": "This machine takes jobs (true, the default) or none: with false every job waits for a runner, and a job fixed to\nthis machine waits with the word that names the switch.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -48124,6 +48135,10 @@
               "null"
             ]
           },
+          "jobs": {
+            "description": "This machine takes jobs; false: the user switched it off (`runner switch --jobs off`).",
+            "type": "boolean"
+          },
           "max_job_mib": {
             "format": "uint64",
             "minimum": 0,
@@ -48134,7 +48149,8 @@
           }
         },
         "required": [
-          "battery_ok"
+          "battery_ok",
+          "jobs"
         ],
         "title": "Switches",
         "type": "object"
@@ -56169,7 +56185,7 @@
             "description": "A part of the hub that is down or reduced and still answers: its state, never a silent fallback. A part with no row\nhere works as it should.",
             "properties": {
               "kind": {
-                "description": "`probe-down` or `probe-missing` (jobs admitted by count), `cpu-fallback` (the embedder lost its GPU).",
+                "description": "`probe-down` or `probe-missing` (jobs admitted by count), `jobs-off` (the user switched this machine's jobs off),\n`cpu-fallback` (the embedder lost its GPU).",
                 "type": "string"
               },
               "part": {

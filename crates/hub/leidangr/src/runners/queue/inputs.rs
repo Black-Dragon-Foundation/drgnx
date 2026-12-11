@@ -341,6 +341,8 @@ impl Queue {
                 r.r.trust == RunnerTrust::Mine
                     && Self::is_up(st, n)
                     && matches!(r.state, RunnerState::Ready)
+                    // no build or copy is made on a machine whose jobs the user switched off
+                    && (n.as_str() != LOCAL || self.jobs_off_here().is_none())
             })
             .map(|(n, _)| n.clone())
             .collect();
@@ -849,7 +851,9 @@ impl Queue {
             })
             .collect();
         for (q, m, was) in held {
-            let waits = if Self::is_up(st, &m) {
+            // a job held here when the user switched this machine's jobs off makes nothing here: its inputs are
+            // ready for the next try, which places it again
+            let waits = if Self::is_up(st, &m) && (m != LOCAL || self.jobs_off_here().is_none()) {
                 self.make_inputs(b, st, &q, &m, now, out)
             } else {
                 vec![]

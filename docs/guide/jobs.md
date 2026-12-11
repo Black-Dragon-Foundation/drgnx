@@ -127,10 +127,17 @@ ratatoskr runner switch                                   # show them
 ratatoskr runner switch --battery-ok on|off               # jobs may start on battery (flagged in their records); off pauses (the default)
 ratatoskr runner profile local --heavy-until 2h           # laptop-only mode: heavy jobs may run here for 2 h (a day at most); 0 ends it now
 ratatoskr runner switch --max-job-mib 12288               # the most memory one job is given here; 0 removes the ceiling
+ratatoskr runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
 ```
 
-Only your own connection changes them (an agent's session may read). The laptop keeps its 2 GiB for you in laptop-only
-mode, and every try reads the current switches, so a change reaches jobs already waiting.
+Only your own connection changes them (an agent's session may not set one). The laptop keeps its 2 GiB for you in
+laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.
+
+With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. A job that you fixed to
+this machine (`jobs run --machine local`, a pack pinned here) waits and never starts: `jobs why J` says `local: this
+machine's jobs are switched off (`ratatoskr runner switch --jobs on`)`, and the job starts at the next try after you
+switch jobs on. `ratatoskr jobs` shows the machine as `jobs off`, and `status` and `doctor` list a `jobs-off` part.
+The switch is kept across a hub restart. Your own servers (the editor's language servers) are not jobs for it.
 
 ## How a job is sized
 

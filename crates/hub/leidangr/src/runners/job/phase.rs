@@ -121,9 +121,24 @@ impl Why {
         }
     }
 
-    /// The wait has a deadline: neither a card (the user's answer) nor one the jobs ahead bound.
+    /// The wait is for the user's switch: this machine refuses for `runner switch --jobs off` and no other machine's
+    /// refusal ends by itself, so only the user's command ends it. It has no deadline and the job never ends for it.
+    pub fn awaits_switch(&self) -> bool {
+        match self {
+            Why::Machines(each) => {
+                each.iter().any(|r| r.reason == WaitReason::JobsOff)
+                    && !each
+                        .iter()
+                        .filter(|r| r.reason != WaitReason::JobsOff)
+                        .any(|r| r.class == Class::Transient)
+            }
+            _ => false,
+        }
+    }
+
+    /// The wait has a deadline: neither a card (the user's answer), nor the user's switch, nor one the jobs ahead bound.
     pub fn has_deadline(&self) -> bool {
-        !matches!(self, Why::Card(_)) && !self.bounded_by_others()
+        !matches!(self, Why::Card(_)) && !self.awaits_switch() && !self.bounded_by_others()
     }
 }
 

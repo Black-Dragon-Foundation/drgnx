@@ -395,7 +395,10 @@ pub async fn runner_uses(
 
 /// Whether P sets a switch (a call with none only reads them, and any connection may).
 fn switch_sets(p: &runstav::methods::runners::SwitchParams) -> bool {
-    p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.max_job_mib.is_some()
+    p.battery_ok.is_some()
+        || p.heavy_for_min.is_some()
+        || p.max_job_mib.is_some()
+        || p.jobs.is_some()
 }
 
 /// `runners/switch`: this machine's switches, set by the user's connection only.

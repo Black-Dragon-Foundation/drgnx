@@ -462,7 +462,7 @@ impl Queue {
             cands.clear();
             local_off = true;
             off.push(arch_wait(LOCAL, why));
-        } else if let Some((why, class)) = Self::local_refusal(st, job) {
+        } else if let Some((why, class)) = self.local_refusal(st, job) {
             cands.clear();
             local_off = true;
             off.push(refusal(LOCAL, why, class, None));
@@ -635,10 +635,25 @@ impl Queue {
         }
     }
 
-    /// Why this machine may not take JOB, with how that ends: a container job without podman here
+    /// Why this machine takes no job at all: the user switched its jobs off (`runner switch --jobs off`), read at every
+    /// try. It ends when the user runs the command it names, and only then. None: the switch is on.
+    pub(super) fn jobs_off_here(&self) -> Option<(WaitReason, Class)> {
+        (!self.local.jobs_on()).then(|| {
+            (
+                WaitReason::JobsOff,
+                Class::NeedsUser("ratatoskr runner switch --jobs on".into()),
+            )
+        })
+    }
+
+    /// Why this machine may not take JOB, with how that ends: this machine's jobs switched off
+    /// ([`Self::jobs_off_here`]), a container job without podman here
     /// ([`Self::no_podman_here`]), or an image build it can't make (it needs podman here and, built from the tree,
     /// build-net for the project here: [`Self::build_net_refusal`]). None: it may.
-    fn local_refusal(st: &Core, job: &Job) -> Option<(WaitReason, Class)> {
+    fn local_refusal(&self, st: &Core, job: &Job) -> Option<(WaitReason, Class)> {
+        if let Some(r) = self.jobs_off_here() {
+            return Some(r);
+        }
         if let Some(r) = Self::no_podman_here(st, &job.spec) {
             return Some(r);
         }

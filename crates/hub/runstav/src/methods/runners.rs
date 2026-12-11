@@ -1832,7 +1832,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "runners/switch", RunnersSwitch(SwitchParams) -> Switches,
             classes: [User], writes: false,
-            doc: "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) and a ceiling on one job's memory; the user's connection only, and with no field it only reads them",
+            doc: "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) a ceiling on one job's memory and jobs (false: this machine takes no job, every one goes to a runner); the user's connection only, and with no field it only reads them",
         ),
         method!(
             "runners/audit", RunnersAudit(AuditParams) -> Audit,
