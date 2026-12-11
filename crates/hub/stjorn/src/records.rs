@@ -77,7 +77,7 @@ pub struct Mirrors {
     settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
     /// One imported file read at a time, in the order the reads came: two reads of one file never land out of order.
     /// Each read is one job of this owner ([`Mirrors::start`] starts it; before that a read is refused).
-    read_queue: saman::ordered::Ordered,
+    read_queue: Arc<Reads>,
     /// The mirrors' queue and a test's hooks: every mirror move takes it ([`mirror`]).
     lane: Arc<mirror::MirrorLane>,
 }
@@ -87,9 +87,25 @@ impl Default for Mirrors {
         Mirrors {
             reanchor: Arc::default(),
             settings: Arc::default(),
-            read_queue: saman::ordered::Ordered::new("records-reads"),
+            read_queue: Arc::new(Reads(saman::ordered::Ordered::new("records-reads"))),
             lane: Arc::default(),
         }
+    }
+}
+
+/// The owner of the reads. The last handle of the bindings ends it by asking: its drop never waits.
+struct Reads(saman::ordered::Ordered);
+
+impl std::ops::Deref for Reads {
+    type Target = saman::ordered::Ordered;
+    fn deref(&self) -> &saman::ordered::Ordered {
+        &self.0
+    }
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 

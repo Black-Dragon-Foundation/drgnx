@@ -23,7 +23,8 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-/// Every clippy.toml under DIR, but those of the xtask's fixture workspace and of build output.
+/// Every clippy.toml under DIR, but those of the xtask's fixture workspace, of its fix tool's input trees and of build
+/// output.
 fn find(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -32,7 +33,11 @@ fn find(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         let name = e.file_name();
         if p.is_dir() {
-            if name == "target" || name == "node_modules" || p.ends_with("tests/fixtures/ws") {
+            if name == "target"
+                || name == "node_modules"
+                || p.ends_with("tests/fixtures/ws")
+                || p.ends_with("tests/fix")
+            {
                 continue;
             }
             find(&p, out);

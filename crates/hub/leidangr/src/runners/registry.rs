@@ -2517,6 +2517,8 @@ mod tests {
                 !left.starts_with("copying"),
                 "the dropped start left its copy state: {left}"
             );
+            // the turn that runs holds the registry: the rig ends its owners, which wait for it
+            r._owners.stop(&saman::Cancel::new()).await;
         })
     }).unwrap();
     }
