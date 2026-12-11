@@ -75,7 +75,7 @@ fn send(b: &saman::Blocking, pid: u32, start: u64) -> villa::Result<()> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        check_start(p, pid, start)?;
+        check_start(b, p, pid, start)?;
         // SAFETY: kill(2) of a process whose start time was just compared (the residual window `stop` states too).
         if unsafe { libc::kill(p, SIGNAL) } != 0 {
             return Err(villa::Error::unavailable(format!(

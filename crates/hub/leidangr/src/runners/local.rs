@@ -294,7 +294,7 @@ impl LocalRunner {
     }
 
     /// Sets or clears why jobs are admitted by count: the one writer of [`LocalRunner::degraded`]'s state.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     fn set_degraded(&self, to: Option<ProbeDown>) {
         *saman::lock(&self.degraded) = to;
     }

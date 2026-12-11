@@ -412,7 +412,7 @@ pub fn command_line(b2: &saman::Blocking, pid: u32) -> Option<Vec<Vec<u8>>> {
 
 /// The arguments of PID (Linux `/proc/PID/cmdline`, macOS `sysctl KERN_PROCARGS2`); none when they cannot be read.
 #[cfg(target_os = "macos")]
-pub fn command_line(pid: u32) -> Option<Vec<Vec<u8>>> {
+pub fn command_line(_b2: &saman::Blocking, pid: u32) -> Option<Vec<Vec<u8>>> {
     // KERN_PROCARGS2: argc (an int), the executable's path, NUL padding, then argc NUL-terminated arguments
     let mut mib = [
         libc::CTL_KERN,

@@ -529,7 +529,12 @@ impl SecretsBus {
         let (program, first) = cmd
             .split_first()
             .ok_or_else(|| io::Error::other("the keychain bus has no program"))?;
-        let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+        // std's pipe is close-on-exec on every Unix (rustix has no `pipe_with` on Apple systems)
+        let (read, write) = std::io::pipe()?;
+        let (read, write) = (
+            std::os::fd::OwnedFd::from(read),
+            std::os::fd::OwnedFd::from(write),
+        );
         let mut args: Vec<std::ffi::OsString> = first.to_vec();
         args.extend([
             format!("--fd={READY_FD}").into(),
