@@ -47,3 +47,10 @@ pub fn drops_in_a_branch(b: &saman::Blocking, m: &std::sync::Mutex<u8>, c: bool)
     }
     wait(b);
 }
+pub fn temporary(b: &saman::Blocking, m: &std::sync::Mutex<Vec<u8>>) {
+    saman::lock(m).fill(b);
+}
+pub fn temporary_ends_first(b: &saman::Blocking, m: &std::sync::Mutex<Vec<u8>>) {
+    let n = saman::lock(m).len();
+    wait(b);
+}

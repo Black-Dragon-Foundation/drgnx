@@ -824,9 +824,42 @@ fn makes_guard(aliases: &Aliases, helpers: &std::collections::BTreeSet<String>, 
                         && full.get(full.len() - 2).is_some_and(|s| s == "saman")
                 })
         }
-        Expr::MethodCall(m) => helpers.contains(&m.method.to_string()),
+        Expr::MethodCall(m) => {
+            helpers.contains(&m.method.to_string()) && !is_std_io_handle(&m.receiver)
+        }
         _ => false,
     }
+}
+
+/// Whether E, the receiver of a call, is or holds a guard as a temporary: a guard maker (see [`makes_guard`]), or a call,
+/// field, deref, reference or `?` on one.
+fn holds_guard(aliases: &Aliases, helpers: &std::collections::BTreeSet<String>, e: &Expr) -> bool {
+    if makes_guard(aliases, helpers, e) {
+        return true;
+    }
+    match e {
+        Expr::MethodCall(m) => holds_guard(aliases, helpers, &m.receiver),
+        Expr::Field(f) => holds_guard(aliases, helpers, &f.base),
+        Expr::Paren(p) => holds_guard(aliases, helpers, &p.expr),
+        Expr::Reference(r) => holds_guard(aliases, helpers, &r.expr),
+        Expr::Unary(u) => holds_guard(aliases, helpers, &u.expr),
+        Expr::Try(t) => holds_guard(aliases, helpers, &t.expr),
+        _ => false,
+    }
+}
+
+/// Whether E is `std::io::stdin()`, `stdout()` or `stderr()`: its `.lock()` is a stream's lock, not a helper's guard.
+fn is_std_io_handle(e: &Expr) -> bool {
+    let Expr::Call(c) = e else {
+        return false;
+    };
+    let Expr::Path(p) = &*c.func else {
+        return false;
+    };
+    p.path
+        .segments
+        .last()
+        .is_some_and(|s| matches!(s.ident.to_string().as_str(), "stdin" | "stdout" | "stderr"))
 }
 
 /// The names of the functions and methods of FILE whose return type is a `MutexGuard` (`std::sync`'s, written as the
@@ -1756,6 +1789,20 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         self.check_sink(&m.method.to_string(), &m.args);
+        // a guard that is a temporary of the call (`saman::lock(&m).fill(b)`) lives to the end of the statement
+        if m.args.iter().any(|a| passes_token(a, &self.tokens))
+            && holds_guard(self.aliases, &self.rules.guard_helpers, &m.receiver)
+            && let Some(id) = self.rule("no-guard-across-token")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "no-guard-across-token",
+                "a call that takes the token on a guard that lives to the end of the statement: take what the call needs \
+                 out of the lock first (a `let` in an inner block), run the step, then lock again"
+                    .into(),
+            );
+        }
         if (m.method == "get_or_init" || m.method == "get_or_try_init")
             && let Some(init) = m.args.first()
         {

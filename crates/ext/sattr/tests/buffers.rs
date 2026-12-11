@@ -51,13 +51,18 @@ impl Owner {
         n
     }
 
+    /// The journal's sync handle is taken under the lock; the wait for the disk is made with no lock held.
     fn sync(&self, b: &saman::Blocking, id: DocId) {
-        saman::lock(&self.0)
-            .docs
-            .get(id)
-            .expect("open")
-            .sync_journal(b)
-            .expect("sync");
+        let handle = {
+            saman::lock(&self.0)
+                .docs
+                .get(id)
+                .expect("open")
+                .journal_sync()
+        };
+        if let Some(h) = handle {
+            h.sync(b).expect("sync");
+        }
     }
 }
 

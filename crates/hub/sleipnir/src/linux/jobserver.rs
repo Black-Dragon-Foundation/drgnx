@@ -131,6 +131,27 @@ impl Pool {
         Ok(self.total)
     }
 
+    /// The shared POOL should hold N tokens ([`Pool::set_target`]), one size at a time: every user of POOL takes TURN
+    /// first. The pool is taken out of its lock, sized with no lock held (the size writes the count file), and put
+    /// back, on the error path too. The tokens that exist after.
+    pub fn set_target_shared(
+        b: &saman::Blocking,
+        turn: &saman::Serial,
+        pool: &std::sync::Mutex<Option<Pool>>,
+        n: u32,
+    ) -> villa::Result<u32> {
+        let _turn = turn.enter(b);
+        let taken = saman::lock(pool).take();
+        let Some(mut p) = taken else {
+            return Err(villa::Error::internal(
+                "the jobserver: its pool was not in its place: a user sized it without the pool's turn",
+            ));
+        };
+        let out = p.set_target(b, n);
+        *saman::lock(pool) = Some(p);
+        out
+    }
+
     fn take_one(&mut self) -> villa::Result<bool> {
         let mut b = [0u8; 1];
         match rustix::io::read(&self.fd, &mut b) {
@@ -212,6 +233,65 @@ mod tests {
             let again = Pool::open(b, d.path(), false).unwrap();
             assert_eq!(again.total(), 0);
             assert_eq!(job.take(1), 0, "emptied");
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (a fifo in a folder): two sizes of the shared pool at the same time both land, one after the other. The
+    /// last one leaves the pool at its target, with that many tokens in the fifo and in the count file; neither finds
+    /// the pool gone. The test holds the pool's lock while it starts both threads, so both meet at the pool when it
+    /// lets go; it does that for several rounds. Mutations it catches: the turn left out of `set_target_shared` (the
+    /// second size finds the pool taken out and fails), and the put-back left out (the pool is gone after the first).
+    #[test]
+    fn two_sizes_at_once_both_land_and_the_last_target_holds() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let pool = std::sync::Arc::new(std::sync::Mutex::new(Some(
+                Pool::open(b, d.path(), false).unwrap(),
+            )));
+            let turn = std::sync::Arc::new(saman::Serial::new());
+            let job = Client::of(saman::lock(&pool).as_ref().unwrap());
+            for round in 0..16u32 {
+                let gate = saman::lock(&pool);
+                let sizes: Vec<_> = [2 + round % 3, 5 + round % 4]
+                    .into_iter()
+                    .map(|n| {
+                        let (pool, turn) = (pool.clone(), turn.clone());
+                        saman::spawn_thread("jobserver-size", move |b| {
+                            Pool::set_target_shared(b, &turn, &pool, n)
+                        })
+                        .unwrap()
+                    })
+                    .collect();
+                drop(gate);
+                for h in sizes {
+                    assert!(
+                        saman::join(b, h).unwrap().is_ok(),
+                        "round {round}: a size was lost"
+                    );
+                }
+                let (target, total) = {
+                    let g = saman::lock(&pool);
+                    let p = g.as_ref().expect("the pool is back in its place");
+                    (p.target, p.total())
+                };
+                assert!(
+                    [2 + round % 3, 5 + round % 4].contains(&target),
+                    "round {round}: the target is one of the two sizes"
+                );
+                assert_eq!(total, target, "round {round}: no job holds a token");
+                let recorded =
+                    eitri::read_string(b, &d.path().join(TOTAL), eitri::SMALL_FILE).unwrap();
+                assert_eq!(
+                    recorded.trim(),
+                    total.to_string(),
+                    "round {round}: the count file"
+                );
+                let n = job.take(64);
+                assert_eq!(n, total as usize, "round {round}: the fifo holds the total");
+                // the tokens go back, so the next round starts from this total
+                job.give(n);
+            }
         })
         .unwrap();
     }

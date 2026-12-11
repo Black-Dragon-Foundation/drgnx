@@ -4,11 +4,17 @@
 //! must never draw the same number. The counter belongs to the writer, not to the document (as a Yjs client's clock does):
 //! [`crate::Docs`] holds one [`SeqSpace`] and every document of the set draws from it. It starts above every number the
 //! journals under the editor's journal root hold (a restart) and above the hub's floor ([`SeqSpace::raise`]).
+//!
+//! Two things are kept apart (`concurrency/no-guard-across-token`). The numbers sit behind a short data lock that no
+//! disk step runs under. The steps that must run one at a time for the whole space (draw a number, queue its event in a
+//! journal, take the number; read the journals of a root once) take a turn of the space's [`saman::Serial`]
+//! ([`SeqSpace::enter`]). So no two holders draw the same number, and each journal holds its events in number order.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use saman::{Serial, Turn};
 use skra::{Journal, WriterId};
 
 /// The counters and the journal roots they were seeded from.
@@ -31,10 +37,17 @@ impl Numbers {
     }
 }
 
+/// What the clones of one space share: the numbers (a short data lock) and the turn of the space's disk steps.
+#[derive(Debug, Default)]
+struct Shared {
+    numbers: Mutex<Numbers>,
+    steps: Serial,
+}
+
 /// Each writer's next event number, shared by the documents of one set.
 #[derive(Clone, Debug, Default)]
 pub struct SeqSpace {
-    inner: Arc<Mutex<Numbers>>,
+    inner: Arc<Shared>,
 }
 
 impl SeqSpace {
@@ -42,8 +55,16 @@ impl SeqSpace {
         SeqSpace::default()
     }
 
-    pub(crate) fn lock(&self) -> MutexGuard<'_, Numbers> {
-        saman::lock(&self.inner)
+    /// The numbers, for one short step that takes no token while the guard is alive.
+    fn lock(&self) -> MutexGuard<'_, Numbers> {
+        saman::lock(&self.inner.numbers)
+    }
+
+    /// The space's turn: one holder at a time draws a number, queues its event and takes the number ([`crate::Document`]'s
+    /// edit), or reads a root's journals ([`Self::seed`]). It waits for the holder before it, so it takes the token. The
+    /// holder reads and raises the numbers through the short locks of [`Self::next`] and [`Self::raise`].
+    pub(crate) fn enter(&self, b: &saman::Blocking) -> Turn<'_> {
+        self.inner.steps.enter(b)
     }
 
     /// Makes `writer`'s next number at least `next`: a floor from the hub's answer or from a journal. Never lowers it.
@@ -61,13 +82,17 @@ impl SeqSpace {
         self.lock().next.iter().map(|(w, n)| (*w, *n)).collect()
     }
 
-    /// Raises the counters to every number the journals under `root` hold; once for each root.
+    /// Raises the counters to every number the journals under `root` hold; once for each root. The read of the journals
+    /// runs in the space's turn, with no data lock held: no number is drawn while it runs, and a second caller for the
+    /// same root finds it seeded.
     pub(crate) fn seed(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
-        let mut n = self.lock();
-        if n.seeded.contains(root) {
+        let _turn = self.enter(b);
+        if self.lock().seeded.contains(root) {
             return Ok(());
         }
-        for (w, next) in Journal::next_seqs(b, root)? {
+        let found = Journal::next_seqs(b, root)?;
+        let mut n = self.lock();
+        for (w, next) in found {
             n.raise(w, next);
         }
         n.seeded.insert(root.to_path_buf());

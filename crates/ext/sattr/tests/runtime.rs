@@ -1162,8 +1162,7 @@ fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
         (id, n.actions[0].label.clone())
     };
     assert_eq!(label, "Bind to another key…");
-    saman::lock(&api)
-        .run_notice_action(b2, id, sattr::editor::REBIND_ACTION, &Types("C-c z"))
+    Editor::run_notice_action(&api, b2, id, sattr::editor::REBIND_ACTION, &Types("C-c z"))
         .expect("the user rebinds");
     run(
         &b,

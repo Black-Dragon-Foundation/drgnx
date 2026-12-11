@@ -862,7 +862,7 @@ fn a_guard_held_across_a_token_call_is_refused() {
         let (code, out) = run(b, ws.path(), &[]);
         assert_eq!(code, 1, "{out}");
         // a call that passes the token while a `saman::lock` guard is alive (a function's token, an aliased `lock`, a
-        // closure's token, a `drop` in one branch only); not after the guard's `drop`, not after its block, not in a
+        // closure's token, a `drop` in one branch only, a guard that is a temporary of the call); not after the guard's `drop`, not after its block, not in a
         // loop that lets go of the guard to wait and takes it back, not a call with no token, not the owner's
         let hits = lines(
             &out,
@@ -870,7 +870,7 @@ fn a_guard_held_across_a_token_call_is_refused() {
             "[concurrency/no-guard-across-token]",
         );
         let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
-        assert_eq!(at, ["4", "9", "15", "48"], "{out}");
+        assert_eq!(at, ["4", "9", "15", "48", "51"], "{out}");
         assert!(
             !out.lines()
                 .any(|l| l.starts_with("crates/villa/") && l.contains("no-guard-across-token")),
@@ -887,7 +887,8 @@ fn a_guard_from_a_helper_of_another_file_is_held_too() {
         let (code, out) = run(b, ws.path(), &[]);
         assert_eq!(code, 1, "{out}");
         // `numbers()` is declared in another file of the crate and gives back a `MutexGuard` made by `saman::lock`; the
-        // call that passes the token while it is alive is a hit, the same call after `drop` is not
+        // call that passes the token while it is alive is a hit, the same call after `drop` is not, and `stdin().lock()`
+        // is a stream's lock even where the crate has a helper of that name
         let hits = lines(
             &out,
             "crates/bad/src/guard_helper_use.rs",

@@ -536,7 +536,7 @@ fn a_held_scan_does_not_stop_the_calls_of_the_handlers() {
         h.claude(b, "5f0c", "count the apples");
         h.history.scan(b).unwrap();
         let (done, answered) = std::sync::mpsc::channel();
-        let held = h.history.hold_scan();
+        let held = h.history.hold_scan(b);
         std::thread::scope(|s| {
             // the scoped thread takes its own token: the test thread's cannot cross to it
             s.spawn(|| {
@@ -562,6 +562,94 @@ fn a_held_scan_does_not_stop_the_calls_of_the_handlers() {
                 "the calls answered while the scan ran"
             );
         });
+    })
+    .unwrap();
+}
+
+/// A history over HOME's folders and index, shareable with threads (the `Home` one is owned by value).
+fn shared_history(h: &Home) -> std::sync::Arc<History> {
+    let history = std::sync::Arc::new(History::default());
+    history.configure(h.state.join(DB), Roots::of(&h.home, |_| None));
+    history
+}
+
+fn session_rows(history: &History, b: &saman::Blocking) -> i64 {
+    history
+        .reader(b)
+        .unwrap()
+        .expect("the index is there")
+        .query_row("select count(*) from session", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Two scans of the same root at once find each file exactly once: the turn makes a scan one step, so the second one
+/// starts from the state the first left (known files), not from an empty one.
+/// Mutation it catches: the turn taken out while the state is still taken out of its lock; the second scan then
+/// finds the default state, opens the index again with nothing known and reads (and rows) every file twice.
+#[test]
+fn two_concurrent_scans_find_each_file_once() {
+    saman::entry(|b| {
+        let h = Home::new(b);
+        for id in ["a1", "b2", "c3"] {
+            h.claude(b, id, "count the apples");
+        }
+        let history = shared_history(&h);
+        let handles: Vec<_> = (0..2)
+            .map(|n| {
+                let history = history.clone();
+                saman::spawn_thread(&format!("past-scan-{n}"), move |b| history.scan(b).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        for handle in handles {
+            assert_eq!(saman::join(b, handle).unwrap(), 3);
+        }
+        assert_eq!(session_rows(&history, b), 3, "one row per file");
+        assert_eq!(history.sessions().len(), 3);
+        assert_eq!(
+            history.reads(),
+            3,
+            "each file opened once: the second scan knew them"
+        );
+    })
+    .unwrap();
+}
+
+/// A reader while scans run gets the list of the scan before or after, never an empty one: the state is out of its lock
+/// during a scan, but only the scans see it (under the turn); a reader uses the list (swapped whole) and the index.
+/// Mutation it catches: the list cleared or rebuilt in place by a scan (or a reader given the taken-out default state),
+/// which shows an empty list while a scan runs.
+#[test]
+fn a_reader_during_scans_sees_the_list_before_or_after() {
+    saman::entry(|b| {
+        let h = Home::new(b);
+        h.claude(b, "a1", "count the apples");
+        let history = shared_history(&h);
+        assert_eq!(history.scan(b).unwrap(), 1);
+        let new_file = h.claude(b, "b2", "count the pears");
+        let scanner = {
+            let history = history.clone();
+            saman::spawn_thread("past-scan-grow", move |b| {
+                // the OS named the new file: the first scan reads it and swaps the list from one session to two
+                for _ in 0..20 {
+                    history
+                        .scan_touched(b, std::slice::from_ref(&new_file))
+                        .unwrap();
+                }
+            })
+            .unwrap()
+        };
+        for _ in 0..200 {
+            let n = history.sessions().len();
+            assert!(n == 1 || n == 2, "the list before or after a scan, not {n}");
+            let rows = session_rows(&history, b);
+            assert!(
+                rows == 1 || rows == 2,
+                "the index before or after, not {rows}"
+            );
+        }
+        saman::join(b, scanner).unwrap();
+        assert_eq!(history.sessions().len(), 2);
     })
     .unwrap();
 }

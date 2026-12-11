@@ -620,13 +620,15 @@ impl Document {
     /// change. A journal that refuses the event leaves the document as it was.
     fn edit_one(&mut self, b: &saman::Blocking, by: WriterId, e: Edit) -> villa::Result<()> {
         self.check_range(&e)?;
-        // the journal opens first: that seeds the numbers from every journal under the root
+        // the journal opens first, before the turn: the open seeds the numbers from every journal under the root, and the
+        // seed takes the space's turn itself
         self.journal(b)?;
         let journal = self.journal.clone();
-        // the writer's one counter, held from the draw to the new value: two documents never draw the same number
+        // the space's turn, from the draw to the new value: two documents never draw the same number, and each journal
+        // queues its events in number order. The numbers themselves are read and raised under short locks.
         let space = self.space.clone();
-        let mut numbers = space.lock();
-        let seq = numbers.next(by);
+        let turn = space.enter(b);
+        let seq = space.next(by);
         let ev = self.event_for(by, seq, &e);
         if let Some(j) = &journal {
             j.append(b, &ev)?;
@@ -638,8 +640,8 @@ impl Document {
                 seq,
             },
         )?;
-        numbers.raise(by, seq + 1);
-        drop(numbers);
+        space.raise(by, seq + 1);
+        drop(turn);
         self.took(by, ev.id);
         Ok(())
     }
@@ -707,5 +709,121 @@ impl Document {
             port.undo(stream, by, UndoScope::Last, req);
         }
         req
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: handshake (C): two real threads edit two documents of one space as one writer. The test starts each
+    //! round with a message to each thread, so their edits run at the same time; every wait has a bound of seconds.
+
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use skra::JournalPos;
+
+    use super::*;
+
+    const ME: WriterId = WriterId([1; 16]);
+    const ROUNDS: usize = 200;
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// A thread that makes one edit of `doc` for each message on `go` and tells `done`; after the last round it syncs the
+    /// journal, tells `done` again and gives the document's id.
+    fn editor(
+        name: &str,
+        mut doc: Document,
+        go: mpsc::Receiver<()>,
+        done: mpsc::Sender<()>,
+    ) -> std::thread::JoinHandle<DocId> {
+        saman::spawn_thread(name, move |b| {
+            for _ in 0..ROUNDS {
+                saman::recv_timeout(b, &go, BOUND).expect("the test starts each round");
+                doc.edit(
+                    b,
+                    ME,
+                    Edit {
+                        at: 0,
+                        del: 0,
+                        ins: "x".into(),
+                    },
+                )
+                .expect("the edit");
+                done.send(()).expect("the test waits for the round");
+            }
+            doc.sync_journal(b).expect("the journal reaches the disk");
+            done.send(()).expect("the test waits for the end");
+            doc.id
+        })
+        .expect("a thread")
+    }
+
+    /// Two documents of one space, edited by one writer on two threads at the same time: every number is drawn once, the
+    /// numbers have no gap, and each journal holds its events in number order. The draw, the journal's append and the
+    /// raise run in one turn of the space's `Serial` (`Document::edit_one`). Mutation that this test catches: remove the
+    /// turn (`let turn = space.enter(b);` and its `drop`) from `edit_one`, so the step runs outside the Serial; the two
+    /// threads then draw the same number in a round, and the check for unique numbers with no gap fails.
+    #[test]
+    fn two_editors_of_one_space_draw_each_number_once_in_journal_order() {
+        saman::entry(|b| {
+            let sb = raun::Sandbox::new();
+            let root = sb.home().join("journals");
+            let space = SeqSpace::new();
+            let (done_tx, done_rx) = mpsc::channel();
+            let mut gos = Vec::new();
+            let mut handles = Vec::new();
+            for (i, id) in [DocId(1), DocId(2)].into_iter().enumerate() {
+                let mut doc = Document::untitled(id).with_journal_root(root.clone());
+                doc.space = space.clone();
+                let (go_tx, go_rx) = mpsc::channel();
+                gos.push(go_tx);
+                handles.push(editor(
+                    &format!("seq-editor-{i}"),
+                    doc,
+                    go_rx,
+                    done_tx.clone(),
+                ));
+            }
+            drop(done_tx);
+            for _ in 0..ROUNDS {
+                for go in &gos {
+                    go.send(()).expect("the editor waits for its round");
+                }
+                for _ in &gos {
+                    saman::recv_timeout(b, &done_rx, BOUND)
+                        .expect("each editor ends its round within the bound");
+                }
+            }
+            for _ in &gos {
+                saman::recv_timeout(b, &done_rx, BOUND)
+                    .expect("each editor syncs its journal within the bound");
+            }
+            let mut all = Vec::new();
+            for h in handles {
+                let id = saman::join(b, h).expect("the editor ends");
+                let events = Journal::read_from(b, &root, id, JournalPos::default())
+                    .expect("the journal reads")
+                    .0;
+                assert_eq!(
+                    events.len(),
+                    ROUNDS,
+                    "every edit of {id:?} is in its journal"
+                );
+                assert!(events.iter().all(|e| e.id.writer == ME));
+                let seqs: Vec<u64> = events.iter().map(|e| e.id.seq).collect();
+                assert!(
+                    seqs.windows(2).all(|w| w[0] < w[1]),
+                    "the journal of {id:?} holds its events in number order: {seqs:?}"
+                );
+                all.extend(seqs);
+            }
+            all.sort_unstable();
+            let expected: Vec<u64> = (0u64..).take(2 * ROUNDS).collect();
+            assert_eq!(
+                all, expected,
+                "the two editors drew every number once, with no gap"
+            );
+        })
+        .unwrap();
     }
 }

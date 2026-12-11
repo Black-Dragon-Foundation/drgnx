@@ -175,7 +175,10 @@ async task has none:
   of the lock behind that step. In one block, after `let g = saman::lock(..)` and before `drop(g)` or the block's end,
   no call passes the token (`b`, `&b`, a parameter of type `&saman::Blocking`, a closure's `b`). A closure is not
   entered. A `drop(g)` ends the guard (not inside an `if` or a `match`, where it may not run), and `g = saman::lock(..)`
-  takes it again. The fix is at the cause: end the guard first (an inner block, or `drop`), run the step, take the lock again.
+  takes it again. A guard that is a temporary of the call (`saman::lock(&m).fill(b)`) lives to the end of the
+  statement and counts too. A helper that gives back a `MutexGuard` (a method such as `SeqSpace::lock()`, found by its
+  return type in any file of the crate) makes a guard as `saman::lock` does; `stdin().lock()` is a stream's lock and is
+  not one. The fix is at the cause: end the guard first (an inner block, or `drop`), run the step, take the lock again.
   A step that must run one at a time and holds no data (a flush, an open, a write of one file) takes a turn of a
   `saman::Serial` (`enter(b)`), and the data it reads and writes sits behind short locks of its own.
   A step that must stay atomic with its data (a journal's rotation with its appends, a listing with its snapshot, a

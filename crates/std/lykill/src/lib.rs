@@ -13,6 +13,7 @@ mod when;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use key::{KeyCode, KeyEvent, Named, format_chord, parse_chord};
@@ -70,6 +71,36 @@ pub struct Keymap {
     overrides: Vec<Override>,
     /// The user's `keys.toml`: where the overrides are kept, and written after each decision.
     user_file: Option<PathBuf>,
+    /// The order of the user's decisions: one turn holds a change in memory and the write of its [`KeysWrite`], so two
+    /// decisions reach the file in the order they were made. A clone shares it (it writes the same file).
+    user_turn: Arc<saman::Serial>,
+}
+
+/// The text of the user's `keys.toml` after a decision, made in memory by [`Keymap::rebind_by_user`] or
+/// [`Keymap::unbind_by_user`]. The caller writes it with [`KeysWrite::write`] after the keymap's lock ends, in the same
+/// turn of [`Keymap::user_turn`] as the change (`concurrency/no-guard-across-token`).
+#[must_use = "the user's keys file is written only by `write`"]
+#[derive(Debug)]
+pub struct KeysWrite(Option<(PathBuf, String)>);
+
+impl KeysWrite {
+    /// Write the file atomically (no user file attached: nothing). When the write fails, the decision stays in force in
+    /// memory and the error says that the file was not written.
+    pub fn write(self, b: &saman::Blocking) -> villa::Result<()> {
+        let Some((file, text)) = self.0 else {
+            return Ok(());
+        };
+        if let Some(dir) = file.parent() {
+            eitri::fs::create_dir_all(b, dir).map_err(villa::Error::from)?;
+        }
+        eitri::replace_file(b, &file, text.as_bytes()).map_err(|e| {
+            villa::Error::io(format!(
+                "The user's keys file {} could not be written.",
+                file.display()
+            ))
+            .with_detail(e.to_string())
+        })
+    }
 }
 
 /// What became of a binding an extension asked for.
@@ -229,7 +260,7 @@ impl Keymap {
     }
 
     /// Keep the user's decisions in FILE (the user's `keys.toml`): read now (a missing file is no decisions), and written
-    /// atomically after every rebinding or unbinding, so a restart finds them.
+    /// atomically after every rebinding or unbinding (by its [`KeysWrite`]), so a restart finds them.
     pub fn attach_user_file(&mut self, b: &saman::Blocking, file: &Path) -> villa::Result<()> {
         self.user_file = Some(file.to_path_buf());
         if !eitri::fs::present(b, file) {
@@ -260,9 +291,15 @@ impl Keymap {
         Ok(())
     }
 
-    fn persist(&self, b: &saman::Blocking) -> villa::Result<()> {
+    /// The turn that orders the user's decisions: hold it across a decision and the write of its [`KeysWrite`].
+    pub fn user_turn(&self) -> Arc<saman::Serial> {
+        Arc::clone(&self.user_turn)
+    }
+
+    /// The user's overrides as the text of their keys file, for the caller to write with no lock held.
+    fn user_keys(&self) -> KeysWrite {
         let Some(file) = &self.user_file else {
-            return Ok(());
+            return KeysWrite(None);
         };
         let mut doc = toml_edit::DocumentMut::new();
         doc["schema"] = toml_edit::value(SCHEMA);
@@ -278,17 +315,7 @@ impl Keymap {
         if !rows.is_empty() {
             doc["override"] = toml_edit::Item::ArrayOfTables(rows);
         }
-        let text = doc.to_string();
-        if let Some(dir) = file.parent() {
-            eitri::fs::create_dir_all(b, dir).map_err(villa::Error::from)?;
-        }
-        eitri::replace_file(b, file, text.as_bytes()).map_err(|e| {
-            villa::Error::io(format!(
-                "The user's keys file {} could not be written.",
-                file.display()
-            ))
-            .with_detail(e.to_string())
-        })
+        KeysWrite(Some((file.clone(), doc.to_string())))
     }
 
     /// The user's overrides, for the host to keep in the user's keymap level.
@@ -317,14 +344,14 @@ impl Keymap {
     }
 
     /// The user binds COMMAND, which an extension wanted on FROM, to TO instead. The user's level wins over every
-    /// extension's request; the extension is not touched.
+    /// extension's request; the extension is not touched. The change is in memory at once; the caller writes the
+    /// returned [`KeysWrite`] after the keymap's lock ends, in one turn of [`Keymap::user_turn`] with this call.
     pub fn rebind_by_user(
         &mut self,
-        b: &saman::Blocking,
         command: &str,
         from: &[KeyEvent],
         to: &str,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<KeysWrite> {
         let to = parse_chord(to)?;
         let i = self.wanted_index(command, from)?;
         let when = self.wanted[i].when.clone();
@@ -349,16 +376,12 @@ impl Keymap {
             when: when_text,
         });
         self.wanted[i].state = WantedState::Rebound(to);
-        self.persist(b)
+        Ok(self.user_keys())
     }
 
-    /// The user unbinds an extension's chord: it sticks across reloads.
-    pub fn unbind_by_user(
-        &mut self,
-        b: &saman::Blocking,
-        command: &str,
-        from: &[KeyEvent],
-    ) -> villa::Result<()> {
+    /// The user unbinds an extension's chord: it sticks across reloads. The returned [`KeysWrite`] is written as for
+    /// [`Keymap::rebind_by_user`].
+    pub fn unbind_by_user(&mut self, command: &str, from: &[KeyEvent]) -> villa::Result<KeysWrite> {
         let i = self.wanted_index(command, from)?;
         self.drop_extension_binding(command, from);
         self.remove_user_binding(command, from);
@@ -372,7 +395,7 @@ impl Keymap {
                 .map_or(String::new(), |w| w.text().to_string()),
         });
         self.wanted[i].state = WantedState::Unbound;
-        self.persist(b)
+        Ok(self.user_keys())
     }
 
     /// The user's binding made by an earlier override of COMMAND on FROM goes, so a new decision replaces it.

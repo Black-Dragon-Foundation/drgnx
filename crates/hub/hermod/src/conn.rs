@@ -223,7 +223,7 @@ impl Conn {
             let skip = tail.chars().count().saturating_sub(tail_max);
             let stderr: String = tail.chars().skip(skip).collect();
             if let Some(t) = &xtap {
-                t.exit(code, signal, &stderr);
+                tap_exit(t, code, signal, &stderr).await;
             }
             saman::delivered(
                 etx.send(Event::Exit {
@@ -1089,6 +1089,18 @@ async fn tap_line(tap: &Arc<dyn LineTap>, dir: Dir, line: &str, at: stund::real:
         .await
     {
         tracing::warn!("hermod: the recording tap did not run: {e}");
+    }
+}
+
+/// The child's exit to the recording TAP, on the same blocking class as its lines ([`tap_line`]): the tap may wait
+/// there for a line that still runs, and the watchdog task never blocks.
+async fn tap_exit(tap: &Arc<dyn LineTap>, code: Option<i32>, signal: Option<i32>, stderr: &str) {
+    let (tap, stderr) = (tap.clone(), stderr.to_owned());
+    if let Err(e) = saman::blocking::FS
+        .run("hermod-tap", move |b| tap.exit(b, code, signal, &stderr))
+        .await
+    {
+        tracing::warn!("hermod: the recording tap did not see the exit: {e}");
     }
 }
 

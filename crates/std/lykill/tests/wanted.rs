@@ -1,6 +1,8 @@
 //! An extension's bindings: prefix checks within one context, shadowing between extensions, and the user's own level
 //! that rebinds or unbinds an extension's chord without touching the extension.
 
+use std::sync::{Arc, Mutex};
+
 use lykill::{KeyContext, KeyEvent, Keymap, Resolution, WantedState, parse_chord};
 
 fn chord(s: &str) -> Vec<KeyEvent> {
@@ -119,8 +121,10 @@ fn a_refused_clash_rebound_by_the_user_runs_the_command_on_the_new_chord() {
         k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
         k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
             .expect_err("clash");
-        k.rebind_by_user(b, "ext/b/zap", &chord("C-y C-z"), "C-c z")
-            .expect("the user's choice");
+        k.rebind_by_user("ext/b/zap", &chord("C-y C-z"), "C-c z")
+            .expect("the user's choice")
+            .write(b)
+            .expect("no file: nothing to write");
         assert_eq!(run(&k, "C-c z"), Resolution::Command("ext/b/zap".into()));
         assert_eq!(run(&k, "C-y C-z"), Resolution::None);
         let w = k
@@ -145,8 +149,10 @@ fn the_override_survives_the_extension_reloading() {
         k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
         k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
             .expect_err("clash");
-        k.rebind_by_user(b, "ext/b/zap", &chord("C-y C-z"), "C-c z")
-            .expect("rebound");
+        k.rebind_by_user("ext/b/zap", &chord("C-y C-z"), "C-c z")
+            .expect("rebound")
+            .write(b)
+            .expect("no file: nothing to write");
         // B reloads and asks again: no refusal, and the command stays on the user's chord
         k.unload_extension("b");
         k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
@@ -175,8 +181,10 @@ fn the_user_unbinding_an_extension_chord_sticks() {
     saman::entry(|b| {
         let mut k = Keymap::new();
         k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
-        k.unbind_by_user(b, "ext/a/yank", &chord("C-y"))
-            .expect("unbound");
+        k.unbind_by_user("ext/a/yank", &chord("C-y"))
+            .expect("unbound")
+            .write(b)
+            .expect("no file: nothing to write");
         assert_eq!(run(&k, "C-y"), Resolution::None);
         k.unload_extension("a");
         k.bind_by(&ext("a"), "C-y", "ext/a/yank", "")
@@ -197,8 +205,10 @@ fn the_users_level_wins_over_every_extension() {
         let mut k = Keymap::new();
         k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
         k.bind_by(&ext("b"), "C-t", "ext/b/tab", "").expect("B's");
-        k.rebind_by_user(b, "ext/b/tab", &chord("C-t"), "C-y")
-            .expect("onto A's chord");
+        k.rebind_by_user("ext/b/tab", &chord("C-t"), "C-y")
+            .expect("onto A's chord")
+            .write(b)
+            .expect("no file: nothing to write");
         assert_eq!(run(&k, "C-y"), Resolution::Command("ext/b/tab".into()));
         assert_eq!(
             run(&k, "C-t"),
@@ -209,8 +219,10 @@ fn the_users_level_wins_over_every_extension() {
         k.bind_by(&ext("c"), "C-y", "ext/c/other", "").expect("C's");
         assert_eq!(run(&k, "C-y"), Resolution::Command("ext/b/tab".into()));
         // deciding again replaces the earlier decision
-        k.rebind_by_user(b, "ext/b/tab", &chord("C-t"), "C-c t")
-            .expect("again");
+        k.rebind_by_user("ext/b/tab", &chord("C-t"), "C-c t")
+            .expect("again")
+            .write(b)
+            .expect("no file: nothing to write");
         assert_eq!(run(&k, "C-c t"), Resolution::Command("ext/b/tab".into()));
         assert_eq!(run(&k, "C-y"), Resolution::Command("ext/c/other".into()));
         assert_eq!(k.overrides().len(), 1);
@@ -220,14 +232,11 @@ fn the_users_level_wins_over_every_extension() {
 
 #[test]
 fn rebinding_what_no_extension_asked_for_is_not_found() {
-    saman::entry(|b| {
-        let mut k = Keymap::new();
-        let e = k
-            .rebind_by_user(b, "ext/a/none", &chord("C-y"), "C-c y")
-            .expect_err("nothing asked");
-        assert_eq!(e.kind(), villa::Kind::NotFound);
-    })
-    .unwrap();
+    let mut k = Keymap::new();
+    let e = k
+        .rebind_by_user("ext/a/none", &chord("C-y"), "C-c y")
+        .expect_err("nothing asked");
+    assert_eq!(e.kind(), villa::Kind::NotFound);
 }
 
 #[test]
@@ -243,12 +252,18 @@ fn a_decision_is_still_there_after_a_restart() {
                 .expect_err("clash");
             k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
                 .expect("C's");
-            k.rebind_by_user(b, "ext/b/zap", &chord("C-y C-z"), "C-c z")
-                .expect("rebound");
-            k.unbind_by_user(b, "ext/a/yank", &chord("C-y"))
-                .expect("unbound");
-            k.rebind_by_user(b, "ext/c/tab", &chord("C-t"), "C-c \"")
-                .expect("in its context");
+            k.rebind_by_user("ext/b/zap", &chord("C-y C-z"), "C-c z")
+                .expect("rebound")
+                .write(b)
+                .expect("written");
+            k.unbind_by_user("ext/a/yank", &chord("C-y"))
+                .expect("unbound")
+                .write(b)
+                .expect("written");
+            k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c \"")
+                .expect("in its context")
+                .write(b)
+                .expect("written");
         }
         // a full restart: a fresh keymap from the disk, before any extension has loaded
         let mut k = Keymap::new();
@@ -275,8 +290,10 @@ fn a_decision_is_still_there_after_a_restart() {
         assert_eq!(run(&k, "C-y C-z"), Resolution::None);
         assert_eq!(k.resolve(&chord("C-t"), &rust()), Resolution::None);
         // a later decision is written too, over the same file
-        k.unbind_by_user(b, "ext/b/zap", &chord("C-y C-z"))
-            .expect("changed");
+        k.unbind_by_user("ext/b/zap", &chord("C-y C-z"))
+            .expect("changed")
+            .write(b)
+            .expect("written");
         let mut again = Keymap::new();
         again.attach_user_file(b, &file).expect("reads");
         assert_eq!(
@@ -318,10 +335,14 @@ fn the_user_keys_file_round_trips_in_toml() {
             k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
             k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
                 .expect("C's");
-            k.rebind_by_user(b, "ext/c/tab", &chord("C-t"), "C-c z")
-                .expect("rebound");
-            k.unbind_by_user(b, "ext/a/yank", &chord("C-y"))
-                .expect("unbound");
+            k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c z")
+                .expect("rebound")
+                .write(b)
+                .expect("written");
+            k.unbind_by_user("ext/a/yank", &chord("C-y"))
+                .expect("unbound")
+                .write(b)
+                .expect("written");
         }
         let text = eitri::read_string(b, &file, 1 << 16).expect("written");
         let doc: toml_edit::DocumentMut = text.parse().expect("the file is TOML");
@@ -378,6 +399,95 @@ fn another_schema_is_refused_with_its_line() {
             e.detail().unwrap_or_default().contains("keys.toml:2:"),
             "{e:?}"
         );
+    })
+    .unwrap();
+}
+
+/// One decision of the user on a shared keymap, as a host makes it: the change under a short lock, the write with no
+/// lock held, both in one turn of the keymap's `user_turn`.
+fn rebind_shared(b: &saman::Blocking, k: &Mutex<Keymap>, command: &str, from: &str, to: &str) {
+    let turn = saman::lock(k).user_turn();
+    let _turn = turn.enter(b);
+    let write = saman::lock(k)
+        .rebind_by_user(command, &chord(from), to)
+        .expect("rebound");
+    write.write(b).expect("written");
+}
+
+// Catches: `user_keys` that writes only the newest decision, not every override; a `user_turn` that is a new serialiser
+// on each call (the second assertion), or not shared by a clone (the third).
+#[test]
+fn two_rebinds_on_two_threads_both_reach_memory_and_the_file() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let file = sb.home().join("keys.toml");
+        let mut k = Keymap::new();
+        k.attach_user_file(b, &file).expect("no decisions yet");
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+        k.bind_by(&ext("b"), "C-t", "ext/b/tab", "").expect("B's");
+        {
+            let turn = k.user_turn();
+            let _held = turn.enter(b);
+            assert!(k.user_turn().try_enter().is_none(), "one turn per keymap");
+            assert!(
+                k.clone().user_turn().try_enter().is_none(),
+                "a clone writes the same file"
+            );
+        }
+        let k = Arc::new(Mutex::new(k));
+        let threads: Vec<_> = [
+            ("ext/a/yank", "C-y", "C-c y"),
+            ("ext/b/tab", "C-t", "C-c t"),
+        ]
+        .into_iter()
+        .map(|(command, from, to)| {
+            let k = Arc::clone(&k);
+            saman::spawn_thread("rebind", move |b| rebind_shared(b, &k, command, from, to))
+                .expect("spawned")
+        })
+        .collect();
+        for h in threads {
+            saman::join(b, h).expect("the rebind ended");
+        }
+        {
+            let k = saman::lock(&k);
+            assert_eq!(run(&k, "C-c y"), Resolution::Command("ext/a/yank".into()));
+            assert_eq!(run(&k, "C-c t"), Resolution::Command("ext/b/tab".into()));
+        }
+        let mut again = Keymap::new();
+        again.attach_user_file(b, &file).expect("reads");
+        assert_eq!(again.overrides().len(), 2, "both decisions are in the file");
+        assert_eq!(
+            run(&again, "C-c y"),
+            Resolution::Command("ext/a/yank".into())
+        );
+        assert_eq!(
+            run(&again, "C-c t"),
+            Resolution::Command("ext/b/tab".into())
+        );
+    })
+    .unwrap();
+}
+
+// Catches: a `write` that drops the error of a failed write, and a rebind that rolls back or makes no change in memory
+// until the write ends (today the decision stays in force and the error says the file was not written).
+#[test]
+fn a_failed_write_reports_and_the_decision_stays_in_memory() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let plain = sb.home().join("plain");
+        eitri::replace_file(b, &plain, b"a file, not a folder").expect("written");
+        let file = plain.join("keys.toml");
+        let mut k = Keymap::new();
+        k.attach_user_file(b, &file).expect("no decisions yet");
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+        let write = k
+            .rebind_by_user("ext/a/yank", &chord("C-y"), "C-c y")
+            .expect("changed in memory");
+        write.write(b).expect_err("the folder is a file");
+        assert_eq!(run(&k, "C-c y"), Resolution::Command("ext/a/yank".into()));
+        assert_eq!(run(&k, "C-y"), Resolution::None);
+        assert_eq!(k.overrides().len(), 1);
     })
     .unwrap();
 }

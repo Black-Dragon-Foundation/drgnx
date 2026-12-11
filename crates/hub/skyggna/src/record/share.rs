@@ -114,7 +114,7 @@ impl Records {
                 let held = self.snap.clone();
                 let (c, src) = (checkpoints.clone(), source.clone());
                 crate::clock::blocking(move |b| {
-                    let _one = lock(&held);
+                    let _turn = held.enter(b);
                     unpack(b, &c, &src, &pack, &tree, &name)
                 })
                 .await

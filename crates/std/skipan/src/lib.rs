@@ -498,6 +498,11 @@ struct Inner {
 /// The settings: share it by reference; every method takes `&self`.
 pub struct Settings {
     inner: Mutex<Inner>,
+    /// One file step at a time: a `set` (its file's read, edit, write and commit) and a `reload` (its reads and
+    /// commit) each hold the turn for the whole step, so two of them never cross. `inner` is locked only for short
+    /// copies and commits, never across a file step; a commit applies its change to `cur` as it is then, so a writer
+    /// that does no file step (a define, a seed, a clear) is never lost.
+    turn: saman::Serial,
 }
 
 impl Default for Settings {
@@ -574,6 +579,7 @@ impl Settings {
                 rules: BTreeMap::new(),
                 watchers: Vec::new(),
             }),
+            turn: saman::Serial::new(),
         }
     }
 
@@ -969,8 +975,25 @@ impl Settings {
                 "A setup's settings come from its file, not from a set.",
             ));
         }
-        let mut g = self.lock();
-        let Some(def) = g.cur.defs.get(key) else {
+        // the whole set is one turn: no other set or reload reads or writes the file between its read and its commit
+        let _turn = self.turn.enter(b);
+        // a short copy of what the set needs; the lock ends before the first step that blocks
+        let (cur, spec, rules, reader, lenient) = {
+            let g = self.lock();
+            let spec = if level.is_file() {
+                g.files.get(&(level, tag.to_string())).cloned()
+            } else {
+                None
+            };
+            (
+                Arc::clone(&g.cur),
+                spec,
+                g.rules.get(&level).cloned().unwrap_or_default(),
+                g.readers.get(&level).cloned(),
+                g.lenient,
+            )
+        };
+        let Some(def) = cur.defs.get(key) else {
             return Err(villa::Error::not_found(format!(
                 "There is no setting `{key}`."
             )));
@@ -981,12 +1004,6 @@ impl Settings {
             )));
         };
         def.decode(&value)?;
-        let spec = if level.is_file() {
-            g.files.get(&(level, tag.to_string())).cloned()
-        } else {
-            None
-        };
-        let rules = g.rules.get(&level).cloned().unwrap_or_default();
         if file::denied(&rules, key) {
             return Err(villa::Error::refused(format!(
                 "The setting `{key}` may not be set at the {level} level."
@@ -998,34 +1015,38 @@ impl Settings {
                 "The setting `{key}` names a path outside the project: it may not be set at the {level} level."
             )));
         }
+        let fresh = match &spec {
+            Some(spec) => {
+                // a file level is written first: a failed write leaves memory as it was
+                let text = file::edit(&read_text(b, reader.as_ref(), &spec.path)?, key, &value)?;
+                eitri::replace_file(b, &spec.path, text.as_bytes())
+                    .map_err(|e| fs_error(&spec.path, e))?;
+                let parsed = file::read(
+                    b,
+                    file::Input {
+                        defs: &cur.defs,
+                        level,
+                        path: &spec.path,
+                        text: &text,
+                        rules: &rules,
+                        root: spec.root.as_deref(),
+                        lenient,
+                    },
+                )
+                .map_err(|p| {
+                    villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
+                })?;
+                Some(parsed.entries)
+            }
+            None => None,
+        };
+        // the commit, in one short lock, onto the settings as they are now (a define or a clear since the copy stays)
+        let mut g = self.lock();
         let mut next = (*g.cur).clone();
-        if let Some(spec) = spec {
-            // a file level is written first: a failed write leaves memory as it was
-            let text = file::edit(
-                &read_text(b, g.readers.get(&level), &spec.path)?,
-                key,
-                &value,
-            )?;
-            eitri::replace_file(b, &spec.path, text.as_bytes())
-                .map_err(|e| fs_error(&spec.path, e))?;
-            let parsed = file::read(
-                b,
-                file::Input {
-                    defs: &next.defs,
-                    level,
-                    path: &spec.path,
-                    text: &text,
-                    rules: &rules,
-                    root: spec.root.as_deref(),
-                    lenient: g.lenient,
-                },
-            )
-            .map_err(|p| {
-                villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
-            })?;
+        if let Some(entries) = fresh {
             next.entries
                 .retain(|(_, l, t), _| !(*l == level && t == tag));
-            for (k, e) in parsed.entries {
+            for (k, e) in entries {
                 next.entries.insert((k, level, tag.to_string()), e);
             }
         } else {
@@ -1049,28 +1070,39 @@ impl Settings {
     /// it was and is reported; so is each entry that could not be read, and each entry a restriction skipped. Watchers
     /// hear of every key that changed, for the global stack and for each project.
     pub fn reload(&self, b: &saman::Blocking) -> villa::Result<Vec<String>> {
-        let mut g = self.lock();
-        let mut next = (*g.cur).clone();
+        // the whole reload is one turn: no set writes a file between this read and the commit
+        let _turn = self.turn.enter(b);
+        // a short copy of what the reads need; the lock ends before the first read
+        let (cur, files, readers, rules, lenient) = {
+            let g = self.lock();
+            (
+                Arc::clone(&g.cur),
+                g.files.clone(),
+                g.readers.clone(),
+                g.rules.clone(),
+                g.lenient,
+            )
+        };
         let mut problems = Vec::new();
-        for ((level, tag), spec) in g.files.clone() {
-            let text = match read_text(b, g.readers.get(&level), &spec.path) {
+        let mut read = Vec::new();
+        for ((level, tag), spec) in files {
+            let text = match read_text(b, readers.get(&level), &spec.path) {
                 Ok(t) => t,
                 Err(e) => {
                     problems.push(format!("{}: {e}", spec.path.display()));
                     continue;
                 }
             };
-            let rules = g.rules.get(&level).cloned().unwrap_or_default();
             let parsed = match file::read(
                 b,
                 file::Input {
-                    defs: &next.defs,
+                    defs: &cur.defs,
                     level,
                     path: &spec.path,
                     text: &text,
-                    rules: &rules,
+                    rules: rules.get(&level).map(Vec::as_slice).unwrap_or_default(),
                     root: spec.root.as_deref(),
-                    lenient: g.lenient,
+                    lenient,
                 },
             ) {
                 Ok(p) => p,
@@ -1080,12 +1112,17 @@ impl Settings {
                 }
             };
             problems.extend(parsed.problems);
-            let mut fresh: BTreeMap<(String, Level, String), Entry> = parsed
-                .entries
+            read.push((level, tag, parsed.entries, parsed.bad));
+        }
+        // the commit, in one short lock, onto the settings as they are now
+        let mut g = self.lock();
+        let mut next = (*g.cur).clone();
+        for (level, tag, entries, bad) in read {
+            let mut fresh: BTreeMap<(String, Level, String), Entry> = entries
                 .into_iter()
                 .map(|(k, e)| ((k, level, tag.clone()), e))
                 .collect();
-            for key in parsed.bad {
+            for key in bad {
                 let id = (key.clone(), level, tag.clone());
                 if next
                     .defs
@@ -1138,4 +1175,90 @@ fn check_id(id: &str) -> villa::Result<()> {
         return Err(villa::Error::invalid("The id is empty or reserved."));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::{Kind, Level, Settings};
+
+    /// The bound of a wait for a message that a failed set would never send: the test fails in seconds.
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// Catches: a set that does not hold its turn for its whole file step (the turn taken late, ended early or
+    /// removed): the turn is free while the first set is inside its file read. The end checks catch a set that loses
+    /// the other set's key in memory or on disk.
+    #[test]
+    fn two_sets_of_different_keys_take_turns_and_both_survive() {
+        saman::entry(|b| {
+            let sb = raun::Sandbox::new();
+            let path = sb.home().join("user.toml");
+            eitri::replace_file(b, &path, b"").expect("the file is written");
+            let s = Arc::new(Settings::new());
+            s.define("editor.tab-width", Kind::Int, json!(8))
+                .expect("defines");
+            s.define("editor.theme", Kind::Str, json!("light"))
+                .expect("defines");
+            s.attach(Level::User, &path).expect("attaches");
+            // each read of the user file says so, then waits at its own gate: the first set stops in its file step
+            let (in_step_tx, in_step) = mpsc::channel::<()>();
+            let (first_go, first_gate) = mpsc::channel::<()>();
+            let (later_go, later_gate) = mpsc::channel::<()>();
+            later_go.send(()).expect("the later gate opens");
+            let gates = Arc::new(Mutex::new(VecDeque::from([first_gate, later_gate])));
+            s.read_files_with(
+                Level::User,
+                Arc::new(move |b, p| {
+                    let gate = saman::lock(&gates).pop_front().expect("two reads only");
+                    in_step_tx.send(()).expect("the test listens");
+                    saman::recv(b, &gate).expect("the test opens the gate");
+                    eitri::read_string(b, p, 1 << 20)
+                        .map(|t| Some(t.into_bytes()))
+                        .map_err(|e| villa::Error::invalid(e.to_string()))
+                }),
+            );
+            let s1 = Arc::clone(&s);
+            let first = saman::spawn_thread("skipan-set-first", move |b| {
+                s1.set(b, "editor.tab-width", json!(3), Level::User)
+            })
+            .expect("a thread");
+            saman::recv_timeout(b, &in_step, BOUND).expect("the first set reads the file");
+            assert!(
+                s.turn.try_enter().is_none(),
+                "the turn is free while the first set is in its file step"
+            );
+            first_go.send(()).expect("the first gate opens");
+            saman::join(b, first)
+                .expect("no panic")
+                .expect("the first set");
+            assert!(
+                s.turn.try_enter().is_some(),
+                "the turn is free after the set"
+            );
+
+            // the later set runs after the first ended: both keys are in memory and in the file
+            s.set(b, "editor.theme", json!("dark"), Level::User)
+                .expect("the later set");
+            assert_eq!(s.get::<i64>("editor.tab-width").expect("get"), 3);
+            assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+            let again = Settings::new();
+            again
+                .define("editor.tab-width", Kind::Int, json!(8))
+                .expect("defines");
+            again
+                .define("editor.theme", Kind::Str, json!("light"))
+                .expect("defines");
+            again.attach(Level::User, &path).expect("attaches");
+            assert_eq!(again.reload(b).expect("reloads"), Vec::<String>::new());
+            assert_eq!(again.get::<i64>("editor.tab-width").expect("get"), 3);
+            assert_eq!(again.get::<String>("editor.theme").expect("get"), "dark");
+        })
+        .unwrap();
+    }
 }

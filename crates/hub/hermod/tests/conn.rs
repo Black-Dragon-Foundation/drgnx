@@ -312,7 +312,7 @@ impl LineTap for Kept {
     fn line(&self, _b: &saman::Blocking, dir: Dir, line: &str, at: stund::real::Instant) {
         saman::lock(&self.lines).push((dir, line.to_owned(), at));
     }
-    fn exit(&self, code: Option<i32>, _signal: Option<i32>, stderr: &str) {
+    fn exit(&self, _b: &saman::Blocking, code: Option<i32>, _signal: Option<i32>, stderr: &str) {
         saman::lock(&self.exits).push((code, stderr.to_owned()));
     }
 }

@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use skipan::{Kind, Level, Merge, OnError, Options, Provenance, Rule, Scope, Settings, Source};
@@ -1362,6 +1364,37 @@ fn a_seeded_value_stands_for_a_last_good_key_whose_entry_is_bad() {
                 .value_in("editor.pins", &Scope::default())
                 .expect("value"),
             json!({"a": 1})
+        );
+    })
+    .unwrap();
+}
+
+/// Catches: a set that commits to memory or moves the generation before its file write ends (the commit moved above
+/// `eitri::replace_file`, or the generation raised on a failed set), or that tells the watchers of a set that failed.
+#[test]
+fn a_set_whose_write_fails_leaves_memory_and_the_generation_as_they_were() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let s = settings();
+        s.attach(Level::User, sb.home().join("missing-dir/user.toml"))
+            .expect("attaches");
+        // an override in memory first, so that the generation is not the start value
+        s.set_override(b, "editor.theme", json!("dark"), None, "test")
+            .expect("an override is set in memory");
+        let watcher = s.watch();
+        let before = s.snapshot();
+        assert!(
+            s.set(b, "editor.tab-width", json!(9), Level::User).is_err(),
+            "the folder of the file is not there"
+        );
+        let after = s.snapshot();
+        assert_eq!(after.generation(), before.generation());
+        assert!(Arc::ptr_eq(&before, &after), "memory changed");
+        assert_eq!(s.get::<i64>("editor.tab-width").expect("get"), 8);
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+        assert_eq!(
+            saman::recv_timeout(b, &watcher, Duration::ZERO).map(|c| c.key),
+            Err(RecvTimeoutError::Timeout)
         );
     })
     .unwrap();

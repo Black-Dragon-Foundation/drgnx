@@ -886,7 +886,15 @@ pub fn run(b: &saman::Blocking, args: &[String]) {
             while !crate::parent_gone(b, pid) {
                 stund::sleep_blocking(std::time::Duration::from_secs(1));
             }
-            saman::lock(&st).reset_data(b);
+            // the process ends: the instances and the podman settings are taken out of the lock, and their
+            // containers are stopped with no lock held
+            let (gone, podman) = {
+                let mut s = saman::lock(&st);
+                (std::mem::take(&mut s.instances), s.podman.clone())
+            };
+            for i in &gone {
+                podman.stop(b, i);
+            }
             std::process::exit(0);
         })
         .unwrap_or_else(|e| crate::die(&format!("cannot start a thread: {e}")));

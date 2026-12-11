@@ -66,7 +66,7 @@ fn unavailable_is_said_once_per_set() {
         // what the doctor lists is the set's grammars, once for the pack, said or not
         for set in [&a, &b, &untouched] {
             let listed = set
-                .unavailable()
+                .unavailable(b2)
                 .into_iter()
                 .filter(|(p, w)| p == "rust" && matches!(w, Unavailable::Grammar(_)))
                 .count();
