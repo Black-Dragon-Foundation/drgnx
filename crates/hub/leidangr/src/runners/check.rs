@@ -2284,4 +2284,46 @@ run = ["true"]
         })
         .unwrap();
     }
+
+    /// [D] (the switch proof run of 2026-12-12: `deny` copied the advisory database with `cp -a`, which keeps the
+    /// artifact store's read-only modes, and cargo-deny could not take its lock) the files a job reads exist, and a
+    /// script of the pack never copies an input with its modes: an input is read-only by design, and what a stage writes
+    /// it makes, writable, in its own place.
+    /// - every file an artifact's `inputs` and `pins` name is in the tree (a glob: its folder is);
+    /// - no step or `run` of the pack keeps modes in a copy (`cp -a`, `cp -p`, `--preserve`).
+    #[test]
+    fn the_repos_own_pack_reads_files_that_exist_and_never_copies_an_input_with_its_modes() {
+        saman::entry(|b| {
+            let text = include_str!("../../../../../.drgnx/jobs.toml").to_string();
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+            for a in &f.pack.artifacts {
+                for p in a.inputs.iter().chain(a.pins.iter()) {
+                    // the folder before the first wildcard, or the file itself
+                    let fixed: std::path::PathBuf = p
+                        .split('/')
+                        .take_while(|c| !c.contains(['*', '?', '[']))
+                        .collect();
+                    assert!(
+                        eitri::fs::present(b, top.join(&fixed)),
+                        "artifact {}: `{p}` names nothing in the tree",
+                        a.name
+                    );
+                }
+            }
+            for e in f.pack.artifacts.iter().chain(f.pack.stages.iter()) {
+                let script = format!("{:?}", f.pack.resolve(&e.name).unwrap());
+                for kept in ["cp -a", "cp -p", "--preserve"] {
+                    assert!(
+                        !script.contains(kept),
+                        "`{}` copies with `{kept}`: an input's modes are read-only, so the copy is too",
+                        e.name
+                    );
+                }
+            }
+        })
+        .unwrap();
+    }
 }

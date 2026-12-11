@@ -230,7 +230,8 @@ uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # `cargo deny` reads the crate graph from the vendored crates (`deps = true`, offline) and the advisory database from the
-# `deny-data` artifact, which it copies where cargo-deny looks for it: the stage has no network. The command is the one
+# `deny-data` artifact, which it copies where cargo-deny looks for it (`cp -R --no-preserve=mode`: the artifact's files are
+# read-only, and cargo-deny takes a lock inside the database, so the stage's copy is writable): the stage has no network. The command is the one
 # `drgnx-check.sh` runs (`cargo deny --locked check`) with `--offline`, which cargo-deny 0.20 (test/container/mise.toml)
 # takes before `check`; `check --disable-fetch` is gone from it. The exit code decides: the stage reads no report.
 [[stage]]
@@ -239,7 +240,7 @@ toolchain = "ci-rust"
 preset = "cargo"
 deps = true
 uses = [{ artifact = "deny-data", use = "ro" }]
-run = ["sh", "-c", 'cp -a "$0/advisory-dbs" "$CARGO_HOME/advisory-dbs" && exec cargo deny --locked --offline check', "{art:deny-data}"]
+run = ["sh", "-c", 'cp -R --no-preserve=mode "$0/advisory-dbs" "$CARGO_HOME/advisory-dbs" && exec cargo deny --locked --offline check', "{art:deny-data}"]
 parser = "exit"
 class = "light"
 mem = [256, 1024]

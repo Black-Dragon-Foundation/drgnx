@@ -248,6 +248,8 @@ Other keys of a fetch artifact:
 - `pinned = "none"` needs `refresh`.
 - A use may say `at = "path"` (mount the tree read-only at that path) or `use = "cow"` (a copy-on-write layer, so a
   build may write into it).
+- The files of an artifact are read-only (their modes too). A step that needs a tool to write in a copy of them makes the
+  copy without their modes (`cp -R --no-preserve=mode`), never `cp -a`.
 
 A job with `hosts` gets private caches and no pooled outputs. The runner deletes its caches when the attempt ends.
 The runner checks `hosts` again, not only the hub.
