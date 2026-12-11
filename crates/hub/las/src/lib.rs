@@ -1060,7 +1060,7 @@ impl LaunchPlan {
         eitri::fs::create_dir_all(b, home)?;
         runstav::paths::private_dir(b, home)?;
         for (path, _) in self.ro_files.iter().filter(|(p, _)| p.starts_with(home)) {
-            if path.symlink_metadata().is_err() {
+            if eitri::fs::symlink_metadata(b, path).is_err() {
                 eitri::fs::write(b, path, b"")?;
             }
         }

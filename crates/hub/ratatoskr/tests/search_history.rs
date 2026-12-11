@@ -1267,7 +1267,7 @@ fn history_is_out_of_a_pack_unless_asked() {
             )
             .await
             .unwrap();
-            let (_, reader) = hrafn::read_pack(&plain).unwrap();
+            let (_, reader) = hrafn::read_pack(b, &plain).unwrap();
             assert!(reader.history_rows().unwrap().is_empty(), "no history rows");
             let with = state.path().join("with.vpack");
             let w = packs::export_with(
@@ -1281,7 +1281,7 @@ fn history_is_out_of_a_pack_unless_asked() {
             )
             .await
             .unwrap();
-            let (_, reader) = hrafn::read_pack(&with).unwrap();
+            let (_, reader) = hrafn::read_pack(b, &with).unwrap();
             let rows = reader.history_rows().unwrap();
             let mut shas: Vec<String> = rows.iter().map(|(s, _, _)| s.clone()).collect();
             shas.sort();
@@ -1326,7 +1326,11 @@ fn an_imported_pack_drops_unknown_shas() {
             )
             .await
             .unwrap();
-            let rows = hrafn::read_pack(&pack).unwrap().1.history_rows().unwrap();
+            let rows = hrafn::read_pack(b, &pack)
+                .unwrap()
+                .1
+                .history_rows()
+                .unwrap();
             let of = |sha: &str| rows.iter().filter(|(s, _, _)| s == sha).count() as u64;
             assert!(of(&shared) > 0 && of(&only_a) > 0);
             // machine b: the clone's history, and the pack
@@ -1453,6 +1457,25 @@ fn a_released_history_holds_its_keys_again_at_its_next_report() {
                 "held again"
             );
         })
+    })
+    .unwrap()
+}
+
+/// A dead part shows a state. A git that cannot list the nested repositories (its index is damaged) is an error of the
+/// filter's read, not a filter that quietly lacks the nested repositories' rules.
+#[test]
+fn a_filter_read_over_a_git_that_cannot_list_is_an_error() {
+    saman::entry(|b| {
+        let r = Repo::new(b);
+        r.file(b, "a.txt", "one\n", "one");
+        eitri::fs::write(b, r.root.join(".git/index"), "not an index").unwrap();
+        let got = Filter::read(
+            b,
+            &r.root,
+            &Default::default(),
+            Arc::new(|_: &saman::Blocking, _: &str| true),
+        );
+        assert!(got.is_err(), "the read says git could not list");
     })
     .unwrap()
 }

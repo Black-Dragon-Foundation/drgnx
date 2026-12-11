@@ -1475,7 +1475,10 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
         saman::lock(&calls).disk_free = [10 * GB].into();
         offer(b, &mut s);
         let frames = out.take();
-        assert!(!root.join("artifacts/old").exists(), "the pass ran first");
+        assert!(
+            !eitri::fs::present(b, root.join("artifacts/old")),
+            "the pass ran first"
+        );
         assert!(
             frames
                 .iter()
@@ -1491,15 +1494,18 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
         put(b, d.path(), "artifacts/older", ItemKind::Artifact, 0);
         assert!(s.tick(b) == Next::Go);
         assert!(
-            root.join("artifacts/older").exists(),
+            eitri::fs::present(b, root.join("artifacts/older")),
             "not before ten minutes"
         );
         let base = s.disk.last_pass;
         s.disk.last_pass = base - CLEANUP_EVERY;
         assert!(s.tick(b) == Next::Go);
-        assert!(!root.join("artifacts/older").exists(), "the timer's pass");
+        assert!(
+            !eitri::fs::present(b, root.join("artifacts/older")),
+            "the timer's pass"
+        );
         // the admitted attempt's folder is the hub's until it is collected
-        assert!(attempts::dir(&root, "j1", 1).exists());
+        assert!(eitri::fs::present(b, attempts::dir(&root, "j1", 1)));
         let reg = Register::open(b, &root).unwrap();
         assert!(reg.get("jobs/j1.1").is_some(), "registered at admission");
     })
@@ -1536,9 +1542,15 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
         saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 90 * GB].into();
         assert!(b.guard_pass(None) == Next::Go);
         let root = d.path().join("root");
-        assert!(!root.join("artifacts/a").exists());
-        assert!(root.join("artifacts/b").exists(), "the floor was met");
-        assert!(root.join("artifacts/keep").exists(), "pinned");
+        assert!(!eitri::fs::present(b2, root.join("artifacts/a")));
+        assert!(
+            eitri::fs::present(b2, root.join("artifacts/b")),
+            "the floor was met"
+        );
+        assert!(
+            eitri::fs::present(b2, root.join("artifacts/keep")),
+            "pinned"
+        );
     })
     .unwrap();
 }
@@ -1588,9 +1600,12 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
         }
         // plenty of free space: only `keep` (step 6, an idle pass) may take a folder
         s.guard_pass(None);
-        assert!(root.join("jobs/u1.1").exists(), "not collected: held");
         assert!(
-            !root.join("jobs/c1.1").exists(),
+            eitri::fs::present(b, root.join("jobs/u1.1")),
+            "not collected: held"
+        );
+        assert!(
+            !eitri::fs::present(b, root.join("jobs/c1.1")),
             "collected, past keep: removed"
         );
     })
@@ -1995,8 +2010,8 @@ fn an_order_from_the_hub_is_rechecked_and_answered() {
         );
         assert!(done.iter().all(|e| e.why == Why::Ordered("reclaim".into())));
         let root = d.path().join("root");
-        assert!(!root.join("artifacts/a").exists());
-        assert!(attempts::dir(&root, "j1", 1).exists());
+        assert!(!eitri::fs::present(b, root.join("artifacts/a")));
+        assert!(eitri::fs::present(b, attempts::dir(&root, "j1", 1)));
     })
     .unwrap();
 }
@@ -2155,7 +2170,7 @@ fn a_guard_pass_removes_a_legacy_slot_target() {
         )
         .unwrap();
         s.guard_pass(None);
-        assert!(!root.join("slots-target/abc-0").exists());
+        assert!(!eitri::fs::present(b, root.join("slots-target/abc-0")));
     })
     .unwrap();
 }
@@ -2278,13 +2293,13 @@ fn a_btrfs_under_16_gib_runs_a_pass_as_if_below_the_floor() {
         saman::lock(&calls).fs = vec![btrfs(40)];
         s.guard_pass(None);
         assert!(
-            root.join("outputs/idle3h").exists(),
+            eitri::fs::present(b, root.join("outputs/idle3h")),
             "plenty unallocated: nothing goes"
         );
         saman::lock(&calls).fs = vec![btrfs(10)];
         s.guard_pass(None);
         assert!(
-            !root.join("outputs/idle3h").exists(),
+            !eitri::fs::present(b, root.join("outputs/idle3h")),
             "under 16 GiB: the idle build output goes"
         );
     })

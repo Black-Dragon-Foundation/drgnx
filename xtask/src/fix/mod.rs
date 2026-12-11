@@ -441,7 +441,7 @@ fn expected_units(kind: Kind, test: bool, bench: bool) -> Vec<bool> {
 /// What a clippy call covers, as the gate's `clippy` stage does: the packages (`-p NAME` for each, or the whole
 /// workspace), every target (a test is code too, for an error that a rule fixes) and every feature; `--locked` when
 /// the tree has a lock file, so that the fixer never writes it.
-fn scope(root: &Path, packages: &[String]) -> Vec<String> {
+fn scope(b: &saman::Blocking, root: &Path, packages: &[String]) -> Vec<String> {
     let mut args: Vec<String> = if packages.is_empty() {
         vec!["--workspace".into()]
     } else {
@@ -451,7 +451,7 @@ fn scope(root: &Path, packages: &[String]) -> Vec<String> {
             .collect()
     };
     args.extend(["--all-targets".into(), "--all-features".into()]);
-    if root.join("Cargo.lock").is_file() {
+    if eitri::fs::is_file(b, root.join("Cargo.lock")) {
         args.push("--locked".into());
     }
     args
@@ -467,7 +467,7 @@ const SHIPPED: &[(&[&str], Option<&str>)] = &[
 /// The cargo calls of the shipped build (`--ship`): the packages the tree has, each call built alone, so with the feature
 /// set the release build gets (not `--all-features`: `cfg(not(feature = "test-hooks"))` code is compiled here and in no
 /// other check). The host triple stands for the musl one: no `cfg` of ours tells them apart.
-fn ship_calls(root: &Path, pkgs: &[Package]) -> Vec<Vec<String>> {
+fn ship_calls(b2: &saman::Blocking, root: &Path, pkgs: &[Package]) -> Vec<Vec<String>> {
     SHIPPED
         .iter()
         .filter_map(|(names, bin)| {
@@ -483,7 +483,7 @@ fn ship_calls(root: &Path, pkgs: &[Package]) -> Vec<Vec<String>> {
                 Some(b) => args.extend(["--bin".to_string(), (*b).to_string()]),
                 None => args.push("--bins".into()),
             }
-            if root.join("Cargo.lock").is_file() {
+            if eitri::fs::is_file(b2, root.join("Cargo.lock")) {
                 args.push("--locked".into());
             }
             Some(args)
@@ -640,7 +640,7 @@ fn clippy_fix(
     }
     let out = cargo()
         .args(["clippy", "--fix", "--allow-dirty", "--allow-no-vcs"])
-        .args(scope(root, packages))
+        .args(scope(b, root, packages))
         .arg("--")
         .args(lint_flags(&own))
         .current_dir(root)
@@ -714,6 +714,18 @@ impl<'a> Tree<'a> {
             .filter(|d| file.starts_with(d))
             .max_by_key(|d| d.components().count())
             .map(PathBuf::as_path)
+    }
+
+    /// Whether A and B name the same file (the compiler's path and the package walk's may differ by a link).
+    pub fn same_file(&self, a: &Path, b: &Path) -> bool {
+        a == b
+            || matches!(
+                (
+                    eitri::fs::canonicalize(self.b, a),
+                    eitri::fs::canonicalize(self.b, b)
+                ),
+                (Ok(x), Ok(y)) if x == y
+            )
     }
 
     /// The file at PATH, read on the first ask.
@@ -1030,9 +1042,9 @@ pub fn run_with(
     let wanted = |d: &Diag| rules.iter().any(|r| r.lints().contains(&d.code.as_str()));
     let pkgs = workspace_packages(b, root)?;
     let calls = if ship {
-        ship_calls(root, &pkgs)
+        ship_calls(b, root, &pkgs)
     } else {
-        vec![scope(root, packages)]
+        vec![scope(b, root, packages)]
     };
     if !dry_run && !ship {
         clippy_fix(b, rules, root, packages)?;
@@ -1044,9 +1056,9 @@ pub fn run_with(
         .copied()
         .collect();
     let other = if ship {
-        vec![scope(root, packages)]
+        vec![scope(b, root, packages)]
     } else {
-        ship_calls(root, &pkgs)
+        ship_calls(b, root, &pkgs)
     };
     let scan = || check_scopes(b, root, &calls, &other, &flags, &every, &pkgs);
     let (mut diags, mut units, mut vetoed) = scan()?;
@@ -1311,8 +1323,11 @@ fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut BTreeSet<PathBuf>) {
     for e in entries.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if p.is_dir() {
-            if name != "target" && !name.starts_with('.') && !p.join("Cargo.toml").is_file() {
+        if eitri::fs::is_dir(b, &p) {
+            if name != "target"
+                && !name.starts_with('.')
+                && !eitri::fs::is_file(b, p.join("Cargo.toml"))
+            {
                 rust_files(b, &p, out);
             }
         } else if name.ends_with(".rs") {

@@ -268,18 +268,28 @@ pub(super) async fn spawn_spec(
     let mut spec = launched.spec;
     let mut browser = BrowserLaunch { hub: None, why };
     if let (Some(hub), Some(secret)) = (launched.browser, secret) {
-        let unit =
-            crate::exec::unit::systemd_user().then(|| crate::exec::unit::session_unit_name(sid));
-        if unit.is_some() {
-            let memory = front
-                .settings()
-                .current()
-                .loaded
-                .values
-                .agents_session_memory
-                .clone();
-            spec = crate::exec::unit::session_scope(spec, sid, &memory);
-        }
+        let memory = front
+            .settings()
+            .current()
+            .loaded
+            .values
+            .agents_session_memory
+            .clone();
+        let (own_sid, own_spec) = (sid.to_owned(), spec.clone());
+        let scoped = crate::clock::blocking(move |b| {
+            crate::exec::unit::systemd_user(b).then(|| {
+                (
+                    crate::exec::unit::session_scope(b, own_spec, &own_sid, &memory),
+                    crate::exec::unit::session_unit_name(&own_sid),
+                )
+            })
+        })
+        .await
+        .map_err(|e| refuse(&e.to_string()))?;
+        let unit = scoped.map(|(scoped_spec, name)| {
+            spec = scoped_spec;
+            name
+        });
         browser.hub = Some(super::super::net::BrowserHub {
             hub,
             secret,
@@ -945,7 +955,7 @@ pub(super) async fn bridge(
     };
     let env = runstav::paths::Env::process();
     let installed = runstav::paths::data_dir(&env).join("bin").join("ratatoskr");
-    let command = if installed.exists() {
+    let command = if eitri::fs::present_async(&installed).await {
         installed
     } else {
         std::env::current_exe().unwrap_or(installed)
@@ -1196,7 +1206,11 @@ pub(super) async fn launch_steps(
         .await
         .map_err(|e| internal(format!("the session bus lookup: {e}")))?
         .map_err(|e| refuse(&e.to_string()))?;
-        let program = on_path(shell.var_os("PATH"), SECRETS_PROXY).ok_or_else(|| {
+        let search_path = shell.var_os("PATH");
+        let program = crate::clock::blocking(move |b| on_path(b, search_path, SECRETS_PROXY))
+            .await
+            .map_err(|e| internal(format!("the {SECRETS_PROXY} lookup: {e}")))?
+            .ok_or_else(|| {
             refuse(&format!(
                 "{} keeps its login in the keychain, which a session reaches through {SECRETS_PROXY}: install it (Fedora, Debian and Ubuntu: the package xdg-dbus-proxy)",
                 profile.name

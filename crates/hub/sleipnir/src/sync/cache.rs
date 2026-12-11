@@ -427,8 +427,11 @@ mod tests {
             eitri::fs::create_dir_all(b, &other).unwrap();
             let mut reg = Register::open(b, &root).unwrap();
             remove_private(b, &mut reg, &job, &nets).unwrap();
-            assert!(!host.exists(), "the private cache outlived its attempt");
-            assert!(other.exists());
+            assert!(
+                !eitri::fs::present(b, host),
+                "the private cache outlived its attempt"
+            );
+            assert!(eitri::fs::present(b, &other));
         })
         .unwrap();
     }
@@ -772,10 +775,13 @@ mod tests {
             assert!(ids.iter().all(|i| reg.get(i).is_some()), "{ids:?}");
             remove_private(b, &mut reg, &job, &all).unwrap();
             let private = &mounts.last().unwrap().host;
-            assert!(!private.exists(), "the private cache outlived its job");
+            assert!(
+                !eitri::fs::present(b, private),
+                "the private cache outlived its job"
+            );
             assert!(reg.get(&ids[1]).is_none(), "its item went with it");
             assert!(
-                mounts[1].host.join("pkg").exists(),
+                eitri::fs::present(b, mounts[1].host.join("pkg")),
                 "the shared cache stays"
             );
             assert!(reg.get(&ids[0]).is_some());

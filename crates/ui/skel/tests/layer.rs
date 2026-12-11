@@ -429,7 +429,10 @@ fn the_scene_tree_and_the_publish_path_are_gone() {
             "ui/skel/src/wayland/publish.rs",
             "ui/skel/src/wayland/presenter.rs",
         ] {
-            assert!(!root.join(gone).exists(), "{gone} is still in the tree");
+            assert!(
+                !eitri::fs::present(b, root.join(gone)),
+                "{gone} is still in the tree"
+            );
         }
         let manifest = eitri::read_string(b, &root.join("ui/glitnir/Cargo.toml"), 1 << 20).unwrap();
         assert!(

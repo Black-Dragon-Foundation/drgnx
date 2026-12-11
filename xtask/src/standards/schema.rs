@@ -56,7 +56,11 @@ fn rel(root: &Path, p: &Path) -> String {
 }
 
 /// The dump files: (crate dir, slug, number, path).
-fn dumps(root: &Path, files: &[PathBuf]) -> Vec<(PathBuf, String, u32, PathBuf)> {
+fn dumps(
+    b: &saman::Blocking,
+    root: &Path,
+    files: &[PathBuf],
+) -> Vec<(PathBuf, String, u32, PathBuf)> {
     let mut out = Vec::new();
     for f in files {
         if f.extension().is_none_or(|x| x != "sql") {
@@ -79,7 +83,7 @@ fn dumps(root: &Path, files: &[PathBuf]) -> Vec<(PathBuf, String, u32, PathBuf)>
         let Some(krate) = schema_dir.parent() else {
             continue;
         };
-        if !krate.join("Cargo.toml").exists() || !krate.starts_with(root) {
+        if !eitri::fs::present(b, krate.join("Cargo.toml")) || !krate.starts_with(root) {
             continue;
         }
         let slug = slug_dir
@@ -94,7 +98,7 @@ fn dumps(root: &Path, files: &[PathBuf]) -> Vec<(PathBuf, String, u32, PathBuf)>
 /// The target number of each database kind by its [`slug`] (`work.db`, `runtime.db`, ...): the newest committed dump.
 pub fn targets(b: &saman::Blocking, root: &Path) -> BTreeMap<String, u32> {
     let mut out: BTreeMap<String, u32> = BTreeMap::new();
-    for (_, slug, n, _) in dumps(root, &crates_files(b, root)) {
+    for (_, slug, n, _) in dumps(b, root, &crates_files(b, root)) {
         let e = out.entry(slug).or_insert(n);
         *e = (*e).max(n);
     }
@@ -202,11 +206,11 @@ fn finding(file: &str, line: usize, rule: &str, message: String) -> Finding {
 }
 
 /// The nearest folder above FILE that has a `Cargo.toml`.
-fn crate_dir(root: &Path, file: &Path) -> Option<PathBuf> {
+fn crate_dir(b: &saman::Blocking, root: &Path, file: &Path) -> Option<PathBuf> {
     file.ancestors()
         .skip(1)
         .take_while(|d| d.starts_with(root) && *d != root)
-        .find(|d| d.join("Cargo.toml").exists())
+        .find(|d| eitri::fs::present(b, d.join("Cargo.toml")))
         .map(Path::to_path_buf)
 }
 
@@ -245,13 +249,10 @@ pub fn check(b: &saman::Blocking, root: &Path, stores: &[Store]) -> Vec<Finding>
         };
         let mut found = Found::default();
         found.visit_file(&tree);
-        let krate = crate_dir(root, f);
+        let krate = crate_dir(b, root, f);
         let has = |slug: &str, n: u32| {
             krate.as_ref().is_some_and(|k| {
-                k.join("schema")
-                    .join(slug)
-                    .join(format!("{n}.sql"))
-                    .exists()
+                eitri::fs::present(b, k.join("schema").join(slug).join(format!("{n}.sql")))
             })
         };
         for c in &found.chains {
@@ -328,7 +329,7 @@ pub fn check(b: &saman::Blocking, root: &Path, stores: &[Store]) -> Vec<Finding>
             }
         }
     }
-    for (_, slug, n, path) in dumps(root, &files) {
+    for (_, slug, n, path) in dumps(b, root, &files) {
         let Ok(text) = eitri::fs::read_to_string(b, &path) else {
             continue;
         };

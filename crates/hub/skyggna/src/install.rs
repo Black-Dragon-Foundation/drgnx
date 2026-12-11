@@ -235,7 +235,7 @@ pub async fn install(
                 .await
                 .map_err(|e| io_err(tools, e))?;
             let mut steps = vec![];
-            if !tools.join("venv/bin/python3").exists() {
+            if !eitri::fs::present_async(&tools.join("venv/bin/python3")).await {
                 steps.push(step("python3 -m venv", venv));
             }
             super::tasks::run(&steps, env).await?;
@@ -457,7 +457,7 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
                 Some(r) => partial.join(r),
                 None => partial.clone(),
             };
-            if !made.is_dir() {
+            if !eitri::fs::is_dir_async(&made).await {
                 return Err(villa::Error::invalid(format!(
                     "the archive has no folder {}",
                     root.map(String::as_str).unwrap_or_default()
@@ -499,7 +499,7 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
 
 /// Puts a staged folder in place, the one it replaces kept aside until the install ends.
 fn commit(b: &saman::Blocking, s: &Staged) -> villa::Result<()> {
-    if s.dest.exists() {
+    if eitri::fs::present(b, &s.dest) {
         eitri::fs::rename(b, &s.dest, &s.old).map_err(|e| io_err(&s.dest, e))?;
     }
     if let Err(e) = eitri::fs::rename(b, &s.made, &s.dest) {
@@ -512,7 +512,7 @@ fn commit(b: &saman::Blocking, s: &Staged) -> villa::Result<()> {
 /// Takes a committed folder out again and brings back the one it replaced.
 fn rollback(b: &saman::Blocking, s: &Staged) {
     annall::done(eitri::fs::remove_dir_all(b, &s.dest), "fs::remove_dir_all");
-    if s.old.exists() {
+    if eitri::fs::present(b, &s.old) {
         annall::done(eitri::fs::rename(b, &s.old, &s.dest), "eitri::fs::rename");
     }
 }

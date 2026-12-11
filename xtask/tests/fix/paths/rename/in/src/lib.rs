@@ -20,6 +20,14 @@ pub mod eitri {
         pub fn open(_p: impl AsRef<Path>) -> io::Result<std::fs::File> {
             Err(io::Error::other("fixture"))
         }
+
+        pub fn present(_p: impl AsRef<Path>) -> bool {
+            true
+        }
+
+        pub fn is_dir(_p: impl AsRef<Path>) -> bool {
+            true
+        }
     }
 }
 
@@ -54,6 +62,11 @@ pub fn waits(h: JoinHandle<u8>, rx: &Receiver<u8>, own: Receiver<u8>) {
     drop(h.join());
     drop(own.recv());
     drop(rx.recv_timeout(Duration::ZERO));
+}
+
+// the questions of a path: the receiver is borrowed, and the borrow goes where the receiver is a reference already
+pub fn asks(p: &std::path::Path, own: std::path::PathBuf) -> bool {
+    p.exists() && own.is_dir()
 }
 
 // a banned function that is not called is left for a hand fix

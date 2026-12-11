@@ -1062,7 +1062,7 @@ fn trait_unit(
             found: Vec::new(),
         };
         v.visit_file(parsed);
-        let here = same_file(path, file);
+        let here = tree.same_file(path, file);
         for (is_decl, place, has_token, name) in v.found {
             declarations += usize::from(is_decl);
             if has_token || (here && place.0 == open) {
@@ -1098,15 +1098,6 @@ fn is_test_file(file: &Path) -> bool {
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n == "tests.rs" || n.starts_with("tests_"))
-}
-
-/// Whether A and B name the same file (the compiler's path and the package walk's may differ by a link).
-fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (a.canonicalize(), b.canonicalize()),
-            (Ok(x), Ok(y)) if x == y
-        )
 }
 
 /// E0593 at a closure that must take the token. rustc puts the primary span on the callee (`spawn_thread` in

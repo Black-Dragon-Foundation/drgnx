@@ -174,7 +174,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
             // the in-process runner's `serve` is installed from the hub's built bundles
             bundles: Some(crate::runners::methods::bundles(b)),
             log_watch: Some(Arc::new(log_watch::watch)),
-            ..Hooks::default()
+            ..Hooks::new(b)
         };
         if let Some((serde_json::Value::String(m), _)) =
             f.settings.effective("agents.job-memory", None)
@@ -782,7 +782,7 @@ pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
                 p.session.as_ref().map(|s| s.as_str()),
                 p.running == Some(true),
             )
-            .await,
+            .await?,
     })
 }
 

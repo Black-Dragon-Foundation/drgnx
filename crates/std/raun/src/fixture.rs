@@ -66,7 +66,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> villa::Result<String> 
 /// every call.
 pub fn stable(b: &saman::Blocking, name: &str, files: &Path) -> villa::Result<PathBuf> {
     let dest = stig::data().join("fixtures").join(name);
-    if !dest.join(".git").is_dir() {
+    if !eitri::fs::is_dir(b, dest.join(".git")) {
         eitri::fs::create_dir_all(b, &dest)
             .map_err(|e| villa::Error::from(e).with_detail(format!("making {}", dest.display())))?;
         git(b, &dest, &["init", "-q", "-b", "main"])?;
@@ -223,7 +223,7 @@ mod tests {
             clone_to(b, &at, &copy).unwrap();
             assert_eq!(root_of(b, &copy).unwrap(), root_of(b, &at).unwrap());
             assert_eq!(head_of(b, &copy).unwrap(), head_of(b, &at).unwrap());
-            assert!(copy.join("src/lib.rs").is_file());
+            assert!(eitri::fs::is_file(b, copy.join("src/lib.rs")));
             let cfg = eitri::fs::read_to_string(b, copy.join(".git/config")).unwrap();
             assert!(!cfg.contains("[remote"), "no origin: {cfg}");
         })

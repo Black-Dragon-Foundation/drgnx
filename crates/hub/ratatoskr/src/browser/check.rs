@@ -243,19 +243,31 @@ async fn session(
             gate: Arc::new(|| Box::pin(async { Gate::Allow }) as mimir::BoxFuture<'static, Gate>),
             stderr: stderr_tx,
         };
-        let unit =
-            crate::exec::unit::systemd_user().then(|| crate::exec::unit::session_unit_name(sid));
         let mut spec = launched.spec;
-        if unit.is_some() {
-            let memory = front
-                .settings
-                .current()
-                .loaded
-                .values
-                .agents_session_memory
-                .clone();
-            spec = crate::exec::unit::session_scope(spec, sid, &memory);
-        }
+        let memory = front
+            .settings
+            .current()
+            .loaded
+            .values
+            .agents_session_memory
+            .clone();
+        let scoped = {
+            let (spec, sid, memory) = (spec.clone(), sid.to_owned(), memory);
+            crate::clock::blocking(move |b| {
+                crate::exec::unit::systemd_user(b).then(|| {
+                    (
+                        crate::exec::unit::session_scope(b, spec, &sid, &memory),
+                        crate::exec::unit::session_unit_name(&sid),
+                    )
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        };
+        let unit = scoped.map(|(scoped_spec, name)| {
+            spec = scoped_spec;
+            name
+        });
         start_browser_with(
             front,
             &mut net,

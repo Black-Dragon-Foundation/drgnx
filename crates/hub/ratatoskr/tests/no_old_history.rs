@@ -20,7 +20,11 @@ fn manifests(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
     for e in read.flatten() {
         let p = e.path();
         let name = e.file_name();
-        if p.is_dir() && name != "target" && name != ".claude" && name != "node_modules" {
+        if eitri::fs::is_dir(b, &p)
+            && name != "target"
+            && name != ".claude"
+            && name != "node_modules"
+        {
             manifests(b, &p, out);
         } else if name == "Cargo.toml" {
             out.push(p);
@@ -61,7 +65,7 @@ fn no_workspace_crate_depends_on_verdandi_or_loro() {
         }
         assert!(bad.is_empty(), "{bad:#?}");
         assert!(
-            !root.join("crates/hub/verdandi").exists(),
+            !eitri::fs::present(b, root.join("crates/hub/verdandi")),
             "the crate verdandi is still in the tree"
         );
     })

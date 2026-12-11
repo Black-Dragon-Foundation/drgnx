@@ -161,7 +161,8 @@ impl UserConfig {
         let fleet_home = std::env::var(stig::HOME_VAR).unwrap();
         let home = PathBuf::from(&fleet_home);
         assert!(
-            Path::new("/run/.containerenv").exists() && fleet_home.contains("/fleet/"),
+            eitri::fs::present(b, Path::new("/run/.containerenv"))
+                && fleet_home.contains("/fleet/"),
             "the drills run only in a fleet's harness container (fleet.sh test)"
         );
         let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
@@ -196,7 +197,7 @@ fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     for b in ["sleipnir", "drgnx-key", PX] {
         assert!(
-            PathBuf::from(&share).join(b).exists(),
+            eitri::fs::present(b2, PathBuf::from(&share).join(b)),
             "fleet.sh test puts {b} in the share"
         );
     }
@@ -1954,7 +1955,7 @@ mod artifact_rows {
             assert!(out.status.success(), "git {args:?}: {:?}", out.stderr);
         };
         let origin = dir.join("origin.git");
-        if !origin.exists() {
+        if !eitri::fs::present(b, &origin) {
             eitri::fs::create_dir_all(b, dir.join("work")).unwrap();
             let o = ratatoskr::proc::Command::new("git")
                 .args(["init", "-q", "--bare", origin.to_str().unwrap()])

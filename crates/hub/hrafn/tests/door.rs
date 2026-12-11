@@ -22,8 +22,8 @@ fn out(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-fn tmp() -> tempfile::TempDir {
-    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+fn tmp(b: &saman::Blocking) -> tempfile::TempDir {
+    tempfile::tempdir_in(eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap()).unwrap()
 }
 
 fn write(b: &saman::Blocking, root: &Path, files: &[(&str, &str)]) {
@@ -65,7 +65,7 @@ fn s(v: &[&str]) -> Vec<String> {
 fn head_reads_symref_and_detached() {
     saman::entry(|b| {
         for (name, d) in doors() {
-            let t = tmp();
+            let t = tmp(b);
             let r = t.path();
             init(b, r);
             assert_eq!(
@@ -119,7 +119,7 @@ fn add_gitlink(b: &saman::Blocking, r: &Path, path: &str) {
 fn ls_tree_lists_blobs_and_skips_gitlinks() {
     saman::entry(|b| {
         for (name, d) in doors() {
-            let t = tmp();
+            let t = tmp(b);
             let r = t.path();
             init(b, r);
             write(b, r, &[("a.txt", "a\n"), ("d/e/b.rs", "fn b() {}\n")]);
@@ -152,7 +152,7 @@ fn ls_tree_lists_blobs_and_skips_gitlinks() {
 fn gitlinks_and_renames_handled() {
     saman::entry(|b| {
         for (name, d) in doors() {
-            let t = tmp();
+            let t = tmp(b);
             let r = t.path();
             init(b, r);
             write(
@@ -215,7 +215,7 @@ fn gitlinks_and_renames_handled() {
 fn stat_status_reports_dirty_and_untracked() {
     saman::entry(|b| {
         for (name, d) in doors() {
-            let t = tmp();
+            let t = tmp(b);
             let r = t.path();
             init(b, r);
             let files = ["a.txt", "b.txt", "c.txt", "e.txt", ".gitignore"];
@@ -272,7 +272,7 @@ const ATTRS: &str = "a.txt filter=mark\nb.txt text\nc.txt eol=crlf\nd.txt ident\
 fn filtered_names_conversion_attributes() {
     saman::entry(|b| {
         for (name, d) in doors() {
-            let t = tmp();
+            let t = tmp(b);
             let r = t.path();
             init(b, r);
             write(b, r, &[(".gitattributes", ATTRS)]);
@@ -322,7 +322,7 @@ fn git_dir_snapshot(b: &saman::Blocking, r: &Path) -> Vec<(PathBuf, std::time::S
 #[test]
 fn gix_door_runs_no_filters_or_hooks() {
     saman::entry(|b| {
-        let t = tmp();
+        let t = tmp(b);
         let r = t.path().join("repo");
         let bin = t.path().join("bin");
         eitri::fs::create_dir_all(b, &r).unwrap();
@@ -391,7 +391,7 @@ fn gix_door_runs_no_filters_or_hooks() {
         g.head(b, r).unwrap();
 
         assert!(
-            !marker.exists(),
+            !eitri::fs::present(b, &marker),
             "ran: {}",
             eitri::read_string(b, &marker, 4 << 20).unwrap_or_default()
         );
@@ -409,7 +409,7 @@ fn gix_door_runs_no_filters_or_hooks() {
         // the marker works: git itself runs the filter on the same file (and fails: the marker is no filter protocol)
         drop(crate::gitfx::out(b, r, &["hash-object", "f.txt"]));
         assert!(
-            marker.exists(),
+            eitri::fs::present(b, &marker),
             "the clean filter writes the marker when git runs it"
         );
     })
@@ -419,7 +419,7 @@ fn gix_door_runs_no_filters_or_hooks() {
 #[test]
 fn raw_hash_equals_hash_object_no_filters() {
     saman::entry(|b2| {
-        let t = tmp();
+        let t = tmp(b2);
         let r = t.path();
         init(b2, r);
         git(b2, r, &["config", "filter.up.clean", "tr a-z A-Z"]);

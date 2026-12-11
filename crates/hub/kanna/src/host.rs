@@ -706,7 +706,7 @@ impl Browser {
                     },
                 );
                 #[cfg(test)]
-                tests::exited_delay(&bdir);
+                tests::exited_delay(b, &bdir);
                 annall::done(done_tx.send(()), "done_tx send");
             }),
             "thread",
@@ -1165,11 +1165,11 @@ mod tests {
 
     /// The waiter held between `exited` and its word to the host's loop while the test keeps `exited-hold` in the
     /// browser's dir: a waiter thread that a loaded machine runs late.
-    pub(super) fn exited_delay(dir: &Path) {
+    pub(super) fn exited_delay(b: &saman::Blocking, dir: &Path) {
         let hold = dir.join("exited-hold");
-        if hold.exists() {
+        if eitri::fs::present(b, &hold) {
             skuld::wait_until("the test lets the waiter go", 30, || {
-                (!hold.exists()).then_some(())
+                (!eitri::fs::present(b, &hold)).then_some(())
             });
         }
     }
@@ -1437,7 +1437,7 @@ mod tests {
             assert!(group_gone(b, pid), "nothing of its group is left");
             // the stray wrote once the browser was reaped: nothing of it came before `exited`, nor comes after
             skuld::wait_until("the stray's write", 5, || {
-                fx.bdir().join("stray-wrote").exists().then_some(())
+                eitri::fs::present(b, fx.bdir().join("stray-wrote")).then_some(())
             });
             let stray_said =
                 |f: &Frame| f.kind == KIND_CDP && f.payload.windows(9).any(|w| w == b"fromStray");
@@ -1594,7 +1594,10 @@ mod tests {
                 "3130",
             ];
             assert_eq!(main(b, args.map(OsString::from).to_vec()), EXIT_FAILED);
-            assert!(!d.exists(), "refused before it made anything");
+            assert!(
+                !eitri::fs::present(b, &d),
+                "refused before it made anything"
+            );
         })
         .unwrap();
     }

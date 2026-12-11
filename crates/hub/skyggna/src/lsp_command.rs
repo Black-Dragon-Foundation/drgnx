@@ -544,7 +544,7 @@ impl LspLauncher {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| villa::Error::invalid("an empty server command"))?;
-        if !Path::new(program).is_file() {
+        if !eitri::fs::is_file_async(&Path::new(program)).await {
             return Err(villa::Error::invalid(format!(
                 "{program} is not installed: install the adapter with Debug: Install Adapter"
             )));

@@ -570,7 +570,7 @@ impl Inner {
             .into_iter()
             .filter(|j| {
                 j.phase.ended().is_some()
-                    && self.dir(&j.id).is_dir()
+                    && eitri::fs::is_dir(b, self.dir(&j.id))
                     && Self::meta_from(j).is_some()
                     && self.end_from(b, j).is_none()
             })

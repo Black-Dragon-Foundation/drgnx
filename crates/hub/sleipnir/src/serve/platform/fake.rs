@@ -319,7 +319,7 @@ impl Platform for Fake {
     fn resize(&self, _b: &saman::Blocking, _r: &resize::Resize) -> villa::Result<()> {
         Ok(())
     }
-    fn weight_unit(&self, _id: &str) -> Option<String> {
+    fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {
         None
     }
     fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {

@@ -140,11 +140,11 @@ pub fn records_for(
 }
 
 /// The user's `mise`, from Homebrew.
-pub fn find_mise() -> Option<PathBuf> {
+pub fn find_mise(b: &saman::Blocking) -> Option<PathBuf> {
     ["/opt/homebrew/bin/mise", "/usr/local/bin/mise"]
         .into_iter()
         .map(PathBuf::from)
-        .find(|p| p.is_file())
+        .find(|p| eitri::fs::is_file(b, p))
 }
 
 /// One pin's outcome.
@@ -589,7 +589,7 @@ mod tests {
         saman::entry(|b2| {
         let dir = tempfile::tempdir().unwrap();
         // by its true name: macOS's temporary folder is under /var, a link to /private/var, and mise sees $PWD resolved
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         let bin = tempfile::tempdir().unwrap();
         let mise = bin.path().join("mise");
         hlaup::write(b2,

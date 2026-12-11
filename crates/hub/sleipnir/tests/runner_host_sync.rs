@@ -35,6 +35,7 @@ const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 /// The user's git: no system or global config, a fixed identity.
 fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let mut spec = sleipnir::tool::spec(
+        b,
         Path::new("git"),
         &[
             "-c",
@@ -266,7 +267,7 @@ fn origin_fetch_with_a_token_leaves_no_file() {
         );
         let (port, hits) = origin_server(work.path().to_path_buf(), auth.clone());
         let url = format!("http://127.0.0.1:{port}/origin.git");
-        assert!(origin.is_dir());
+        assert!(eitri::fs::is_dir(b, &origin));
 
         let root = home.join(format!("sync-cred-{}", std::process::id()));
         let mut m = Mirror::ensure(b, &root, "o").unwrap();
@@ -354,7 +355,7 @@ fn push_into_the_mirror_runs_no_hook() {
             ],
         );
         assert!(
-            !marker.exists(),
+            !eitri::fs::present(b, &marker),
             "a hook ran: {:?}",
             eitri::read_string(b, std::path::Path::new(&marker), eitri::SMALL_FILE)
         );
@@ -522,7 +523,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         };
         let agent_gone = |sock: &str| {
             assert!(
-                !Path::new(sock).exists(),
+                !eitri::fs::present(b, Path::new(sock)),
                 "the agent's socket is still there"
             );
             assert_eq!(
@@ -535,7 +536,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         for fail in [false, true] {
             let child = fetch(&private, fail);
             skuld::wait_until("the fake ssh ready", 120, || {
-                w.join("ssh.ready").exists().then_some(())
+                eitri::fs::present(b, w.join("ssh.ready")).then_some(())
             });
             let sock = eitri::read_string(
                 b,
@@ -584,7 +585,10 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         let child = fetch("not a key\n", false);
         let out = child.wait_with_output().unwrap();
         assert!(!out.status.success());
-        assert!(!w.join("ssh.ready").exists(), "git ran without the key");
+        assert!(
+            !eitri::fs::present(b, w.join("ssh.ready")),
+            "git ran without the key"
+        );
         assert_eq!(
             processes_naming(b, root.join("run").to_str().unwrap()),
             Vec::<u32>::new(),
@@ -745,7 +749,7 @@ mod guard {
                 "an eviction through a link is refused"
             );
 
-            assert!(!a.exists(), "the cache is pruned");
+            assert!(!eitri::fs::present(b, &a), "the cache is pruned");
             assert_eq!(
                 eitri::read_string(
                     b,

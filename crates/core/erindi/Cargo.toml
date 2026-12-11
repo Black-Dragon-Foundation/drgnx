@@ -9,11 +9,11 @@ publish = false
 
 [features]
 # the stub hub that the editor's tests open the link to (`erindi::stub`)
-test-hooks = ["dep:tempfile", "dep:eitri", "tokio/macros"]
+test-hooks = ["dep:tempfile", "tokio/macros"]
 
 [dependencies]
 tempfile = { workspace = true, optional = true }
-eitri = { path = "../../hub/eitri", version = "0.1.0", optional = true }  # the stub hub's cap file
+eitri = { path = "../../hub/eitri", version = "0.1.0" }  # the socket's file questions and the stub hub's cap file
 villa.workspace = true
 saman.workspace = true
 stund.workspace = true
@@ -31,7 +31,6 @@ notify.workspace = true  # the OS's word that the hub's socket came (`appears`);
 erindi = { path = ".", features = ["test-hooks"] }  # the tests of this crate open the link to the stub hub
 proptest.workspace = true
 tempfile.workspace = true
-eitri = { path = "../../hub/eitri", version = "0.1.0" }  # the stub hub's cap file and the fake `ratatoskr`
 skuld = { path = "../../hub/skuld", version = "0.1.0" }  # waits in tests
 stund = { workspace = true, features = ["test-hooks"] }  # the virtual clock of the idle and backoff rows
 tokio = { workspace = true, features = ["net", "sync", "io-util", "test-util", "macros"] }

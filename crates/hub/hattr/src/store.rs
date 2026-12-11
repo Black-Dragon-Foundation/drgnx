@@ -568,7 +568,7 @@ impl Settings {
                 "The project {project} has no project-local file: it is not served, or the hub has no config folder."
             )));
         };
-        if !local.exists() {
+        if !eitri::fs::present(b, &local) {
             if let Some(parent) = local.parent() {
                 eitri::fs::create_dir_all(b, parent)
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
@@ -878,8 +878,8 @@ impl Settings {
             && let Some(door) = self.door.get()
         {
             let real = saman::blocking::FS
-                .run("settings-folder", move |_b| {
-                    f.canonicalize().unwrap_or_else(|_| f.clone())
+                .run("settings-folder", move |b| {
+                    eitri::fs::canonicalize(b, &f).unwrap_or_else(|_| f.clone())
                 })
                 .await;
             if let Ok(real) = real

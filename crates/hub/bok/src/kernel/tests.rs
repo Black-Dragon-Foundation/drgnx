@@ -138,7 +138,7 @@ fn a_kernel_that_exits_at_once_is_an_error_with_its_stderr_and_leaves_no_file() 
                 "{e}"
             );
             assert!(
-                !folder.join("kernel-a.json").exists(),
+                !eitri::fs::present_async(&folder.join("kernel-a.json")).await,
                 "the connection file went with the kernel"
             );
         })
@@ -170,7 +170,7 @@ fn a_kernel_that_never_binds_is_killed_with_its_group_at_the_deadline() {
                 .parse()
                 .unwrap();
             skuld::wait_until("the group to go", 30, || (!group_alive(pid)).then_some(()));
-            assert!(!folder.join("kernel-b.json").exists());
+            assert!(!eitri::fs::present_async(&folder.join("kernel-b.json")).await);
         })
     })
     .unwrap();
@@ -207,7 +207,7 @@ fn a_kernel_is_ready_when_it_answers_kernel_info_and_publishes_a_status() {
                 "a kernel that ignores the request is killed after the grace: {exit:?}"
             );
             drop(serving);
-            assert!(!folder.join("kernel-c.json").exists());
+            assert!(!eitri::fs::present_async(&folder.join("kernel-c.json")).await);
         })
     })
     .unwrap();
@@ -335,10 +335,12 @@ fn interrupt_is_a_signal_to_the_group_or_a_control_message() {
             .await
             .unwrap();
             // ready does not mean the script got as far as its trap
-            skuld::wait_until("the script's trap", 30, || up.exists().then_some(()));
+            skuld::wait_until("the script's trap", 30, || {
+                eitri::fs::present(b, &up).then_some(())
+            });
             k.interrupt().unwrap();
             skuld::wait_until("the kernel's SIGINT trap", 30, || {
-                marker.exists().then_some(())
+                eitri::fs::present(b, &marker).then_some(())
             });
             k.kill().await;
 
@@ -377,7 +379,10 @@ fn interrupt_is_a_signal_to_the_group_or_a_control_message() {
                 wire::decode(&key, &f).unwrap().header.msg_type,
                 "interrupt_request"
             );
-            assert!(!marker2.exists(), "no signal was sent");
+            assert!(
+                !eitri::fs::present_async(&marker2).await,
+                "no signal was sent"
+            );
             k.kill().await;
         })
     })
@@ -728,7 +733,7 @@ fn a_kernel_that_refuses_ipc_is_started_once_more_over_tcp_and_the_error_names_b
                     && e.message().contains("no ipc"),
                 "{e}"
             );
-            assert!(!folder.join("kernel-a.json").exists());
+            assert!(!eitri::fs::present_async(&folder.join("kernel-a.json")).await);
         })
     })
     .unwrap();
@@ -823,7 +828,7 @@ fn a_listener_that_is_not_the_kernels_is_an_error_naming_the_port_and_is_never_c
                 matches!(stranger.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
                 "the hub never connected to a port that is not the kernel's"
             );
-            assert!(!folder.join("kernel-a.json").exists());
+            assert!(!eitri::fs::present_async(&folder.join("kernel-a.json")).await);
         })
     })
     .unwrap();

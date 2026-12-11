@@ -991,10 +991,10 @@ mod tests {
 
             let r = write(b, fd.as_fd(), b"reports/junit.xml", b"<testsuite/>");
             assert!(r.is_err(), "{r:?}");
-            assert!(!outside.path().join("junit.xml").exists());
+            assert!(!eitri::fs::present(b, outside.path().join("junit.xml")));
             let r = write(b, fd.as_fd(), b"reports/new/deeper.txt", b"x");
             assert!(r.is_err(), "{r:?}");
-            assert!(!outside.path().join("new").exists());
+            assert!(!eitri::fs::present(b, outside.path().join("new")));
 
             assert_eq!(
                 write(b, fd.as_fd(), b"out.txt", b"returned").unwrap(),
@@ -1016,7 +1016,10 @@ mod tests {
                 b"c"
             );
             assert!(write(b, fd.as_fd(), b"../escape.txt", b"x").is_err());
-            assert!(!d.path().parent().unwrap().join("escape.txt").exists());
+            assert!(!eitri::fs::present(
+                b,
+                d.path().parent().unwrap().join("escape.txt")
+            ));
         })
         .unwrap();
     }
@@ -1292,7 +1295,7 @@ mod tests {
             }
             let (d, fd) = job_dir(b);
             assert!(write(b, fd.as_fd(), b"target/debug/drgnx", b"elf").is_err());
-            assert!(!d.path().join("target").exists());
+            assert!(!eitri::fs::present(b, d.path().join("target")));
             let r = archive_ok(&tar(&[
                 file("reports/ok.txt", b"ok"),
                 file("runtime/target/debug/x", b"elf"),
@@ -1373,7 +1376,7 @@ mod tests {
                 eitri::fs::read_to_string(b, tree.join("src/b.rs")).unwrap(),
                 "fn b() {}\n"
             );
-            assert!(!tree.join("src/a.rs").exists());
+            assert!(!eitri::fs::present(b, tree.join("src/a.rs")));
             let mut told = told.into_inner();
             assert_eq!(told.len(), 1);
             told[0].sort();
@@ -1385,7 +1388,10 @@ mod tests {
                     ("src/b.rs".to_string(), Some(b"fn b() {}\n".to_vec())),
                 ]
             );
-            assert!(!job.join("apply").exists(), "the scratch copy goes");
+            assert!(
+                !eitri::fs::present(b, job.join("apply")),
+                "the scratch copy goes"
+            );
         })
         .unwrap();
     }

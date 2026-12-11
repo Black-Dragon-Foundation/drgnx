@@ -39,7 +39,24 @@ pub fn watch(front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
     crate::clock::spawn_in(tree, "settings:watch", async move {
         let mut dirs: HashSet<PathBuf> = HashSet::new();
         loop {
-            follow(&settings, &mut os, &mut dirs);
+            let hop = {
+                let settings = settings.clone();
+                crate::clock::blocking(move |b| {
+                    follow(b, &settings, &mut os, &mut dirs);
+                    (os, dirs)
+                })
+                .await
+            };
+            match hop {
+                Ok((o, d)) => {
+                    os = o;
+                    dirs = d;
+                }
+                Err(e) => {
+                    tracing::warn!("settings: the files are not watched any more: {e}");
+                    return;
+                }
+            }
             // an edit made before the folders were watched, or while they were looked at again, is seen here
             let changed = {
                 let settings = settings.clone();
@@ -71,11 +88,16 @@ pub fn watch(front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
 
 /// The OS watches the folder of each settings file (the nearest folder that exists, for a file whose folder is not made
 /// yet: the folder's making is an event, and the next call watches deeper), and no other.
-fn follow(settings: &Settings, os: &mut notify::RecommendedWatcher, dirs: &mut HashSet<PathBuf>) {
+fn follow(
+    b: &saman::Blocking,
+    settings: &Settings,
+    os: &mut notify::RecommendedWatcher,
+    dirs: &mut HashSet<PathBuf>,
+) {
     let want: HashSet<PathBuf> = settings
         .watched_files()
         .iter()
-        .filter_map(|f| nearest_folder(f))
+        .filter_map(|f| nearest_folder(b, f))
         .collect();
     for gone in dirs.difference(&want).cloned().collect::<Vec<_>>() {
         if let Err(e) = os.unwatch(&gone) {
@@ -99,9 +121,9 @@ fn follow(settings: &Settings, os: &mut notify::RecommendedWatcher, dirs: &mut H
 }
 
 /// The folder of FILE, or the nearest one above it that exists.
-fn nearest_folder(file: &Path) -> Option<PathBuf> {
+fn nearest_folder(b: &saman::Blocking, file: &Path) -> Option<PathBuf> {
     file.ancestors()
         .skip(1)
-        .find(|d| d.is_dir())
+        .find(|d| eitri::fs::is_dir(b, d))
         .map(Path::to_path_buf)
 }

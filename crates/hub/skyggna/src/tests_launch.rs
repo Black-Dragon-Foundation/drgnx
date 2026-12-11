@@ -107,7 +107,7 @@ fn the_platform_section_is_merged_over_the_base_and_removed() {
 fn every_predefined_variable() {
     saman::entry(|b| {
     let d = tmp(b);
-    let root = d.path().canonicalize().unwrap();
+    let root = eitri::fs::canonicalize(b, d.path()).unwrap();
     let r = root.display().to_string();
     let c = json!({
         "a": "${workspaceFolder}", "b": "${workspaceFolderBasename}", "c": "${file}", "d": "${fileWorkspaceFolder}",
@@ -157,7 +157,7 @@ fn paths_are_given_by_their_true_names() {
         )
         .unwrap();
         eitri::fs::remove_file(b, &link).unwrap();
-        let real = d.path().canonicalize().unwrap();
+        let real = eitri::fs::canonicalize(b, d.path()).unwrap();
         assert_eq!(out["w"], json!(real.display().to_string()));
         assert_eq!(
             out["p"],

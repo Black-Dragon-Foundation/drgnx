@@ -59,7 +59,7 @@ pub use index::{
     missing_window, missing_with, read_with, refresh, reset,
 };
 pub use ngram::merge::maintain;
-pub use query::{Answer, Hit, NowText, Query, Scope, now_with, search};
+pub use query::{Answer, Hit, Notice, NoticeKind, NowText, Query, Scope, now_with, search};
 pub use watch::{
     AddError, MAIN_TREE, ProjectWatch, Router, TreeSpec, Watch, WatchEvent, WatchState,
 };

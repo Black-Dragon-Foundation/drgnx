@@ -39,7 +39,7 @@ pub fn installed(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Option
         return None;
     }
     let exe = exe_path(asset, dir);
-    exe.is_file().then_some(exe)
+    eitri::fs::is_file(b, &exe).then_some(exe)
 }
 
 /// ASSET from the folder FROM (its archive, and its runtime's, as the download names them) into DIR: each checked by its
@@ -134,7 +134,7 @@ fn unpack(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Result<PathBu
     };
     let archive = dir.join(asset.file_name());
     let (staging, bin) = (dir.join("bin.new"), dir.join("bin"));
-    if staging.exists() {
+    if eitri::fs::present(b, &staging) {
         eitri::fs::remove_dir_all(b, &staging).map_err(disk)?;
     }
     eitri::fs::create_dir_all(b, &staging).map_err(disk)?;
@@ -183,7 +183,7 @@ fn unpack(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Result<PathBu
         eitri::fs::remove_file(b, dir.join(MARKER)),
         "std::fs::remove_file",
     );
-    if bin.exists() {
+    if eitri::fs::present(b, &bin) {
         eitri::fs::remove_dir_all(b, &bin).map_err(disk)?;
     }
     eitri::fs::rename(b, &staging, &bin).map_err(disk)?;

@@ -234,7 +234,7 @@ pub trait Platform: Send + Sync {
     /// Carries a grow out.
     fn resize(&self, b: &saman::Blocking, r: &Resize) -> villa::Result<()>;
     /// What job ID's CPU weight is set on; none: no weights on this platform.
-    fn weight_unit(&self, id: &str) -> Option<String>;
+    fn weight_unit(&self, b: &saman::Blocking, id: &str) -> Option<String>;
     /// Sets the CPU weight of UNIT.
     fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()>;
     /// Sets the IO weight of UNIT (`IOWeight`); a platform with none says so once and does nothing.
@@ -357,7 +357,7 @@ pub trait Platform: Send + Sync {
         None
     }
     /// Job ID's cgroup directory, where it has one.
-    fn job_cgroup(&self, _id: &str) -> Option<std::path::PathBuf> {
+    fn job_cgroup(&self, _b: &saman::Blocking, _id: &str) -> Option<std::path::PathBuf> {
         None
     }
 }

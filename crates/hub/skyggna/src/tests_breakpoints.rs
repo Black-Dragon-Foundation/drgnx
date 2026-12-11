@@ -346,7 +346,7 @@ fn a_damaged_file_starts_empty_and_is_kept_aside() {
         eitri::fs::write_async(&file, "{not json").await.unwrap();
         let mut s = opened(file.clone()).await;
         assert!(s.paths().is_empty());
-        assert!(dir.path().join("bps.json.damaged").exists());
+        assert!(eitri::fs::present_async(&dir.path().join("bps.json.damaged")).await);
         s.apply(add("/p/a.py", 1));
         s.disk().unwrap().written().await;
         assert!(

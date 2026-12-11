@@ -236,7 +236,7 @@ pub fn fetched(
         };
         let (Ok(chunks_scm), true) = (
             eitri::fs::read_to_string(b2, dir.join(chunks)),
-            entry.lib.is_file(),
+            eitri::fs::is_file(b2, &entry.lib),
         ) else {
             continue;
         };

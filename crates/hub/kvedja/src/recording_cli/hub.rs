@@ -127,7 +127,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         return fail("start", "not a start command");
     };
     let run = super::run_dir(name, env);
-    if run.exists() {
+    if eitri::fs::present(b, &run) {
         return fail("start", format!("{} already exists", run.display()));
     }
     let root = root.clone().unwrap_or_else(|| default_root(env, name));
@@ -362,7 +362,7 @@ mod tests {
             .expect_err("the hub still runs");
             assert!(e.to_string().contains("still runs"), "{e}");
             assert_eq!(eitri::fs::read_to_string(b, &file).unwrap(), text);
-            assert!(!dir.path().join("manifest.json.tmp").exists());
+            assert!(!eitri::fs::present(b, dir.path().join("manifest.json.tmp")));
         })
         .unwrap();
     }

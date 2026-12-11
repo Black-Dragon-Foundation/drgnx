@@ -1313,6 +1313,7 @@ pub fn commits_since(b: &saman::Blocking, repo: &Path, base: &str) -> Vec<(Strin
 /// recorded that no commit implements yet; a commit already known is left as it is.  Decisions recorded before the
 /// session's next commit belong to that commit (the brief asks for one commit per decision); none: unlinked.
 pub fn link_commits_in(
+    b: &saman::Blocking,
     tx: &mut WTx<'_>,
     session: &str,
     repo: &Path,
@@ -1338,7 +1339,7 @@ pub fn link_commits_in(
                     let mut d =
                         json!({"sha": sha, "repo": repo.to_string_lossy(), "session": session});
                     // the run's store keeps the commit once the task's tree is removed
-                    if let Some(store) = store_beside(repo) {
+                    if let Some(store) = store_beside(b, repo) {
                         d["store"] = json!(store.to_string_lossy());
                     }
                     d
@@ -1365,21 +1366,25 @@ pub fn link_commits_in(
 }
 
 /// The run store beside a task's tree (`<root>/<run>/<task>` has `<root>/<run>.git`), when there is one.
-fn store_beside(tree: &Path) -> Option<PathBuf> {
+fn store_beside(b: &saman::Blocking, tree: &Path) -> Option<PathBuf> {
     let run = tree.parent()?;
     let name = run.file_name()?.to_string_lossy().into_owned();
-    Some(run.with_file_name(format!("{name}.git"))).filter(|s| s.is_dir())
+    Some(run.with_file_name(format!("{name}.git"))).filter(|s| eitri::fs::is_dir(b, s))
 }
 
 /// The folder to read a commit's history in, from its entity's DATA: the run's trusted store when it has one, else
 /// the recorded repository while it is there and TOUCHED does not name it (plain git never runs where a sandboxed
 /// agent worked).
-pub fn store_in(data: &Value, touched: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+pub fn store_in(
+    b: &saman::Blocking,
+    data: &Value,
+    touched: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let dir = |key: &str| {
         data.get(key)
             .and_then(Value::as_str)
             .map(PathBuf::from)
-            .filter(|p| p.is_dir())
+            .filter(|p| eitri::fs::is_dir(b, p))
     };
     dir("store").or_else(|| dir("repo").filter(|r| !touched(r)))
 }
@@ -1391,7 +1396,11 @@ pub async fn store_of(f: &dyn Host, data: &Value) -> Option<PathBuf> {
         .and_then(Value::as_str)
         .map(PathBuf::from)?;
     let touched = f.runs().git().is_touched(&repo).await.unwrap_or(true);
-    store_in(data, &|_| touched)
+    let data = data.clone();
+    crate::clock::blocking(move |b| store_in(b, &data, &|_| touched))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The commit SESSION's earliest step with a recorded head saw: where its own commits start (a hint; git may not know
@@ -1444,7 +1453,9 @@ pub async fn link_new_commits(
     let caller = crate::runner::service();
     if let Err(e) = writer
         .write(&caller, "commits/link", move |tx| {
-            link_commits_in(tx, &sid, &dir, &commits)
+            // the writer's thread is no runtime's: it takes its own token
+            saman::entry(|b| link_commits_in(b, tx, &sid, &dir, &commits))
+                .expect("the writer's thread takes a token")
         })
         .await
     {

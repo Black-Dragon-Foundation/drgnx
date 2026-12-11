@@ -108,7 +108,7 @@ fn a_container_image_off_the_list_or_by_tag_is_refused_at_submit() {
                 assert!(!e.message.is_empty(), "{what}: the refusal says why");
             }
             assert!(
-                r.list(None, false).await.is_empty(),
+                r.list(None, false).await.unwrap().is_empty(),
                 "a refused image leaves no job"
             );
         })

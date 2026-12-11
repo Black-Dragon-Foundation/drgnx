@@ -23,12 +23,12 @@ fn ratatoskr() -> String {
 
 /// Fixture NAME in the tree: where the build left the tree, else under the current folder. A binary built in a
 /// container (at `/work`) runs where that path isn't; the fleet's harness and the checks start in the tree's root.
-fn fixture(name: &str) -> PathBuf {
+fn fixture(b: &saman::Blocking, name: &str) -> PathBuf {
     const IN_TREE: &str = "test/fixtures/projects";
     let built = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .join(IN_TREE);
-    let base = if built.is_dir() {
+    let base = if eitri::fs::is_dir(b, &built) {
         built
     } else {
         std::env::current_dir().unwrap().join(IN_TREE)
@@ -84,7 +84,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// later run is that project, and its add is refused as that project already (`is project "fixture-NAME" (…)
 /// already`). A refusal for the name alone (a registration from an older root) fails here, naming it.
 fn repo(b: &saman::Blocking, name: &str, tmp: &Path) -> PathBuf {
-    let stable = raun::fixture::stable(b, name, &fixture(name))
+    let stable = raun::fixture::stable(b, name, &fixture(b, name))
         .unwrap_or_else(|e| panic!("{name}: its stable repository: {e}"));
     let project = format!("fixture-{name}");
     let (rc, text) = run(
@@ -193,7 +193,7 @@ fn walk(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     for e in eitri::fs::read_dir(b, dir).into_iter().flatten().flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             out.extend(walk(b, &p));
         } else {
             out.push(p);

@@ -7,7 +7,8 @@
 //!   (`saman::join(h)`, `saman::recv(&rx)`). The new call lacks the token: the `blocking` rule gives it in the next round
 //!   (run both: `fix=paths,blocking`), and an async caller gets the form's `_async` function there;
 //! - `unused_imports` at the import that the rename left unused: the import goes (a leaf of a group, or the whole `use`);
-//! - `clippy::needless_borrow` at the `&` of a `saman::recv(b, &rx)` whose receiver is a reference already: the `&` goes.
+//! - `clippy::needless_borrow` (and `needless_borrows_for_generic_args`) at the `&` of a call written with a borrowed
+//!   receiver (`saman::recv(b, &rx)`, `eitri::fs::present(b, &path)`) whose receiver is a reference already: the `&` goes.
 //!
 //! The path in the call position only: a banned function that is not called (`.map(std::fs::remove_file)`) is reported,
 //! for a token form takes one argument more than the function it replaces.
@@ -99,6 +100,57 @@ const FORMS: &[(&str, &str, Shape)] = &[
         "eitri::socket::connect_tcp_timeout",
         Shape::Path,
     ),
+    // the questions asked of a path: the receiver is borrowed, as the method borrowed it
+    (
+        "std::path::Path::exists",
+        "eitri::fs::present",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::try_exists",
+        "eitri::fs::exists",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::is_dir",
+        "eitri::fs::is_dir",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::is_file",
+        "eitri::fs::is_file",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::is_symlink",
+        "eitri::fs::is_symlink",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::metadata",
+        "eitri::fs::metadata",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::symlink_metadata",
+        "eitri::fs::symlink_metadata",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::canonicalize",
+        "eitri::fs::canonicalize",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::read_dir",
+        "eitri::fs::read_dir",
+        Shape::Borrowed,
+    ),
+    (
+        "std::path::Path::read_link",
+        "eitri::fs::read_link",
+        Shape::Borrowed,
+    ),
     (
         "std::thread::JoinHandle::join",
         "saman::join",
@@ -129,6 +181,7 @@ impl Rule for Paths {
             "clippy::disallowed_methods",
             "unused_imports",
             "clippy::needless_borrow",
+            "clippy::needless_borrows_for_generic_args",
         ]
     }
 
@@ -152,7 +205,9 @@ impl Rule for Paths {
         let lines = Lines::new(text);
         match d.code.as_str() {
             "clippy::disallowed_methods" => banned(d, file, &lines),
-            "clippy::needless_borrow" => borrowed(d, file, &lines),
+            "clippy::needless_borrow" | "clippy::needless_borrows_for_generic_args" => {
+                borrowed(d, file, &lines)
+            }
             "unused_imports" => unused_import(d, file, &lines),
             _ => Outcome::Skip,
         }
@@ -285,10 +340,12 @@ impl<'ast> Visit<'ast> for Borrows<'_> {
                 .iter()
                 .map(|s| s.ident.to_string())
                 .collect();
-            let recv = matches!(
-                segs.iter().map(String::as_str).collect::<Vec<_>>()[..],
-                [.., "saman", "recv"] | [.., "saman", "recv_timeout"]
-            );
+            // the calls this rule writes with a borrowed receiver
+            let recv = FORMS.iter().any(|(_, new, shape)| {
+                *shape == Shape::Borrowed
+                    && segs.len() >= 2
+                    && new.rsplit("::").zip(segs.iter().rev()).all(|(a, b)| a == b)
+            });
             if recv && c.args.iter().any(|a| self.lines.range(a.span()) == self.at) {
                 self.found = true;
             }

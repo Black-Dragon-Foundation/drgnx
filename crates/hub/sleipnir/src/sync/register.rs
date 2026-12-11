@@ -268,13 +268,14 @@ impl Register {
                     ));
                     let to = self.root.join(&to_rel);
                     let keep = !gate_here && !self.entries.contains_key(&any);
-                    let moved = if keep && !to.exists() && from.exists() {
-                        eitri::rename_dir(b, &from, &to).map_err(|e| e.to_string())
-                    } else if from.exists() {
-                        eitri::fs::remove_dir_all(b, &from).map_err(|e| e.to_string())
-                    } else {
-                        Ok(())
-                    };
+                    let moved =
+                        if keep && !eitri::fs::present(b, &to) && eitri::fs::present(b, &from) {
+                            eitri::rename_dir(b, &from, &to).map_err(|e| e.to_string())
+                        } else if eitri::fs::present(b, &from) {
+                            eitri::fs::remove_dir_all(b, &from).map_err(|e| e.to_string())
+                        } else {
+                            Ok(())
+                        };
                     if let Err(err) = moved {
                         tracing::warn!(id = %id, error = %err, "the disk register: a fetch folder not moved");
                     }
@@ -939,10 +940,10 @@ mod tests {
                 );
                 for role in ["gate", "author"] {
                     assert!(
-                        !root
-                            .join("artifacts")
-                            .join(format!("p@{role}@fetch@{kf}"))
-                            .exists(),
+                        !eitri::fs::present(
+                            b,
+                            root.join("artifacts").join(format!("p@{role}@fetch@{kf}"))
+                        ),
                         "{role}'s fetch folder stays"
                     );
                 }
@@ -951,11 +952,11 @@ mod tests {
                     Some(image_id.clone()),
                     "the image is a part of its artifact"
                 );
-                assert!(
+                assert!(eitri::fs::is_dir(
+                    b,
                     root.join("artifacts")
                         .join(format!("p@author@command@{kc}"))
-                        .is_dir()
-                );
+                ));
                 let d: serde_json::Value =
                     serde_json::from_str(&eitri::read_string(b, &path, eitri::SMALL_FILE).unwrap())
                         .unwrap();
@@ -1092,7 +1093,7 @@ mod tests {
                 (u.kind, rel),
                 (ItemKind::Unknown, PathBuf::from("jobs/stray.1"))
             );
-            assert!(root.join("jobs/stray.1").exists(), "kept");
+            assert!(eitri::fs::present(b, root.join("jobs/stray.1")), "kept");
             // a second pass reports it again and adds nothing new
             assert_eq!(r.reconcile(b).len(), 3);
             assert_eq!(r.items().len(), 5);

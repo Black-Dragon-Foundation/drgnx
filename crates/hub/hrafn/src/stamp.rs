@@ -22,7 +22,7 @@ pub struct Stamp {
 /// gitdir (`gitdir: PATH`); a linked tree's gitdir holds a `commondir` file.
 pub fn gitdirs(b: &saman::Blocking, root: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot = root.join(".git");
-    let gitdir = if dot.is_dir() {
+    let gitdir = if eitri::fs::is_dir(b, &dot) {
         dot
     } else {
         let s = eitri::read_string(b, &dot, crate::proc::TEXT_CAP).ok()?;

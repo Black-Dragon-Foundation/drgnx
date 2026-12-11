@@ -428,14 +428,28 @@ pub trait ReturnedHistory: Send + Sync {
     fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool;
 }
 
+impl Hooks {
+    /// The hooks of a hub with none installed, and the host's tools looked for now (`systemd --user`, `podman`): the
+    /// look reads the disk, so it takes the token ([`Hooks::default`] looks at nothing).
+    pub fn new(b: &saman::Blocking) -> Hooks {
+        Hooks {
+            systemd: unit::systemd_user(b),
+            podman: unit::find_on_path(b, "podman"),
+            ..Hooks::default()
+        }
+    }
+}
+
+/// No hook installed and no host tool looked for (no `systemd --user`, no `podman`): a test's base, and what
+/// [`Hooks::new`] adds the host's tools to.
 impl Default for Hooks {
     fn default() -> Hooks {
         Hooks {
             writer: None,
             editors: None,
             memory: "4G".into(),
-            systemd: unit::systemd_user(),
-            podman: unit::find_on_path("podman"),
+            systemd: false,
+            podman: None,
             px_dir: std::env::current_exe()
                 .ok()
                 .and_then(|e| e.parent().map(Path::to_path_buf)),
@@ -1020,7 +1034,7 @@ fn some_paths(paths: &[String]) -> String {
 fn tree_key_at(b: &saman::Blocking, cwd: &Path) -> Option<(PathBuf, String, Snap)> {
     let top = cwd
         .ancestors()
-        .find(|d| d.join(".git").exists())?
+        .find(|d| eitri::fs::present(b, d.join(".git")))?
         .to_path_buf();
     let inputs = sleipnir::sync::capture::capture(b, &top, &[]).ok()?;
     let overlay =
@@ -1448,7 +1462,7 @@ impl Runner {
         let Some(i) = self.inner.get() else {
             return false;
         };
-        i.meta(id).await.is_some() && !i.dir(id).join(SHARED).exists()
+        i.meta(id).await.is_some() && !eitri::fs::present_async(&i.dir(id).join(SHARED)).await
     }
 
     /// Whether the job's row says running but its process is gone (the supervisor's `dead-wait`).
@@ -1524,18 +1538,31 @@ impl Runner {
             || saman::lock(&self.unsettled.jobs)
                 .iter()
                 .any(|(_, cwd)| cwd.starts_with(top))
-            || self
-                .list(None, true)
-                .await
-                .iter()
-                .any(|r| Path::new(&r.cwd).starts_with(top))
+            || match self.list(None, true).await {
+                Ok(rows) => rows.iter().any(|r| Path::new(&r.cwd).starts_with(top)),
+                // jobs that cannot be read cannot be shown to be absent: the tree counts as busy
+                Err(e) => {
+                    tracing::warn!(
+                        "exec: the tree {} counts as busy: {}",
+                        top.display(),
+                        e.message
+                    );
+                    true
+                }
+            }
     }
 
-    /// The jobs, newest first; SESSION only that session's, RUNNING only those that run.
-    pub async fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
-        match self.inner.get() {
-            Some(i) => i.list(session, running).await,
-            None => vec![],
+    /// The jobs, newest first; SESSION only that session's, RUNNING only those that run. Before the runners ever opened
+    /// nothing runs, so the list is empty and true; when their queue did not open ([`Runner::down`]) or the job store
+    /// cannot be read it is an error, never an empty list that says "no jobs".
+    pub async fn list(&self, session: Option<&str>, running: bool) -> Result<Vec<ExecRow>, Error> {
+        match (self.inner.get(), self.down()) {
+            (Some(i), _) => i.list(session, running).await,
+            (None, Some(why)) => Err(error(
+                ErrorCode::Internal,
+                format!("the jobs are down: {why}"),
+            )),
+            (None, None) => Ok(vec![]),
         }
     }
 

@@ -98,7 +98,8 @@ impl Filter {
     ) -> std::io::Result<Filter> {
         use hrafn::Git;
         let repo_layer = hrafn::files::read_repo(b, repo)?;
-        let nested = hrafn::GitCli.nested(b, repo).unwrap_or_default();
+        // a git that cannot list the nested repositories is an error of the read: their rules are not dropped quietly
+        let nested = hrafn::GitCli.nested(b, repo)?;
         Ok(Filter {
             rules: Arc::new(Rules::new(
                 &hrafn::rules::builtin_rules(),

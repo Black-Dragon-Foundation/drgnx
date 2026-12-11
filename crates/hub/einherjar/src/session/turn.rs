@@ -208,7 +208,7 @@ impl Session {
                 Event::Request(Incoming::ReadFile(req, resp)) => {
                     let v = serde_json::to_value(&req).unwrap_or_default();
                     let path = v.get("path").and_then(Value::as_str).unwrap_or("");
-                    if self.project_chat() && self.in_project(path) {
+                    if self.project_chat() && self.in_project(path).await {
                         // the pair door asks the editor: on a task of its own, so this loop never waits on one
                         let me = self.clone();
                         crate::clock::spawn("session:pair-read", async move {
@@ -236,7 +236,7 @@ impl Session {
                 Event::Request(Incoming::WriteFile(req, resp)) => {
                     let v = serde_json::to_value(&req).unwrap_or_default();
                     let path = v.get("path").and_then(Value::as_str).unwrap_or("");
-                    if self.project_chat() && self.in_project(path) {
+                    if self.project_chat() && self.in_project(path).await {
                         // a chat's write of its project goes through the pair door, on a task of its own
                         let me = self.clone();
                         crate::clock::spawn("session:pair-write", async move {

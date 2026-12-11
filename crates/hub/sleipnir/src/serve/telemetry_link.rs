@@ -110,7 +110,7 @@ impl<W: Write + 'static> Serve<W> {
                 let mut slots: BTreeMap<String, Vec<String>> = BTreeMap::new();
                 for m in &started {
                     let id = &m.r.job;
-                    if let Some(cgroup) = ctx.platform.job_cgroup(id) {
+                    if let Some(cgroup) = ctx.platform.job_cgroup(b, id) {
                         targets.push(Target::job(id, cgroup));
                     }
                     if let Some(s) = &m.slot {

@@ -643,6 +643,15 @@ impl Run {
             "a batch the stuck writer never acknowledged is not on the file"
         );
         (self.stopped, self.ran_here) = tracked;
+        self.due(b);
+    }
+
+    /// After a lost batch the file is as the last ack left it, but the time went on: a job's deadline can have passed
+    /// with its end lost (a `Clock` step's batch). The restarted hub's queue runs what is due at once (`run_due` at the
+    /// first `next_due`), so the store ends it before anything else is asked.
+    fn due(&mut self, b: &saman::Blocking) {
+        self.store.run_due(&ctx(self.now)).unwrap();
+        self.acked(b);
     }
 
     /// The store sealed and every batch acknowledged.
@@ -652,7 +661,8 @@ impl Run {
     }
 
     /// OP, and the process ends at POINT of the writer's protocol: 0, before the ack of OP's batch (it never reaches the
-    /// file); 1, after that ack; 2, after that ack and the store's restart (run twice: the second changes nothing).
+    /// file, and the restarted hub runs what is due); 1, after that ack; 2, after that ack and the store's restart (run
+    /// twice: the second changes nothing).
     fn crash(&mut self, b: &saman::Blocking, op: &Op, point: u8) {
         self.acked(b);
         let before = snapshot(&self.store);
@@ -676,6 +686,7 @@ impl Run {
             );
             // the step is lost with its batch: what it stopped or ran is not so
             (self.stopped, self.ran_here) = tracked;
+            self.due(b);
             return;
         }
         assert_eq!(

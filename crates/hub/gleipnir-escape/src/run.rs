@@ -168,7 +168,8 @@ pub fn detect_host(b2: &saman::Blocking, probe: &Path) -> Host {
         )
         .is_ok_and(|o| o.status.success());
     Host {
-        in_container: Path::new("/run/.containerenv").exists() || Path::new("/.dockerenv").exists(),
+        in_container: eitri::fs::present(b2, Path::new("/run/.containerenv"))
+            || eitri::fs::present(b2, Path::new("/.dockerenv")),
         root,
         landlock_abi,
         x32,
@@ -806,7 +807,7 @@ fn pause_dance(
         for (path, target) in swaps {
             let mut aside = path.clone().into_os_string();
             aside.push(".orig");
-            let renamed = if path.is_dir() {
+            let renamed = if eitri::fs::is_dir(b, path) {
                 eitri::rename_dir(b, path, Path::new(&aside))
             } else {
                 eitri::rename_file(b, path, Path::new(&aside))

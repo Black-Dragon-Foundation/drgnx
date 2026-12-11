@@ -152,7 +152,7 @@ pub fn golden_dir() -> PathBuf {
 /// written instead (`no_update_marker_is_left` fails, so that the marker is never left in).
 pub fn golden(b: &saman::Blocking, name: &str, actual: &str) {
     let path = golden_dir().join(name);
-    if golden_dir().join("UPDATE").exists() {
+    if eitri::fs::present(b, golden_dir().join("UPDATE")) {
         if let Some(parent) = path.parent() {
             eitri::fs::create_dir_all(b, parent).unwrap();
         }
@@ -165,11 +165,11 @@ pub fn golden(b: &saman::Blocking, name: &str, actual: &str) {
 }
 
 /// The first executable NAME in PATH.
-pub fn find_program(name: &str) -> PathBuf {
+pub fn find_program(b: &saman::Blocking, name: &str) -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .map(|d| d.join(name))
-        .find(|p| p.is_file())
+        .find(|p| eitri::fs::is_file(b, p))
         .unwrap_or_else(|| panic!("the check image has no `{name}`"))
 }
 
@@ -205,7 +205,7 @@ pub fn run(b: &saman::Blocking, program: &str, args: &[&str], dir: &Path) -> (St
     let home = dir.join("home");
     eitri::fs::create_dir_all(b, &home).unwrap();
     let spec = draugr::Spec {
-        program: find_program(program),
+        program: find_program(b, program),
         args: args.iter().map(OsString::from).collect(),
         env: draugr::env::build(
             &[],

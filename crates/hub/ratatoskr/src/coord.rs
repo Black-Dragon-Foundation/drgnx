@@ -917,7 +917,7 @@ mod tests {
                 let (config, work) = (dir.path().join("config"), dir.path().join("work"));
                 eitri::fs::create_dir_all_async(&config).await.unwrap();
                 eitri::fs::create_dir_all_async(&work).await.unwrap();
-                let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
+                let mock = skuld::workspace_bin_built(b2, "domr", "ratatoskr-mock", None);
                 let file = config.join("settings.toml");
                 eitri::fs::write_async(
             &file,

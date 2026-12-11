@@ -1316,6 +1316,7 @@ pub(super) mod tests {
         pub(in crate::runners::cloud) fn start(b: &saman::Blocking) -> Mock {
             use std::io::BufRead;
             let mut child = crate::proc::Command::new(skuld::workspace_bin_built(
+                b,
                 "domr",
                 "ratatoskr-mock",
                 None,

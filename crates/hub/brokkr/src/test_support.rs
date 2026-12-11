@@ -39,7 +39,7 @@ pub fn fixture(b: &saman::Blocking, name: &str) -> PathBuf {
     let manifest = fixtures_dir()
         .join("manifests")
         .join(format!("{name}.json"));
-    assert!(manifest.is_file(), "no fixture {name}");
+    assert!(eitri::fs::is_file(b, &manifest), "no fixture {name}");
     FIXTURES
         .get_or_init(|| {
             BUILDS.fetch_add(1, Ordering::SeqCst);
@@ -171,7 +171,7 @@ fn build(
     args.push(crate_dir.join("Cargo.toml").into());
     args.push("--target-dir".into());
     args.push(out.join("build").into());
-    if crate_dir.join("Cargo.lock").is_file() {
+    if eitri::fs::is_file(b2, crate_dir.join("Cargo.lock")) {
         args.push("--locked".into());
     }
     let env = child_env(std::env::vars_os(), &[]);
@@ -243,7 +243,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert_eq!(m.name.as_str(), name, "a manifest is named after its file");
                 assert!(
-                    fixtures_dir().join(format!("src/bin/{name}.rs")).is_file(),
+                    eitri::fs::is_file(b, fixtures_dir().join(format!("src/bin/{name}.rs"))),
                     "{name} has no source"
                 );
                 seen += 1;
@@ -291,7 +291,11 @@ mod tests {
                 hs.into_iter().map(|h| h.join().unwrap().unwrap()).collect()
             });
             assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "built more than once");
-            assert!(folders.iter().all(|f| f.join("plugin.wasm").is_file()));
+            assert!(
+                folders
+                    .iter()
+                    .all(|f| eitri::fs::is_file(b, f.join("plugin.wasm")))
+            );
             // every fixture is a component, and `scan` reads the folder it was installed to
             let root = out_dir().join("plugins");
             let found = scan(b, &root);

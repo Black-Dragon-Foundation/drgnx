@@ -40,7 +40,10 @@ impl Queue {
             .ask_owner(move |_, q, st| q.check_state_in(st, &name))
             .await?;
         let found = jb::answered(later).await?;
-        Ok(self.check_state_from(&jobs, check, found))
+        // the stages' log files are looked for on the owner thread, which holds the token
+        let name = check.to_string();
+        self.ask_owner(move |b, q, _| q.check_state_from(b, &jobs, &name, found))
+            .await
     }
 
     /// `jobs/checks`: the open checks and the last LIMIT ended ones, as lines.
@@ -705,6 +708,12 @@ impl Queue {
     pub async fn pending(&self, id: &str) -> villa::Result<Option<Value>> {
         let id = id.to_string();
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
+    }
+
+    /// Why this machine admits jobs by count (its probe is down or missing); none while the probe admits. Read from the
+    /// local runner's own state, not through the owner: it answers while the owner is busy.
+    pub fn local_degraded(&self) -> Option<runstav::methods::hub::Degraded> {
+        self.local.degraded()
     }
 
     /// Every job the job store holds (LIVE: only those that have not ended).

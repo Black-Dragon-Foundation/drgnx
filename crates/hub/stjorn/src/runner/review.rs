@@ -1569,7 +1569,7 @@ pub async fn make_branch_tree(
     branch: &str,
     path: &Path,
 ) -> Result<(), super::GitError> {
-    if path.exists() {
+    if eitri::fs::present_async(&path).await {
         return Ok(());
     }
     let p = path.to_string_lossy().into_owned();
@@ -2518,15 +2518,17 @@ mod tests {
                 );
                 let (a, b) = (a.unwrap(), b.unwrap());
                 assert_eq!(a, b);
-                assert!(a.join(".git").exists(), "{job}: the tree is there");
+                assert!(
+                    eitri::fs::present_async(&a.join(".git")).await,
+                    "{job}: the tree is there"
+                );
                 // its folder gone while git still lists it: made again
                 eitri::fs::remove_dir_all_async(&a).await.unwrap();
                 assert!(
-                    job_tree(&git, &repo, &job, &t1)
-                        .await
-                        .unwrap()
-                        .join(".git")
-                        .exists()
+                    eitri::fs::present_async(
+                        &job_tree(&git, &repo, &job, &t1).await.unwrap().join(".git")
+                    )
+                    .await
                 );
             }
         })

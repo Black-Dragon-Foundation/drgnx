@@ -38,7 +38,7 @@ fn ghost_rows_do_not_survive_a_hub_restart() {
             let d = tempfile::tempdir().unwrap();
             let r = open(b, d.path());
             let id = ended_unrecorded(&r, d.path(), forseti::Verdict::Red).await;
-            let running = r.list(None, true).await;
+            let running = r.list(None, true).await.unwrap();
             assert!(
                 running.iter().all(|row| row.id != id),
                 "the ended job is no running row: {running:?}"
@@ -57,6 +57,66 @@ fn ghost_rows_do_not_survive_a_hub_restart() {
     .unwrap();
 }
 
+/// [D] (a dead part shows a state) The list is the job store's. Runners that never opened run nothing, so the list is
+/// empty and true; runners whose queue did not open, or whose store cannot be read, answer an error that names why, never
+/// an empty list that says "no jobs", and the tree-busy question counts jobs it cannot read as busy.
+#[test]
+fn a_list_the_store_cannot_give_is_an_error_not_no_jobs() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let never = Runner::default();
+            assert!(
+                never.list(None, false).await.unwrap().is_empty(),
+                "nothing ever ran"
+            );
+            // the queue does not open: a folder where the store's file belongs
+            let d = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_async(d.path().join("jobs.db"))
+                .await
+                .unwrap();
+            let down = open(b, d.path());
+            let e = down
+                .list(None, false)
+                .await
+                .expect_err("the runners are down");
+            assert!(e.message.contains("the jobs are down"), "{}", e.message);
+            assert!(e.message.contains("the job store"), "{}", e.message);
+            assert!(
+                down.busy_in(d.path()).await,
+                "jobs that cannot be read are not shown absent"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// [D] (a dead part shows a state) The queue's owner is gone while the runners are open: the list is an error naming
+/// the store, not an empty list.
+#[test]
+fn a_list_over_a_stopped_queue_is_an_error() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            // the owner's end blocks: off the runtime, as the hub's stop tree calls it
+            let r = blocking(b, move |b2| {
+                assert!(r.shutdown_queue(b2).is_some(), "the owner ended");
+                r
+            });
+            let e = stund::real::timeout(Duration::from_secs(30), r.list(None, false))
+                .await
+                .expect("the list answers")
+                .expect_err("the store cannot be read");
+            assert!(
+                e.message.contains("the job store could not be read"),
+                "{}",
+                e.message
+            );
+        })
+    })
+    .unwrap();
+}
+
 /// [D] (D2) The start settles what the last hub left: every job the store ended whose folder has no record gets its
 /// record from `finish_unrecorded`, and a second call has nothing to do.
 #[test]
@@ -69,9 +129,12 @@ fn ended_jobs_never_list_as_running_after_a_restart() {
             let inner = r.inner.get().unwrap().clone();
             saman::lock(&inner.finishing).remove(&id);
             let record = inner.dir(&id).join(RECORDED);
-            assert!(!record.exists(), "no record yet");
+            assert!(!eitri::fs::present_async(&record).await, "no record yet");
             assert_eq!(inner.finish_unrecorded().await, 1);
-            assert!(record.exists(), "the job layer recorded the end");
+            assert!(
+                eitri::fs::present_async(&record).await,
+                "the job layer recorded the end"
+            );
             assert_eq!(inner.finish_unrecorded().await, 0, "a second call");
             let row = r.get(&id).await.expect("the job");
             assert_eq!(row.status, ExecStatus::Done, "{row:?}");

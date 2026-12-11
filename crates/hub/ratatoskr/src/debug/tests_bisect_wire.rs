@@ -148,7 +148,7 @@ fn commits_and_records_become_trees_a_slot_runs() {
             eitri::fs::read_to_string(b, slot.join("lib/new.py")).unwrap(),
             "n = 1\n"
         );
-        assert!(!slot.join("b.py").exists());
+        assert!(!eitri::fs::present(b, slot.join("b.py")));
         let mode = eitri::fs::metadata(b, slot.join("run.sh"))
             .unwrap()
             .permissions()
@@ -163,7 +163,10 @@ fn commits_and_records_become_trees_a_slot_runs() {
             eitri::fs::read_to_string(b, slot.join("b.py")).unwrap(),
             "y = 1\n"
         );
-        assert!(!slot.join("lib/new.py").exists(), "nothing stale stays");
+        assert!(
+            !eitri::fs::present(b, slot.join("lib/new.py")),
+            "nothing stale stays"
+        );
 
         // the hunks between two states, and a tree with some of them
         let hunks = stage.hunks(b, &states[0].tree, &states[3].tree).unwrap();
@@ -180,7 +183,10 @@ fn commits_and_records_become_trees_a_slot_runs() {
             "y = 1\n"
         );
         stage.drop_slots(b);
-        assert!(!work.join("slot-0").exists() && !work.join("slot-1").exists());
+        assert!(
+            !eitri::fs::present(b, work.join("slot-0"))
+                && !eitri::fs::present(b, work.join("slot-1"))
+        );
     })
     .unwrap();
 }

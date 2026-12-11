@@ -63,7 +63,14 @@ names the temporary), `write_atomic`, `read`, `read_to_string`, `read_sys_to_str
 `remove_file`, `remove_dir`, `remove_dir_all`, `metadata`, `symlink_metadata`, `exists`, `read_dir` (the whole folder
 at once: `Entries`), `read_link`, `canonicalize`, `set_permissions`, `copy`, `hard_link`, `symlink` and `open`. Each
 takes the token and has an `_async` form; the `std::fs` function of the same name is banned outside `eitri` (and
-`hlaup`), so a call that waits on the disk always names the thread that may wait. A `File` that `open` returns is the
+`hlaup`), so a call that waits on the disk always names the thread that may wait. The same questions asked of a path
+are banned as methods (`Path::exists`, `try_exists`, `is_dir`, `is_file`, `is_symlink`, `metadata`, `symlink_metadata`,
+`canonicalize`, `read_dir`, `read_link`; `PathBuf` reaches them by deref): `eitri::fs::present`, `is_dir`, `is_file`
+and `is_symlink` answer with a `bool` as the methods do (a path that cannot be told is no), and the other forms are the
+functions above with the path first. `ReadDir::next` needs no entry: only a banned call makes a `ReadDir`, and
+`eitri::fs::read_dir` gives the entries read whole. The wasm plugin guests (`crates/hub/plugins/fixtures`, a separate
+target, not a workspace crate) are outside this rule: a guest runs in a sandbox with no host disk, and eitri cannot
+build for it. A `File` that `open` returns is the
 caller's: its reads go on a thread that may wait. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
 a call on that path until the test releases it (a slow disk, deterministically; one path per process).
 

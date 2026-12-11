@@ -15,7 +15,7 @@ pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Bt
         .ok()?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .find(|p| p.join("devices").join(dev).exists())?;
+        .find(|p| eitri::fs::present(b, p.join("devices").join(dev)))?;
     let num = |p: PathBuf| -> Option<u64> {
         eitri::read_string(b, std::path::Path::new(&p), eitri::SMALL_FILE)
             .ok()?

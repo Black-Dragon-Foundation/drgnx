@@ -31,10 +31,10 @@ use urdr::graph::search::Embedder;
 const BUILTIN: &str = "granite-embedding-small-english-r2";
 const TASK: &str = "Given a question about code, retrieve the code that answers it";
 
-fn mock_bin() -> PathBuf {
+fn mock_bin(b: &saman::Blocking) -> PathBuf {
     let bin = skuld::workspace_bin("ratatoskr-mock", None, Some("RATATOSKR_MOCK"));
     assert!(
-        bin.exists(),
+        eitri::fs::present(b, &bin),
         "{} is missing: build it first (cargo build -p domr --bin ratatoskr-mock) or name it in RATATOSKR_MOCK",
         bin.display()
     );
@@ -62,7 +62,7 @@ impl Server {
         let log = dir.join("embed.log");
         let model_file = dir.join("model.txt");
         eitri::fs::write(b, &model_file, "mock/embed-1\n").unwrap();
-        let mut child = Command::new(mock_bin())
+        let mut child = Command::new(mock_bin(b))
             .args(["embed", "--dims", "8", "--log"])
             .arg(&log)
             .arg("--model-file")

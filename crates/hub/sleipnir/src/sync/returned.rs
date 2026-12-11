@@ -149,7 +149,7 @@ fn walk(b2: &saman::Blocking, root: &Path) -> io::Result<BTreeMap<String, Found>
         Ok(())
     }
     let mut out = BTreeMap::new();
-    if root.is_dir() {
+    if eitri::fs::is_dir(b2, root) {
         go(b2, root, "", &mut out)?;
     }
     Ok(out)

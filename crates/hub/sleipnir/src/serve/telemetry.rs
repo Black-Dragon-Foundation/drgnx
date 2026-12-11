@@ -1057,7 +1057,7 @@ impl SysfsGpu {
         cards.sort();
         cards.into_iter().find_map(|c| {
             let busy = c.join("device/gpu_busy_percent");
-            busy.exists().then(|| SysfsGpu {
+            eitri::fs::present(b, &busy).then(|| SysfsGpu {
                 vram: c.join("device/mem_info_vram_used"),
                 vram_total: c.join("device/mem_info_vram_total"),
                 hwmon: eitri::fs::read_dir(b, c.join("device/hwmon"))
@@ -1227,7 +1227,7 @@ mod tests {
             let p = self.path(rel);
             eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             // a file the engine holds open is rewritten where it is, as a kernel file is
-            if p.exists() {
+            if eitri::fs::present(b, &p) {
                 eitri::write_in_place(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
                     .unwrap();
             } else {

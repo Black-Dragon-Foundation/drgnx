@@ -351,7 +351,7 @@ impl Hub {
         let installs = search.installs().clone();
         let model = p.model.as_str().to_owned();
         let from = PathBuf::from(p.from.as_str());
-        if !from.is_dir() {
+        if !eitri::fs::is_dir_async(&from).await {
             return Err(error(
                 ErrorCode::InvalidParams,
                 format!("{} is not a folder", from.display()),

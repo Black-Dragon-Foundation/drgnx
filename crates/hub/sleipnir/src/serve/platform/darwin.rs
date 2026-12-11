@@ -411,7 +411,7 @@ impl Platform for DarwinPlatform {
         ))
     }
 
-    fn weight_unit(&self, _id: &str) -> Option<String> {
+    fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {
         None
     }
 

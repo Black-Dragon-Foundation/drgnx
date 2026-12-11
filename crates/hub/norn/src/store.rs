@@ -552,7 +552,7 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-            assert!(file.exists());
+            assert!(eitri::fs::present_async(&file).await);
             let kv: String = db
                 .read(|c| {
                     Ok(

@@ -126,18 +126,18 @@ impl Watch {
     }
 
     /// The OS watches the folders ROOTS keep sessions in, and only those. Whether that changed what is watched.
-    fn set(&mut self, roots: &Roots) -> bool {
+    fn set(&mut self, b: &saman::Blocking, roots: &Roots) -> bool {
         use notify::Watcher as _;
         let mut want: HashSet<(PathBuf, bool)> = HashSet::new();
         let mut each = |dir: PathBuf| {
             let mut at = dir.as_path();
-            if at.is_dir() {
+            if eitri::fs::is_dir(b, at) {
                 want.insert((dir.clone(), true));
                 return;
             }
             while let Some(p) = at.parent() {
                 at = p;
-                if at.is_dir() {
+                if eitri::fs::is_dir(b, at) {
                     want.insert((at.to_path_buf(), false));
                     return;
                 }
@@ -212,10 +212,22 @@ pub async fn follow(f: Arc<Front>) {
         if f.dirs.get().is_some() {
             match ready(&f).await {
                 Ok(true) => {
-                    if let (Some(w), Some(roots)) = (watch.as_mut(), f.core.past.roots())
-                        && w.set(&roots)
+                    if let Some(roots) = f.core.past.roots()
+                        && let Some(mut w) = watch.take()
                     {
-                        all = true;
+                        let hop = saman::blocking::FS
+                            .run("past-watch", move |b| {
+                                let changed = w.set(b, &roots);
+                                (w, changed)
+                            })
+                            .await;
+                        match hop {
+                            Ok((w, changed)) => {
+                                watch = Some(w);
+                                all |= changed;
+                            }
+                            Err(e) => tracing::warn!("past sessions: {e}"),
+                        }
                     }
                     let done = if all {
                         scan_now(&f).await

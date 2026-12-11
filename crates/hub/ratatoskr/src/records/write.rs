@@ -710,7 +710,7 @@ mod tests {
             .unwrap_err();
             assert!(e.message.contains("spec_approved"), "{}", e.message);
             assert_eq!(f.count(TX).await, before, "nothing was written");
-            assert!(!f.root.join("docs/plans/r/p3.md").exists());
+            assert!(!eitri::fs::present_async(&f.root.join("docs/plans/r/p3.md")).await);
             // the user approves the spec
             let approve = w(json!({"record": spec, "kind": "spec", "status": "approved",
                                    "base_version": made.version}));
@@ -744,7 +744,7 @@ mod tests {
             .await
             .unwrap_err();
             assert!(e.message.contains("docs/plans"), "{}", e.message);
-            assert!(!f.root.join("docs/specs/r/p.md").exists());
+            assert!(!eitri::fs::present_async(&f.root.join("docs/specs/r/p.md")).await);
         })
     }
 

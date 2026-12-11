@@ -75,7 +75,7 @@ fn a_system_program_is_found_in_a_system_bin_folder() {
     saman::entry(|b| {
         let sh = places::trusted_program(b, "sh").unwrap();
         assert!(sh.is_absolute(), "{sh:?}");
-        assert!(sh.is_file(), "{sh:?}");
+        assert!(eitri::fs::is_file(b, &sh), "{sh:?}");
         assert_eq!(sh.file_name().unwrap(), "sh");
     })
     .unwrap();

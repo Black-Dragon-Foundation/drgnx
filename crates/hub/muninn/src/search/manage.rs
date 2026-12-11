@@ -252,7 +252,7 @@ fn remove_files(
         }
     }
     if let Some(packs) = base.map(|b| b.join(".drgnx/packs"))
-        && packs.is_dir()
+        && eitri::fs::is_dir(b2, &packs)
     {
         for e in eitri::fs::read_dir(b2, &packs)
             .map_err(|e| villa::Error::io(format!("{}: {e}", packs.display())))?

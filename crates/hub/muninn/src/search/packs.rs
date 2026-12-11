@@ -245,7 +245,7 @@ pub async fn import_with(
     now_ms: i64,
 ) -> Result<Imported, PackError> {
     let f = file.to_path_buf();
-    let (header, reader) = joined(crate::clock::blocking(move |_b| read_pack(&f)).await)??;
+    let (header, reader) = joined(crate::clock::blocking(move |b| read_pack(b, &f)).await)??;
     let reader: Arc<PackReader> = Arc::new(reader);
     let record = FingerprintRecord::from_json(&header.record)
         .map_err(|e| refused(format!("the pack's fingerprint record: {e}")))?;

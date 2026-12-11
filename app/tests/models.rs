@@ -376,7 +376,7 @@ fn notices_have_one_store() {
         while let Some(dir) = stack.pop() {
             for entry in eitri::fs::read_dir(b, &dir).expect("a folder") {
                 let path = entry.expect("an entry").path();
-                if path.is_dir() {
+                if eitri::fs::is_dir(b, &path) {
                     stack.push(path);
                 } else if path.extension().is_some_and(|e| e == "rs") {
                     let text = eitri::read_string(b, &path, 4 << 20).expect("a source");

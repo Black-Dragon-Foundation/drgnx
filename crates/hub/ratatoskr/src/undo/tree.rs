@@ -74,7 +74,7 @@ fn commit_runs(paths: &[PathBuf], subject: &str) -> [Run; 5] {
 /// The worktree's git folder: `.git`, or the folder its `.git` file names (a linked worktree).
 fn git_dir(b: &saman::Blocking, cwd: &Path) -> PathBuf {
     let dot = cwd.join(".git");
-    if dot.is_dir() {
+    if eitri::fs::is_dir(b, &dot) {
         return dot;
     }
     eitri::fs::read_to_string(b, &dot)

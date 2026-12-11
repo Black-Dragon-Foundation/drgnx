@@ -32,9 +32,11 @@
 
 mod events;
 mod flight;
+mod fresh;
 mod gate;
 mod pressure;
 
+pub use fresh::{FreshEmbed, FreshWhy};
 pub use pressure::wire as store_pressure_wire;
 
 use super::caches::Caches;
@@ -101,15 +103,6 @@ pub const COOKIE_WAIT: Duration = Duration::from_millis(500);
 pub const TREE_IDLE: Duration = Duration::from_secs(14 * 24 * 3600);
 /// How often removed and idle trees are swept.
 pub const TREE_SWEEP: Duration = Duration::from_secs(3600);
-
-/// What a query's fresh step did ([`Project::embed_dirty`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FreshEmbed {
-    /// Keys of the dirty set embedded and written to the cache.
-    pub embedded: usize,
-    /// Keys of the dirty set still without a vector: the time limit ran out first (tier 2 fills them).
-    pub left: usize,
-}
 
 /// Which view answers a query about a root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,7 +194,7 @@ fn now_ms() -> i64 {
 /// the gitdir a linked worktree's `.git` file names.
 fn index_locked(b: &saman::Blocking, root: &Path) -> bool {
     let dot = root.join(".git");
-    let dir = if dot.is_dir() {
+    let dir = if eitri::fs::is_dir(b, &dot) {
         dot
     } else {
         eitri::fs::read_to_string(b, &dot)
@@ -213,7 +206,7 @@ fn index_locked(b: &saman::Blocking, root: &Path) -> bool {
             })
             .unwrap_or(dot)
     };
-    dir.join("index.lock").exists()
+    eitri::fs::present(b, dir.join("index.lock"))
 }
 
 /// What a project is opened with.
@@ -961,77 +954,6 @@ impl Project {
             None if stale => Ok(Some(self.refresh_as(Some(Cause::Parse), None).await?)),
             None => Ok(None),
         }
-    }
-
-    /// Before a query's vector list (Hrafn Task 34): the keys CACHE lacks of the files edited since their last index
-    /// (the dirty set), embedded by CACHE's chain within WITHIN; what does not fit is left to tier 2 and counted.
-    ///
-    /// The chain is one of its own over the sources that state CACHE's fingerprint, past the battery rule (a fresh
-    /// edit's few keys go on battery too); a request still in flight at the limit is dropped, and its keys counted left.
-    pub async fn embed_dirty(
-        &self,
-        cache: &VectorCache,
-        within: Duration,
-    ) -> Result<FreshEmbed, ProjectError> {
-        let paths = self.inner.fresh_paths(cache).await?;
-        if paths.is_empty() {
-            return Ok(FreshEmbed::default());
-        }
-        let deadline = clock::now() + within;
-        let items = self.inner.fresh_items(cache, &paths).await?;
-        let chunks = |items: &[Item]| {
-            items
-                .iter()
-                .filter(|(k, _, _)| *k == hrafn::KeyKind::Chunk)
-                .count()
-        };
-        let mut out = FreshEmbed {
-            embedded: 0,
-            left: chunks(&items),
-        };
-        if items.is_empty() {
-            return Ok(out);
-        }
-        let mut sources = Vec::new();
-        let mut fp = None;
-        for s in self.inner.sources() {
-            // a probe is within the limit too: a server that does not answer never holds the query
-            let rest = deadline.saturating_duration_since(clock::now());
-            let id = match s.identity() {
-                Some(id) => id,
-                None => match clock::timeout(rest, s.probe()).await {
-                    Ok(Ok(id)) => id,
-                    Ok(Err(_)) | Err(_) => continue,
-                },
-            };
-            if id.fp.hex() == cache.fp_hex() {
-                fp = Some(id.fp);
-                sources.push(s);
-            }
-        }
-        let Some(fp) = fp else { return Ok(out) };
-        let mut chain = SourceChain::new(fp, sources);
-        chain.set_gates(false, true);
-        let batch = chain.batch();
-        for part in items.chunks(batch) {
-            let rest = deadline.saturating_duration_since(clock::now());
-            if rest.is_zero() {
-                break;
-            }
-            let filled = clock::timeout(rest, chain.fill(cache, part, clock::now())).await;
-            chain.record_skipped(&self.inner.store, cache).await?;
-            match filled {
-                Ok(FillOutcome::Filled { n, .. }) => {
-                    // the counts are of chunks: a part's path keys are not
-                    let n = n.min(chunks(part));
-                    out.embedded += n;
-                    out.left = out.left.saturating_sub(n);
-                }
-                Ok(FillOutcome::AllDown | FillOutcome::Nothing) | Err(_) => break,
-            }
-        }
-        // fresh is per cache: what this one now has is no longer fresh for it, and still is for the others
-        Ok(out)
     }
 
     /// Holds tier 2 for [`TYPING_HOLD`] from now (between requests, never inside one).
@@ -2019,7 +1941,7 @@ impl Inner {
                 None => false,
                 // a locked worktree is never dropped, even with its folder gone (a removable disk)
                 Some(true) => true,
-                Some(false) => root.is_dir() && now - r.last_used < idle,
+                Some(false) => eitri::fs::is_dir_async(&root).await && now - r.last_used < idle,
             };
             if !keep {
                 self.drop_tree(&r).await?;

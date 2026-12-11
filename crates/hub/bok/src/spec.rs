@@ -514,7 +514,7 @@ fn read_spec(b: &saman::Blocking, dir: &Path, name: &str) -> Result<Kernelspec, 
     let Ok(dm) = eitri::fs::metadata(b, dir) else {
         return Err(None);
     };
-    if !dm.is_dir() || !dir.join("kernel.json").exists() {
+    if !dm.is_dir() || !eitri::fs::present(b, dir.join("kernel.json")) {
         return Err(None);
     }
     trusted(b, &dm).map_err(|e| Some(format!("its folder {e}")))?;

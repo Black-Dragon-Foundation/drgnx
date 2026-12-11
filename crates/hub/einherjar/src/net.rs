@@ -660,10 +660,14 @@ impl Drop for SecretsBus {
 }
 
 /// NAME's file in the first folder of PATH (a `PATH` value) that has it, as the shell would find it; none: not there.
-pub fn on_path(path: Option<std::ffi::OsString>, name: &str) -> Option<PathBuf> {
+pub fn on_path(
+    b: &saman::Blocking,
+    path: Option<std::ffi::OsString>,
+    name: &str,
+) -> Option<PathBuf> {
     std::env::split_paths(&path?)
         .map(|d| d.join(name))
-        .find(|p| p.is_absolute() && p.is_file())
+        .find(|p| p.is_absolute() && eitri::fs::is_file(b, p))
 }
 
 /// The address of the user's session bus a keychain bus proxies: `DBUS_SESSION_BUS_ADDRESS` of the hub's shell

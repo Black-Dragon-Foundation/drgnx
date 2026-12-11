@@ -250,6 +250,15 @@ A question asked right after an edit embeds the edited files' missing chunks fir
 `pending: N chunks newer than the vectors`. Chunks without a vector yet are never silently missing: the lag line says
 `vectors: pending: N chunks in M files`, and exact, keyword and symbol search already find them.
 
+## When a part does not answer
+
+A part that is down or reduced is named, never skipped quietly. An answer lists each one as a notice, with its kind and
+reason, at the end of its vectors line: `no-model` (no embedding model answered), `embed-down` (an embedder that was
+asked did not answer, with its error, also when another one gave the vectors), `rerank` (the reranker is missing or
+failed, and the fused order stands) and `cpu-fallback` (the built-in model lost its GPU and runs on the CPU). The same
+rows are in `ratatoskr doctor --json` as `degraded`, with the machine's job admission (`probe-down`, `probe-missing`:
+jobs are admitted by count) and in `jobs --once` under the machine.
+
 The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
 milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model
 at its whole context (8,192 tokens) it holds about 1.9 GB of video memory while it's up, or less where less is free

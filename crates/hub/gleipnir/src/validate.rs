@@ -1428,7 +1428,7 @@ mod tests {
             assert_eq!(r.rule, Rule::SecretDir, "{}", r.message);
             // An existing secret dir spelled in another case is refused either way: as a secret dir where the volume
             // keeps `.SSH` apart (Linux), as no true name where it is `.ssh` itself (macOS).
-            let folds = fx.p("HOME/u").exists();
+            let folds = eitri::fs::present(b, fx.p("HOME/u"));
             eitri::fs::create_dir_all(b, fx.p("home/u/.SSH")).unwrap();
             let mut spec = fx.spec(Target::Macos);
             spec.read.push(fx.p("home/u/.SSH"));

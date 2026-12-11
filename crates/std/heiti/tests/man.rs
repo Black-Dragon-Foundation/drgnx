@@ -29,7 +29,7 @@ fn man_renders_without_warnings() {
         let written = heiti::man(b, &common::table(), &out).unwrap();
         assert_eq!(written.len(), 3, "{written:?}");
         for page in &written {
-            assert!(page.is_file(), "{page:?}");
+            assert!(eitri::fs::is_file(b, page), "{page:?}");
             let (stdout, stderr) = common::run(
                 b,
                 "groff",

@@ -21,7 +21,7 @@ fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in rd.flatten() {
         let path = entry.path();
         let name = entry.file_name();
-        if path.is_dir() {
+        if eitri::fs::is_dir(b, &path) {
             if name != "target" && name != ".git" && name != "node_modules" {
                 rust_files(b, &path, out);
             }
@@ -87,8 +87,8 @@ fn no_other_code_writes_graph_tables() {
         );
         let mut bad = Vec::new();
         for file in files {
-            let canon = file.canonicalize().unwrap_or(file.clone());
-            let in_graph = graph.canonicalize().is_ok_and(|g| canon.starts_with(g));
+            let canon = eitri::fs::canonicalize(b, &file).unwrap_or(file.clone());
+            let in_graph = eitri::fs::canonicalize(b, &graph).is_ok_and(|g| canon.starts_with(g));
             // Test fixtures (unit test modules, `tests/`, the fuzz harness) seed tables on purpose: only product code
             // must go through the graph's writer.
             let in_tests = canon
@@ -125,12 +125,12 @@ fn only_the_event_writer_inserts_events() {
     saman::entry(|b| {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let writer = crates.join("norn/src/write/event.rs");
-        let writer = writer.canonicalize().unwrap_or(writer);
+        let writer = eitri::fs::canonicalize(b, &writer).unwrap_or(writer);
         let mut files = Vec::new();
         rust_files(b, &crates, &mut files);
         let mut bad = Vec::new();
         for file in files {
-            let canon = file.canonicalize().unwrap_or(file.clone());
+            let canon = eitri::fs::canonicalize(b, &file).unwrap_or(file.clone());
             let in_tests = canon.components().any(|c| c.as_os_str() == "tests")
                 || canon.file_name().is_some_and(|n| n == "tests.rs");
             if canon == writer || in_tests {

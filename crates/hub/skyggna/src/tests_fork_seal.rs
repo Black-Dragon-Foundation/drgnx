@@ -70,7 +70,7 @@ fn the_spec_is_sealed_and_validates() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         // the hub's folders are named by their true names; a temporary folder may sit under a link (macOS's /var)
-        let base = d.path().canonicalize().unwrap();
+        let base = eitri::fs::canonicalize(b, d.path()).unwrap();
         let tree = base.join("f1/w");
         let tmp = base.join("f1/tmp");
         let root = base.join("p");
@@ -117,7 +117,7 @@ fn the_spec_is_sealed_and_validates() {
 fn the_mac_spec_keeps_to_its_block_and_reads_env_files_in_place() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
+        let base = eitri::fs::canonicalize(b, d.path()).unwrap();
         let tree = base.join("f1/w");
         let tmp = base.join("f1/tmp");
         let root = base.join("p");

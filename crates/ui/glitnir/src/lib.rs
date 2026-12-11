@@ -43,7 +43,7 @@ mod host_free {
     fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
         for e in eitri::fs::read_dir(b, dir).unwrap() {
             let p = e.unwrap().path();
-            if p.is_dir() {
+            if eitri::fs::is_dir(b, &p) {
                 rust_files(b, &p, out);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 out.push(p);

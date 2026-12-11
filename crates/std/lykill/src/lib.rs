@@ -232,7 +232,7 @@ impl Keymap {
     /// atomically after every rebinding or unbinding, so a restart finds them.
     pub fn attach_user_file(&mut self, b: &saman::Blocking, file: &Path) -> villa::Result<()> {
         self.user_file = Some(file.to_path_buf());
-        if !file.exists() {
+        if !eitri::fs::present(b, file) {
             return Ok(());
         }
         let bytes = read_file(b, file)?;

@@ -177,7 +177,7 @@ pub fn chat_launch(
     project: &Path,
 ) -> Result<(LaunchPlan, SessionShape), Refusal> {
     let dir = sandbox::true_name(b, project)
-        .filter(|p| p.is_dir())
+        .filter(|p| eitri::fs::is_dir(b, p))
         .ok_or_else(|| setup(project, "the chat's project is not a folder"))?;
     let scratch = scratch_dir(b, env, sid)?;
     let mut plan = plan.clone();
@@ -204,7 +204,7 @@ pub fn chat_launch(
 /// nothing, and a path that is not its true name is never bound.
 pub fn outside_git_dirs(b: &saman::Blocking, project: &Path) -> Result<Vec<PathBuf>, Refusal> {
     let dot = project.join(".git");
-    if !dot.symlink_metadata().is_ok_and(|m| m.is_file()) {
+    if !eitri::fs::symlink_metadata(b, &dot).is_ok_and(|m| m.is_file()) {
         return Ok(vec![]);
     }
     let g = sandbox::git_dirs(b, project)

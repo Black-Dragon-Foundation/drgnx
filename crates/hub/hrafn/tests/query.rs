@@ -1343,11 +1343,17 @@ fn search_reranked_reorders_the_top_cuts_to_k_and_keeps_the_answer_when_it_fails
             .unwrap();
         assert_eq!(down.hits, plain.hits, "the fused order stays");
         assert!(
-            down.notice
-                .as_deref()
-                .is_some_and(|n| n.contains("connection refused")),
+            down.notices
+                .iter()
+                .any(|n| n.kind == hrafn::NoticeKind::Rerank
+                    && n.detail.contains("connection refused")),
             "{:?}",
-            down.notice
+            down.notices
+        );
+        assert!(
+            down.lag_line().contains("rerank: "),
+            "the line names it: {}",
+            down.lag_line()
         );
     })
 }

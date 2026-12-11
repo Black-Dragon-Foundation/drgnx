@@ -110,12 +110,12 @@ impl Ctx {
     /// (CHECK_UNIT: the units are looked at this pass), and once the hub attached, what its log has past the offset.
     fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn, check_unit: bool) -> PumpOut {
         let (dir, meta) = (&p.dir, &p.meta);
-        if check_unit && meta.started.is_some() && !dir.join(RESULT).exists() {
+        if check_unit && meta.started.is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
             let up = meta
                 .unit
                 .as_deref()
                 .is_some_and(|u| self.platform.active(b, u));
-            if !up && !dir.join(RESULT).exists() {
+            if !up && !eitri::fs::present(b, dir.join(RESULT)) {
                 log_line(
                     b,
                     dir,
@@ -124,7 +124,7 @@ impl Ctx {
                 self.write_result(b, dir, meta, Verdict::Infra(infra::KILLED.into()));
             }
         }
-        let ended = dir.join(RESULT).exists();
+        let ended = eitri::fs::present(b, dir.join(RESULT));
         let mut out = PumpOut {
             key: p.key.clone(),
             r: meta.r.clone(),
@@ -196,7 +196,7 @@ impl Ctx {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(serde_json::Value::Null);
-        if dir.join(CANCELLED).exists()
+        if eitri::fs::present(b2, dir.join(CANCELLED))
             && let Some(o) = result.as_object_mut()
         {
             // the hub's own cancel: whatever the kill made of it

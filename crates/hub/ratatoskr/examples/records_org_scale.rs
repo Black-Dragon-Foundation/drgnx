@@ -206,7 +206,7 @@ fn run(b: &saman::Blocking) -> villa::Result<()> {
     let reps: usize = args.get(2).and_then(|r| r.parse().ok()).unwrap_or(5).max(1);
     // absolute: the deny list (personal notes) compares absolute paths
     let tree = std::path::absolute(tree).map_err(io)?;
-    if tree.exists() {
+    if eitri::fs::present(b, &tree) {
         eitri::fs::remove_dir_all(b, &tree).map_err(io)?;
     }
     let root = tree.join("folder");

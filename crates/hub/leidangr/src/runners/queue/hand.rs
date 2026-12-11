@@ -68,7 +68,7 @@ impl Queue {
     /// One tick at NOW, after the checks that ended since are told (what the job layer does in two steps).
     pub fn tick(&self, now: u64) -> Ticked {
         self.hand(move |b, q, st| {
-            q.take_check_ends_in(st);
+            q.take_check_ends_in(b, st);
             st.handle(b, q, Msg::Tick, now)
         })
     }
@@ -95,7 +95,7 @@ impl Queue {
 
     /// The checks that ended and were not told yet, told to their callbacks and returned, then acknowledged.
     pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {
-        self.hand(|_, q, st| q.take_check_ends_in(st))
+        self.hand(|b, q, st| q.take_check_ends_in(b, st))
     }
 
     pub fn submit_on_owner(&self, s: Submit, now: u64) {
@@ -315,6 +315,7 @@ impl Queue {
 
     pub fn check_state_on_owner(
         &self,
+        b: &saman::Blocking,
         check: &str,
     ) -> Option<runstav::methods::runners::CheckState> {
         let name = check.to_string();
@@ -323,7 +324,7 @@ impl Queue {
             Ok(f) => f,
             Err(e) => panic!("the job store's writer did not answer: {}", e.message()),
         };
-        self.check_state_from(&jobs, check, found)
+        self.check_state_from(b, &jobs, check, found)
     }
 
     pub fn open_check_on_owner(

@@ -235,7 +235,7 @@ impl Inner {
             .hooks
             .key_bin
             .clone()
-            .filter(|b| b.is_file())
+            .filter(|f| eitri::fs::is_file(b2, f))
             .ok_or_else(|| {
                 setup("drgnx-key was not found next to the hub: a keyed job can't get its keys")
             })?;
@@ -281,7 +281,7 @@ impl Inner {
             .px_dir
             .as_deref()
             .map(|d| d.join(keys::static_key_name(net::podman_arch())))
-            .filter(|b| b.is_file())
+            .filter(|f| eitri::fs::is_file(b2, f))
             .ok_or_else(|| {
                 setup("the static drgnx-key was not found next to the hub: a keyed container job can't get its keys")
             })?;

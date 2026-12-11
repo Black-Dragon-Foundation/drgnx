@@ -531,7 +531,18 @@ impl Front {
             recording: crate::recording::status(),
             watch: Some(self.search.watch_status()),
             pressure: self.pressure_status(),
+            degraded: self.degraded_status(),
         }
+    }
+
+    /// `status.degraded`: each part that is reduced and still answers, read from the part's own state (the search
+    /// embedder on the CPU path, this machine's job admission by count). A part that works has no row.
+    fn degraded_status(&self) -> Vec<runstav::methods::hub::Degraded> {
+        let mut rows = self.search.degraded();
+        if let Ok(q) = crate::exec::queue(self) {
+            rows.extend(q.local_degraded());
+        }
+        rows
     }
 
     /// `status.pressure`: the newest `store-pressure/*` fact of each store, as the bus holds it. The store threads publish
@@ -1108,7 +1119,13 @@ impl Front {
             Params::GitUndoCommit(p) => {
                 arm!(crate::git_actions::undo_commit(p).await.map(|b| json!(b)))
             }
-            Params::GitRemote(p) => crate::git_actions::remote(self, &caller, p).map(|r| json!(r)),
+            Params::GitRemote(p) => {
+                arm!(
+                    crate::git_actions::remote(self, &caller, p)
+                        .await
+                        .map(|r| json!(r))
+                )
+            }
             Params::GitRemoteStop(p) => crate::git_actions::remote_stop(self, p).map(|b| json!(b)),
             Params::GitBranches(p) => arm!(crate::git_actions::branches(p).await.map(|r| json!(r))),
             Params::GitCheckout(p) => arm!(crate::git_actions::checkout(p).await.map(|b| json!(b))),

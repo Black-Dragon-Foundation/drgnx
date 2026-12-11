@@ -41,10 +41,10 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
     .drive(f)
 }
 
-fn mock_bin() -> PathBuf {
+fn mock_bin(b: &saman::Blocking) -> PathBuf {
     let bin = skuld::workspace_bin("ratatoskr-mock", None, Some("RATATOSKR_MOCK"));
     assert!(
-        bin.exists(),
+        eitri::fs::present(b, &bin),
         "{} is missing: build it first (cargo build -p domr --bin ratatoskr-mock) or name it in RATATOSKR_MOCK",
         bin.display()
     );
@@ -87,7 +87,7 @@ impl Rig {
             &exe,
             format!(
                 "#!/bin/sh\nexec '{}' embed --as llama-server --log '{}' --dims {DIMS} {} \"$@\"\n",
-                mock_bin().display(),
+                mock_bin(b).display(),
                 log.display(),
                 knobs.join(" ")
             ),
@@ -926,7 +926,10 @@ fn crash_mid_request_restarts_once() {
             let e = r.engine();
             let v = e.embed_docs(&texts(&["one", "two"])).await.unwrap();
             assert_eq!(v.len(), 2);
-            assert!(r.dir.path().join("crashed").exists(), "the first one died");
+            assert!(
+                eitri::fs::present_async(&r.dir.path().join("crashed")).await,
+                "the first one died"
+            );
             assert_eq!(r.starts(b).len(), 2, "started again once");
             assert_eq!(r.embeds(b).len(), 2, "the request sent again");
             e.close().await;

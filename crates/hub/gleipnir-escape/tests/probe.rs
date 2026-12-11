@@ -43,7 +43,7 @@ fn one_line_per_probe_and_errnos_by_name() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         // a true name: eitri refuses a link in a path
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let f = root.join("f");
         eitri::replace_file(b, &f, b"SECRET-CONTENT").unwrap();
         let f = f.to_str().unwrap();
@@ -465,7 +465,7 @@ fn mkdir_unlink_and_swap() {
     saman::entry(|b2| {
         let dir = tempfile::tempdir().unwrap();
         // a true name: eitri refuses a link in a path
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         let p = |n: &str| root.join(n).to_string_lossy().into_owned();
         let (d, a, b) = (p("d"), p("a"), p("b"));
         eitri::replace_file(b2, Path::new(&a), b"A").unwrap();

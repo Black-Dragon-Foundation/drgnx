@@ -162,7 +162,7 @@ impl Probe {
         #[allow(unused_mut)]
         let mut d = self.disk(b)?;
         #[cfg(feature = "test-hooks")]
-        if self.folder.join(TEST_MACHINE).exists() {
+        if eitri::fs::present(b, self.folder.join(TEST_MACHINE)) {
             let mut m = MachineState {
                 name: String::new(),
                 profile: self.profile,
@@ -375,8 +375,8 @@ impl Probe {
     }
 
     /// Whether a unit of ours can be given `memory.swap.max` (swap accounting on the user manager's tree).
-    pub fn swap_max_settable(&self) -> bool {
-        self.manager.join("memory.swap.max").exists()
+    pub fn swap_max_settable(&self, b: &saman::Blocking) -> bool {
+        eitri::fs::present(b, self.manager.join("memory.swap.max"))
     }
 
     /// The other schedulers holding a live reservation on this machine (this boot, process alive), by name.
@@ -415,7 +415,7 @@ impl Probe {
             landlock_abi: landlock_abi(),
             graphical: self.graphical(b),
             battery: self.power(b).battery,
-            swap_max_settable: self.swap_max_settable(),
+            swap_max_settable: self.swap_max_settable(b),
             others_present: self.others_present(b),
         }
     }

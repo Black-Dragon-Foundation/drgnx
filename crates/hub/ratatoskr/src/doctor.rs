@@ -3,6 +3,8 @@
 //! `doctor --json` is
 //! `{binary: {path, commit, test_hooks}, running: {commit, pid}?, gateway: {port, registrations, providers, keys_held,
 //! warnings, keys_refused?}?, store: {schema, writer, failed, instance?, reset?}?, watch: {max_user_watches?, projects: [{root, watched, error?}]}?,
+//! degraded: [{part, kind, why}]? (the parts that are reduced and still answer: `runners/local` on `probe-down` or
+//! `probe-missing`, `search/embed` on `cpu-fallback`; absent when every part works),
 //! pressure: [{store, state, why?, since_s?}]? (the store threads' pressure facts from the change bus: `normal`, `elevated`
 //! or `saturated`, the reason, and the seconds since the state was entered; a store that never left `normal` is not listed),
 //! socket_dir: {path, mode, ok}, sqlite,
@@ -60,6 +62,8 @@ pub struct Running {
     pub watch: Option<Value>,
     /// Its `pressure`: the store threads' pressure facts from the change bus, with the reason and the age of the move.
     pub pressure: Option<Value>,
+    /// Its `degraded`: the parts that are reduced and still answer (`part`, `kind`, `why`).
+    pub degraded: Option<Value>,
 }
 
 /// The socket directory's state.
@@ -266,6 +270,9 @@ pub fn report(
         if let Some(p) = r.pressure {
             v["pressure"] = p;
         }
+        if let Some(d) = r.degraded {
+            v["degraded"] = d;
+        }
         if let Some(s) = r.store {
             v["store"] = json!({
                 "schema": s["schema"],
@@ -290,7 +297,7 @@ pub fn report(
     store_files(b, env, &mut v, now_secs());
     v["container_net"] = json!(container_net_verdict(
         sleipnir::linux::confined::refusal(b),
-        crate::exec::unit::find_on_path("podman").map(|podman| {
+        crate::exec::unit::find_on_path(b, "podman").map(|podman| {
             sleipnir::linux::podman::check_limits(
                 b,
                 &podman,
@@ -313,7 +320,7 @@ pub fn report(
             .as_u64()
             .and_then(|p| u16::try_from(p).ok()),
         crate::browser::check::read(b, env),
-        crate::exec::unit::systemd_user(),
+        crate::exec::unit::systemd_user(b),
         now_secs(),
     );
     v
@@ -494,7 +501,7 @@ fn derived_nocow(b: &saman::Blocking, env: &Env) -> Vec<Value> {
 fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     let data = paths::data_dir(env);
     let work = data.join(urdr::graph::WORK_DB);
-    if v.get("store").is_none() && !work.exists() {
+    if v.get("store").is_none() && !eitri::fs::present(b2, &work) {
         return;
     }
     if v.get("store").is_none() {
@@ -548,7 +555,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
             "the last backup is {} hours old (the nightly one runs at 03:00): `drgnx graph backup`",
             now.saturating_sub(t) / 3600
         )),
-        None if work.exists() => {
+        None if eitri::fs::present(b2, &work) => {
             warnings.push("work.db has no backup yet: `drgnx graph backup`".into())
         }
         _ => {}
@@ -876,6 +883,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             store: s.get("store").cloned(),
             watch: s.get("watch").cloned(),
             pressure: s.get("pressure").cloned(),
+            degraded: s.get("degraded").cloned(),
         })
         .or_else(|| {
             // a hub that took the ping and did not answer in time is there (busy), its pid not known: 0
@@ -891,6 +899,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
                 store: None,
                 watch: None,
                 pressure: None,
+                degraded: None,
             })
         });
     let sandbox = check.wait(b);
@@ -1242,9 +1251,13 @@ mod tests {
                 watch: Some(watch_json()),
                 pressure: Some(json!([{"store": "code/ab.db", "state": "elevated",
                     "why": "commits take 400 ms", "since_s": 40}])),
+                degraded: Some(json!([{"part": "runners/local", "kind": "probe-down",
+                    "why": "the probe failed: jobs are admitted by count"}])),
             }),
             &working(),
         );
+        assert_eq!(up["degraded"][0]["part"], "runners/local");
+        assert_eq!(up["degraded"][0]["kind"], "probe-down");
         assert_eq!(up["watch"], watch_json());
         assert_eq!(up["pressure"][0]["state"], "elevated");
         assert_eq!(up["pressure"][0]["since_s"], 40);
@@ -1748,6 +1761,7 @@ mod tests {
                 store: None,
                 watch: None,
                 pressure: None,
+                degraded: None,
             }),
             &working(),
         );
@@ -1770,6 +1784,7 @@ mod tests {
                 store: None,
                 watch: None,
                 pressure: None,
+                degraded: None,
             }),
             &working(),
         );

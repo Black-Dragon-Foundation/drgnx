@@ -859,7 +859,7 @@ fn install_refuses_what_does_not_read() {
             install(b, &root, &src, false).is_err(),
             "a link is never followed"
         );
-        assert!(!root.join("alpha").exists());
+        assert!(!eitri::fs::present(b, root.join("alpha")));
         assert!(install(b, &root, &dir.path().join("none"), false).is_err());
     })
     .unwrap();
@@ -876,7 +876,7 @@ fn remove_deletes_the_folder() {
         assert!(remove(b, &root, "../alpha").is_err());
         assert!(remove(b, &root, "beta").is_err());
         remove(b, &root, "alpha").unwrap();
-        assert!(!root.join("alpha").exists());
+        assert!(!eitri::fs::present(b, root.join("alpha")));
     })
     .unwrap();
 }

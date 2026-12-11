@@ -15,7 +15,7 @@ use vag::{Error, Report, pss_kib, pss_kib_at, wakeups};
 
 fn scratch(b: &saman::Blocking, name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("budget-{name}"));
-    if dir.exists() {
+    if eitri::fs::present(b, &dir) {
         eitri::fs::remove_dir_all(b, &dir).unwrap();
     }
     eitri::fs::create_dir_all(b, &dir).unwrap();

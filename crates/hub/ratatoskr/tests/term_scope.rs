@@ -92,7 +92,7 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             assert!(
-                ratatoskr::exec::unit::systemd_user(),
+                ratatoskr::exec::unit::systemd_user(b),
                 "a user systemd (the fake runner's)"
             );
             let home = std::env::var(stig::HOME_VAR).unwrap_or_else(|_| "/tmp".into());
@@ -205,7 +205,7 @@ fn cgroup_memory_limit_reaches_scope() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             assert!(
-                ratatoskr::exec::unit::systemd_user(),
+                ratatoskr::exec::unit::systemd_user(b),
                 "a user systemd (the fake runner's)"
             );
             let home = std::env::var(stig::HOME_VAR).unwrap_or_else(|_| "/tmp".into());

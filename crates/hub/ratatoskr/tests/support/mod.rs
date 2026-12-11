@@ -139,8 +139,8 @@ impl Client {
 }
 
 /// `ratatoskr-mock`, in the test build's profile folder ([`skuld::profile_dir`]); built once when it is not there.
-pub fn mock_binary() -> PathBuf {
-    skuld::workspace_bin_built("domr", "ratatoskr-mock", None)
+pub fn mock_binary(b: &saman::Blocking) -> PathBuf {
+    skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None)
 }
 
 /// The end of a child's exec, as a state a test can wait for.  `Command::spawn` can return while the child is still

@@ -1203,7 +1203,7 @@ pub fn resolve_with_home(
             .and_then(|c| c.as_ref())
             .and_then(|base| target(cd, base, home))
             .map(|t| realpath(b, &t))
-            .filter(|r| r.is_dir());
+            .filter(|r| eitri::fs::is_dir(b, r));
         cwds.push(next);
     }
     let mut budget = glob_cap;
@@ -1245,10 +1245,20 @@ pub fn resolve_with_home(
         &mut out.patterns,
     );
     // A read or a listing of something that is not there is no read; a write may create its file.
-    let (dirs, files): (Vec<_>, Vec<_>) = reads.into_iter().partition(|r| r.is_dir());
+    let (dirs, files): (Vec<_>, Vec<_>) = reads.into_iter().partition(|r| eitri::fs::is_dir(b, r));
     listed.extend(dirs);
-    out.reads = dedup(files.into_iter().filter(|r| r.exists()).collect());
-    out.listed = dedup(listed.into_iter().filter(|r| r.exists()).collect());
+    out.reads = dedup(
+        files
+            .into_iter()
+            .filter(|r| eitri::fs::present(b, r))
+            .collect(),
+    );
+    out.listed = dedup(
+        listed
+            .into_iter()
+            .filter(|r| eitri::fs::present(b, r))
+            .collect(),
+    );
     out.writes = dedup(writes);
     out
 }
@@ -1389,7 +1399,7 @@ fn walk(
         return;
     }
     let Some((c, rest)) = comps.split_first() else {
-        if cur.symlink_metadata().is_ok() {
+        if eitri::fs::symlink_metadata(b, &cur).is_ok() {
             if out.len() >= limit {
                 *over = true;
             } else {

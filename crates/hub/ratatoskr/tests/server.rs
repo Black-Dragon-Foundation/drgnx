@@ -93,7 +93,7 @@ fn the_path_is_statted_not_proc_self_exe() {
         let dir = tempfile::tempdir().unwrap();
         let sleep = ["/usr/bin/sleep", "/bin/sleep"]
             .into_iter()
-            .find(|p| Path::new(p).exists())
+            .find(|p| eitri::fs::present(b, Path::new(p)))
             .expect("a sleep binary");
         let (live, other) = (dir.path().join("live"), dir.path().join("other"));
         // `live` is a link to the system's sleep, never a file this process wrote: executing a file just written can fail
@@ -240,8 +240,11 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
         hub.term();
         let status = hub.wait_exit(b);
         assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
-        assert!(!cap.exists(), "the cap is removed at stop");
-        assert!(!socket.exists(), "the socket is removed at stop");
+        assert!(!eitri::fs::present(b, &cap), "the cap is removed at stop");
+        assert!(
+            !eitri::fs::present(b, &socket),
+            "the socket is removed at stop"
+        );
         // the log never holds the cap
         for e in eitri::fs::read_dir(b, root.log_dir()).unwrap() {
             let log = eitri::fs::read_to_string(b, e.unwrap().path()).unwrap();
@@ -371,7 +374,7 @@ fn test_clock_emits_on_advance_only() {
             &settings,
             format!(
                 "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
-                mock_binary().display().to_string()
+                mock_binary(b).display().to_string()
             ),
         )
         .unwrap();
@@ -445,7 +448,7 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
             &settings,
             format!(
                 "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
-                mock_binary().display().to_string()
+                mock_binary(b).display().to_string()
             ),
         )
         .unwrap();
@@ -835,7 +838,10 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
                 .contains(&format!("stopped Ratatoskr (pid {})", hub.pid())),
             "{out:?}"
         );
-        assert!(!socket.exists() && !ping(b, &socket), "nothing serves");
+        assert!(
+            !eitri::fs::present(b, &socket) && !ping(b, &socket),
+            "nothing serves"
+        );
         assert!(
             hub.exited().is_none(),
             "the hub ended with a write still queued: {}",

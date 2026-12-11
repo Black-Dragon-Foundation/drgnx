@@ -29,11 +29,32 @@ pub(super) fn normalize(p: &Path) -> PathBuf {
 }
 
 /// P with its longest existing part resolved (symlinks included), the rest as written.
-pub(super) fn resolve(p: &Path) -> PathBuf {
+pub(super) fn resolve(b: &saman::Blocking, p: &Path) -> PathBuf {
     let mut cur = normalize(p);
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        if let Ok(mut c) = cur.canonicalize() {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, &cur) {
+            for r in rest.iter().rev() {
+                c.push(r);
+            }
+            return c;
+        }
+        match cur.file_name().map(std::ffi::OsStr::to_owned) {
+            Some(n) => {
+                rest.push(n);
+                cur.pop();
+            }
+            None => return normalize(p),
+        }
+    }
+}
+
+/// [`resolve`] for an async caller.
+pub(super) async fn resolve_async(p: &Path) -> PathBuf {
+    let mut cur = normalize(p);
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(mut c) = eitri::fs::canonicalize_async(&cur).await {
             for r in rest.iter().rev() {
                 c.push(r);
             }
@@ -59,7 +80,12 @@ impl Fence {
         )
     }
 
-    pub(super) fn check(&self, path: &str, write: bool) -> Result<PathBuf, String> {
+    pub(super) fn check(
+        &self,
+        b: &saman::Blocking,
+        path: &str,
+        write: bool,
+    ) -> Result<PathBuf, String> {
         let p = Path::new(path);
         if !p.is_absolute() {
             return Err(format!("{path}: not an absolute path"));
@@ -67,9 +93,9 @@ impl Fence {
         if write && self.held {
             return Err(format!("{path}: {}", wheel::HELD));
         }
-        let real = resolve(p);
+        let real = resolve(b, p);
         if write && let Some(doc) = &self.document {
-            return if real == resolve(doc) {
+            return if real == resolve(b, doc) {
                 Ok(real)
             } else {
                 Err(format!(
@@ -82,8 +108,12 @@ impl Fence {
                 "{path}: a chat reads its project and writes nothing in it"
             ));
         }
-        if real.starts_with(resolve(&self.cwd))
-            || (!write && self.document.as_ref().is_some_and(|d| real == resolve(d)))
+        if real.starts_with(resolve(b, &self.cwd))
+            || (!write
+                && self
+                    .document
+                    .as_ref()
+                    .is_some_and(|d| real == resolve(b, d)))
         {
             Ok(real)
         } else {
@@ -140,9 +170,18 @@ pub(super) fn answer_read(
 }
 
 impl Session {
+    /// [`Fence::check`] of PATH for an async caller: on the blocking pool.
+    pub(super) async fn fenced(&self, path: &str, write: bool) -> Result<PathBuf, String> {
+        let fence = self.fence();
+        let owned = path.to_string();
+        crate::clock::blocking(move |b| fence.check(b, &owned, write))
+            .await
+            .map_err(|e| format!("{path}: {e}"))?
+    }
+
     pub(super) async fn read_file(&self, req: &Value) -> Result<String, String> {
         let path = req.get("path").and_then(Value::as_str).unwrap_or("");
-        let real = self.fence().check(path, false)?;
+        let real = self.fenced(path, false).await?;
         let text = tokio::fs::read_to_string(&real)
             .await
             .map_err(|e| format!("{path}: {e}"))?;
@@ -160,9 +199,12 @@ impl Session {
     }
 
     /// Whether PATH (absolute) is inside the session's project: a chat's `fs/*` call there goes to the pair door.
-    pub(super) fn in_project(&self, path: &str) -> bool {
+    pub(super) async fn in_project(&self, path: &str) -> bool {
         let p = Path::new(path);
-        p.is_absolute() && resolve(p).starts_with(resolve(&self.cwd))
+        p.is_absolute()
+            && resolve_async(p)
+                .await
+                .starts_with(resolve_async(&self.cwd).await)
     }
 
     /// The session's matrix cells now.
@@ -231,7 +273,7 @@ impl Session {
         };
         // a mirror is written from its records only (work tracking §5.0)
         if let Some(front) = self.front() {
-            let full = resolve(&self.cwd).join(&path);
+            let full = resolve_async(&self.cwd).await.join(&path);
             if let Ok(Some(why)) =
                 stjorn::records::adopt::mirror_refusal(front.tools().db(), &full).await
             {
@@ -266,10 +308,11 @@ impl Session {
         // the read gate (a chat's fence is read-only, and the door decides the write itself), on the path as the door
         // reads it: relative to the checkout
         let abs = self.cwd.join(path);
-        let (Some(front), Some(Ok(real))) = (
-            self.front(),
-            abs.to_str().map(|a| self.fence().check(a, false)),
-        ) else {
+        let checked = match abs.to_str() {
+            Some(a) => Some(self.fenced(a, false).await),
+            None => None,
+        };
+        let (Some(front), Some(Ok(real))) = (self.front(), checked) else {
             return Ok(());
         };
         let (diff, content) = match &*kind {
@@ -317,7 +360,7 @@ impl Session {
         Some(Box::new(
             move |b: &saman::Blocking, real: &Path, bytes: &[u8]| {
                 let Some(rel) = real
-                    .strip_prefix(resolve(&cwd))
+                    .strip_prefix(resolve(b, &cwd))
                     .ok()
                     .and_then(|r| r.to_str())
                     .filter(|r| !r.is_empty())
@@ -430,7 +473,7 @@ impl Session {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let real = self.fence().check(path, true).map_err(|m| (-32602, m))?;
+        let real = self.fenced(path, true).await.map_err(|m| (-32602, m))?;
         if let Some(front) = self.front() {
             // a mirror is written from its records only (work tracking §5.0)
             match stjorn::records::adopt::mirror_refusal(front.tools().db(), &real).await {
@@ -570,8 +613,9 @@ impl Session {
         let Some(hubs) = &self.history else {
             return;
         };
+        let cwd_real = resolve_async(&self.cwd).await;
         let Some(rel) = real
-            .strip_prefix(resolve(&self.cwd))
+            .strip_prefix(cwd_real)
             .ok()
             .and_then(|r| r.to_str())
             .filter(|r| !r.is_empty())

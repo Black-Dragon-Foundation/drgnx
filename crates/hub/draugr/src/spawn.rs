@@ -1028,7 +1028,7 @@ mod tests {
                 .expect("the runtime is running");
             let entry = format!("/proc/self/task/{tid}");
             stund::real::timeout(Duration::from_secs(30), async {
-                while std::path::Path::new(&entry).exists() {
+                while eitri::fs::present_async(&std::path::Path::new(&entry)).await {
                     tokio::task::yield_now().await;
                 }
             })

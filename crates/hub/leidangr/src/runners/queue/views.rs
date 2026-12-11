@@ -37,10 +37,11 @@ impl Queue {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn take_check_ends_in(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
     ) -> Vec<runstav::methods::runners::CheckEnded> {
         let mut ends = st.store.untold();
-        self.name_logs(&mut ends);
+        self.name_logs(b, &mut ends);
         self.fire_check_ends(&ends);
         for e in &ends {
             if let Err(err) = st.store.told(&e.check) {
@@ -55,11 +56,11 @@ impl Queue {
     }
 
     /// Each stage of ENDS that names no log gets its job's own.
-    fn name_logs(&self, ends: &mut [runstav::methods::runners::CheckEnded]) {
+    fn name_logs(&self, b: &saman::Blocking, ends: &mut [runstav::methods::runners::CheckEnded]) {
         for e in ends {
             for s in &mut e.stages {
                 if s.log.is_none() {
-                    s.log = self.job_log(&s.job);
+                    s.log = self.job_log(b, &s.job);
                 }
             }
         }
@@ -69,12 +70,13 @@ impl Queue {
     /// (the job layer tells their callbacks off the owner, [`Queue::fire_check_ends`], then [`Queue::told`]).
     pub(super) fn untold_ends(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         sent: &mut BTreeSet<String>,
     ) -> Vec<runstav::methods::runners::CheckEnded> {
         let mut ends = st.store.untold();
         ends.retain(|e| sent.insert(e.check.clone()));
-        self.name_logs(&mut ends);
+        self.name_logs(b, &mut ends);
         ends
     }
 
@@ -93,9 +95,9 @@ impl Queue {
 
     /// Job JOB's log file as the hub holds it, when there is one: what a stage's end names, read from the folder, never
     /// kept.
-    fn job_log(&self, job: &str) -> Option<String> {
+    fn job_log(&self, b: &saman::Blocking, job: &str) -> Option<String> {
         let log = self.exec_root.join(job).join("log");
-        log.exists().then(|| log.display().to_string())
+        eitri::fs::present(b, &log).then(|| log.display().to_string())
     }
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
@@ -139,6 +141,7 @@ impl Queue {
     /// the owner had them (JOBS).
     pub(super) fn check_state_from(
         &self,
+        b: &saman::Blocking,
         jobs: &BTreeMap<String, jb::store::Entry>,
         check: &str,
         found: Option<jb::check::CheckView>,
@@ -172,7 +175,7 @@ impl Queue {
                             .as_ref(),
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
-                    log: s.log.clone().or_else(|| self.job_log(&s.job)),
+                    log: s.log.clone().or_else(|| self.job_log(b, &s.job)),
                 })
                 .collect(),
             ended: Some(e.clone()),
@@ -797,6 +800,7 @@ impl Queue {
             island: None,
             disk: disk_of(LOCAL),
             notes: notes_of(LOCAL),
+            degraded: self.local.degraded(),
         };
         if let Some((m, _)) = self.local.state(b2, &running, st.last_local_start, now) {
             local.free_mib = m.mem_available_mib;
@@ -816,9 +820,6 @@ impl Queue {
             local
                 .notes
                 .extend(forseti::why::ladder_line(&out, &state, now));
-        }
-        if let Some(line) = self.local.degraded() {
-            local.notes.push(line);
         }
         local.notes.extend(st.guards.values().cloned());
         // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so it
@@ -843,6 +844,7 @@ impl Queue {
                 island: None,
                 disk: disk_of(name),
                 notes: notes_of(name),
+                degraded: None,
             });
         }
         lines

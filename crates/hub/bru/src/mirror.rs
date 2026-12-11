@@ -115,7 +115,7 @@ fn leak_check(
     commit: gix::ObjectId,
 ) -> villa::Result<()> {
     let hook = repo.git_dir().join("hooks").join("pre-commit");
-    if !hook.is_file() {
+    if !eitri::fs::is_file(b, &hook) {
         return Ok(());
     }
     let id = commit.to_string();

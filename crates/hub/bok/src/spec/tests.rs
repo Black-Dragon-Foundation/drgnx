@@ -275,7 +275,7 @@ fn a_tcp_connection_file_names_loopback_and_its_five_ports_and_goes_with_the_con
         assert!(Connection::create_tcp(b, &folder, "k1", "p", ports).is_err());
         let path = c.path.clone();
         c.end(b);
-        assert!(!path.exists());
+        assert!(!eitri::fs::present(b, &path));
     })
     .unwrap();
 }
@@ -309,7 +309,10 @@ fn a_connection_file_is_0600_ipc_holds_the_key_and_goes_with_the_connection() {
         assert!(c.socket("nope").is_none());
         let path = c.path.clone();
         c.end(b);
-        assert!(!path.exists(), "the file goes when the connection ends");
+        assert!(
+            !eitri::fs::present(b, &path),
+            "the file goes when the connection ends"
+        );
     })
     .unwrap();
 }
@@ -325,7 +328,10 @@ fn the_ipc_socket_files_a_kernel_left_go_with_the_connection() {
             eitri::fs::write(b, s, b"").unwrap();
         }
         c.end(b);
-        assert!(socks.iter().all(|s| !s.exists()), "a socket file is left");
+        assert!(
+            socks.iter().all(|s| !eitri::fs::present(b, s)),
+            "a socket file is left"
+        );
     })
     .unwrap();
 }
@@ -345,7 +351,7 @@ fn a_connection_file_is_never_overwritten_and_each_has_its_own_key() {
         // a planted link at the name is not followed
         eitri::fs::symlink(b2, t.path().join("victim"), folder.join("kernel-k2.json")).unwrap();
         assert!(Connection::create(b2, &folder, "k2", "p").is_err());
-        assert!(!t.path().join("victim").exists());
+        assert!(!eitri::fs::present(b2, t.path().join("victim")));
         let b = Connection::create(b2, &folder, "k3", "p").unwrap();
         assert_ne!(a.key.to_connection_file(), b.key.to_connection_file());
     })
@@ -380,7 +386,12 @@ fn the_sweep_removes_only_connection_files_of_kernels_that_are_gone() {
         let dir = folder.join("kernel-dir.json");
         eitri::fs::create_dir(b, &dir).unwrap();
         assert_eq!(sweep(b, &folder, std::slice::from_ref(&live.path)), 1);
-        assert!(live.path.exists() && !dead.exists() && other.exists() && dir.exists());
+        assert!(
+            eitri::fs::present(b, &live.path)
+                && !eitri::fs::present(b, &dead)
+                && eitri::fs::present(b, &other)
+                && eitri::fs::present(b, &dir)
+        );
     })
     .unwrap();
 }

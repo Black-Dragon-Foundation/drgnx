@@ -605,10 +605,10 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             .await
             .unwrap();
         assert!(
-            !hrafn::CodeStore::path_of(state.path(), &a_id).exists(),
+            !eitri::fs::present_async(&hrafn::CodeStore::path_of(state.path(), &a_id)).await,
             "the store is gone"
         );
-        assert!(!packs.exists(), "the packs are gone");
+        assert!(!eitri::fs::present_async(&packs).await, "the packs are gone");
         assert_eq!(gone.packs, 1);
         assert!(gone.bytes > 0);
         assert_eq!(
@@ -688,25 +688,18 @@ fn a_waiting_engine_is_the_pause_reason() {
     .unwrap()
 }
 
-/// Pattern D. The query's "vectors: not used" notice names the engine's wait when the chain names the engine, and
-/// no unnamed server; without the engine it says the built-in model's state, and the servers that did not answer.
+/// Pattern D. The query's "vectors: not used" notice names the engine's wait when the chain names the engine; without
+/// the engine it says the built-in model's state. The servers that did not answer are notices of their own, each with
+/// the reason of its probe.
 #[test]
 fn the_no_vectors_notice_names_the_engine_wait() {
     use ratatoskr::search::methods::no_vectors_reason;
     let why = "on battery: bulk indexing waits for AC";
-    let said = no_vectors_reason(Some(why), || "built-in model not downloaded".into(), &[]);
+    let said = no_vectors_reason(Some(why), || "built-in model not downloaded".into());
     assert_eq!(said, format!("the engine waits: {why}"));
     assert!(!said.contains("built-in"), "{said}");
-    assert!(!said.contains("did not answer"), "{said}");
-    let none = no_vectors_reason(
-        None,
-        || "built-in model not downloaded".into(),
-        &["tei".to_string()],
-    );
-    assert_eq!(
-        none,
-        "built-in model not downloaded; servers that did not answer: tei"
-    );
+    let none = no_vectors_reason(None, || "built-in model not downloaded".into());
+    assert_eq!(none, "built-in model not downloaded");
 }
 
 /// Pattern C. The battery pauses by itself, and the user's pause comes first; when the battery's reason clears, the

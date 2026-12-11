@@ -29,7 +29,7 @@ fn walk(b: &saman::Blocking, root: &Path, dir: &Path, problems: &mut Vec<Problem
             continue;
         };
         if meta.file_type().is_symlink() {
-            if !inside(root, &path) {
+            if !inside(b, root, &path) {
                 problems.push(p(ProblemKind::Tree, rel, "a symlink leaving the pack"));
             }
         } else if meta.is_dir() && depth < 16 {
@@ -38,8 +38,11 @@ fn walk(b: &saman::Blocking, root: &Path, dir: &Path, problems: &mut Vec<Problem
     }
 }
 
-fn inside(root: &Path, file: &Path) -> bool {
-    match (root.canonicalize(), file.canonicalize()) {
+fn inside(b: &saman::Blocking, root: &Path, file: &Path) -> bool {
+    match (
+        eitri::fs::canonicalize(b, root),
+        eitri::fs::canonicalize(b, file),
+    ) {
         (Ok(r), Ok(f)) => f.starts_with(r),
         _ => false,
     }
@@ -62,7 +65,7 @@ fn file(
         ));
         return None;
     };
-    if meta.file_type().is_symlink() && !inside(dir, &path) {
+    if meta.file_type().is_symlink() && !inside(b, dir, &path) {
         problems.push(p(
             ProblemKind::Tree,
             at,

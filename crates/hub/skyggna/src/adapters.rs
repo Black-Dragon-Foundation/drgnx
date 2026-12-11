@@ -200,7 +200,7 @@ pub fn find(b: &saman::Blocking, adapter: &Adapter, env: &Env) -> Option<Found> 
     }
     if let Some(rel) = &f.tools {
         let p = env.tools.join(rel);
-        return p.is_file().then_some(Found::Program(p));
+        return eitri::fs::is_file(b, &p).then_some(Found::Program(p));
     }
     if let Some(module) = &f.python_module {
         let py = env.tools.join("venv/bin/python3");
@@ -210,7 +210,7 @@ pub fn find(b: &saman::Blocking, adapter: &Adapter, env: &Env) -> Option<Found> 
         let lib = eitri::fs::read_dir(b, env.tools.join("venv/lib")).ok()?;
         let has = lib
             .flatten()
-            .any(|d| d.path().join("site-packages").join(module).is_dir());
+            .any(|d| eitri::fs::is_dir(b, d.path().join("site-packages").join(module)));
         return has.then_some(Found::Python(py));
     }
     None
@@ -292,7 +292,7 @@ pub fn parts(b: &saman::Blocking, adapter: &Adapter, tools: &Path) -> Vec<PartSt
     };
     let one = |v: &Value| -> Option<PartStatus> {
         let part = v.get("into")?.as_str()?.to_owned();
-        let installed = tools.join(&part).is_dir().then(|| {
+        let installed = eitri::fs::is_dir(b, tools.join(&part)).then(|| {
             eitri::fs::read_to_string(b, tools.join(&part).join(super::install::INSTALLED_MARKER))
                 .ok()
                 .and_then(|t| t.lines().next().map(str::to_owned))

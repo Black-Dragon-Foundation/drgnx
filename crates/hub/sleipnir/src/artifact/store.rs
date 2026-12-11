@@ -122,7 +122,7 @@ impl Store {
         Self::check(kind, key)?;
         let dir = self.dir();
         let done = dir.join(Self::name(project, variant, kind, key));
-        if done.exists() {
+        if eitri::fs::present(b, &done) {
             return Ok(Begun::Present(done));
         }
         let part = done.with_file_name(format!(
@@ -132,7 +132,7 @@ impl Store {
                 .unwrap_or_default()
         ));
         eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err("making", &dir, e))?;
-        if part.exists() {
+        if eitri::fs::present(b, &part) {
             eitri::fs::remove_dir_all(b, &part).map_err(|e| io_err("clearing", &part, e))?;
         }
         eitri::fs::create_dir(b, &part).map_err(|e| io_err("making", &part, e))?;
@@ -152,6 +152,7 @@ impl Store {
     /// [`Begun::Present`]: its `begin` found it there.
     pub fn resume(
         &self,
+        b: &saman::Blocking,
         project: &str,
         variant: Variant,
         kind: &str,
@@ -165,8 +166,8 @@ impl Store {
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
         ));
-        if !part.is_dir() {
-            if done.exists() {
+        if !eitri::fs::is_dir(b, &part) {
+            if eitri::fs::present(b, &done) {
                 return Ok(Begun::Present(done));
             }
             return Err(villa::Error::not_found(format!(
@@ -274,7 +275,7 @@ impl PartDir {
         ) {
             Ok(()) => {}
             // a folder that is not empty: the key was committed meanwhile
-            Err(e) if self.done.exists() => {
+            Err(e) if eitri::fs::present(b, &self.done) => {
                 tracing::debug!(error = %e, "the artifact store: the key was committed first");
                 eitri::fs::remove_dir_all(b, &self.part)
                     .map_err(|e| io_err("removing", &self.part, e))?;
@@ -469,11 +470,11 @@ mod tests {
             .unwrap();
             // while it is a part the store answers none, and the part is not at the committed name
             assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
-            assert!(!part.done().exists());
+            assert!(!eitri::fs::present(b, part.done()));
             // a build that never commits leaves nothing
             let gone = part.path().to_path_buf();
             part.abandon(b);
-            assert!(!gone.exists());
+            assert!(!eitri::fs::present(b, &gone));
             assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
             // a part a crash left is replaced by the next begin
             let crashed = store
@@ -550,26 +551,26 @@ mod tests {
             .part()
             .unwrap()
             .release();
-        assert!(at.is_dir(), "a released part stays");
+        assert!(eitri::fs::is_dir(b, &at), "a released part stays");
         eitri::replace_file(b, std::path::Path::new(&at.join("f")), "x".as_bytes()).unwrap();
         // the same store, as another process would open it
         let again = Store::at(t.path());
         let mut reg = Register::open(b, t.path()).unwrap();
         let done = again
-            .resume("p", Variant::Gate, "command", &k)
+            .resume(b, "p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap()
             .commit(b, &mut reg, 3)
             .unwrap();
-        assert!(done.join("f").exists());
+        assert!(eitri::fs::present(b, done.join("f")));
         // once committed, its part is gone: resume answers where the artifact is
         assert!(
-            matches!(again.resume("p", Variant::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
+            matches!(again.resume(b, "p", Variant::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
         );
         assert!(
             again
-                .resume("p", Variant::Gate, "command", &key('8'))
+                .resume(b, "p", Variant::Gate, "command", &key('8'))
                 .is_err()
         );
     }).unwrap();
@@ -654,14 +655,13 @@ mod tests {
                 other => panic!("a committed key answers Present: {other:?}"),
             }
             assert_eq!(eitri::fs::read(b, done.join("bin/tool")).unwrap(), tool);
-            assert!(
-                !done
-                    .with_file_name(format!(
-                        "{}.part",
-                        done.file_name().unwrap().to_string_lossy()
-                    ))
-                    .exists()
-            );
+            assert!(!eitri::fs::present(
+                b,
+                done.with_file_name(format!(
+                    "{}.part",
+                    done.file_name().unwrap().to_string_lossy()
+                ))
+            ));
         })
         .unwrap();
     }

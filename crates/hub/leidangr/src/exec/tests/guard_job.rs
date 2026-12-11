@@ -72,8 +72,8 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
                                 // the wait too: nothing is left behind to wait for a file that will never come.
                                 skuld::wait_until("the job's next output", 60, || {
                                     ((n + 1 < DOTS && len(&log) > at)
-                                        || exit.exists()
-                                        || !log.exists())
+                                        || eitri::fs::present(b, &exit)
+                                        || !eitri::fs::present(b, &log))
                                     .then_some(())
                                 })
                             })
@@ -94,7 +94,7 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
         // every reading's wait ends on the job's output or its end, and the order is what the test forces: a wait that
         // reached its bound would have panicked in the hook (no claim about how long the machine took)
         let row = ended(&r, &id).await;
-        assert!(exec.join(&id).join("exit").exists(), "its exit file");
+        assert!(eitri::fs::present_async(&exec.join(&id).join("exit")).await, "its exit file");
         assert_eq!(row.status, ExecStatus::Done, "{row:?}");
         assert_eq!(row.summary.unwrap().exit, Some(0));
         // its end is the job store's, through the one end
@@ -113,7 +113,7 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
         ));
         assert_eq!(stored.exit, Some(0));
         let dir = exec.join(&id);
-        assert!(!dir.join("stuck.txt").exists());
+        assert!(!eitri::fs::present_async(&dir.join("stuck.txt")).await);
         let log = eitri::fs::read_to_string_async(dir.join("log"))
             .await
             .unwrap();
@@ -301,7 +301,7 @@ fn paced_guard(b2: &saman::Blocking, root: &Path, more_output: bool) -> Runner {
                                 |p: &Path| eitri::fs::metadata(b, p).map(|m| m.len()).unwrap_or(0);
                             let at = len(&log);
                             skuld::wait_until("the job's next output", 60, || {
-                                (len(&log) > at || exit.exists()).then_some(())
+                                (len(&log) > at || eitri::fs::present(b, &exit)).then_some(())
                             })
                         })
                         .await,

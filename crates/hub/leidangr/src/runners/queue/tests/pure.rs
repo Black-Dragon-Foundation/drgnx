@@ -1386,7 +1386,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
         q.ended_on_owner("x1", Exited::new(Verdict::Timeout, 3.0), 104);
         q.release_on_owner("x1");
         q.take_check_ends();
-        let s = q.check_state_on_owner("c1").expect("the check");
+        let s = q.check_state_on_owner(b, "c1").expect("the check");
         let stage = &s.stages[0];
         assert!(stage.log.is_some(), "{stage:?}");
         assert!(stage.state.contains("timeout"), "{stage:?}");

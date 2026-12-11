@@ -242,6 +242,7 @@ fn has_no_task_or_job() {
                 .exec
                 .list(Some(&f.id), false)
                 .await
+                .unwrap()
                 .is_empty()
         );
         let key = format!("session:{}", f.id);
@@ -367,7 +368,7 @@ fn drop_frees_the_tree_and_keeps_compare() {
         )
         .await
         .unwrap();
-        assert!(!Path::new(&t.f.path).exists());
+        assert!(!eitri::fs::present_async(&Path::new(&t.f.path)).await);
         let life = crate::agents::session::store::read(&t.fx.runtime, &t.f.id)
             .await
             .unwrap()

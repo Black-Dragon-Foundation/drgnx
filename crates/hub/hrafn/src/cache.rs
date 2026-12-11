@@ -247,7 +247,7 @@ impl VectorCache {
         _record_json: &str,
     ) -> Result<VectorCache, StoreError> {
         let path = Self::file_of(dir, fp_hex);
-        if !path.exists() {
+        if !eitri::fs::present(b, &path) {
             return Err(StoreError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{}: no vector cache", path.display()),
@@ -285,7 +285,7 @@ impl VectorCache {
             .create(dir)?;
         let path = Self::file_of(dir, fp_hex);
         let lock = writer_lock(b, &path)?;
-        if path.exists() {
+        if eitri::fs::present(b, &path) {
             check_fingerprint(&path, fp_hex)?;
         }
         let spec = || StoreSpec {
@@ -598,8 +598,15 @@ impl VectorCache {
                     .query_map(params![now, idle], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<Result<_, _>>()?;
                 let mut n = 0u32;
-                for (id, root) in due {
-                    if !Path::new(&root).is_dir() {
+                // the writer's thread is no runtime's: it takes its own token
+                let gone: Vec<bool> = saman::entry(|b| {
+                    due.iter()
+                        .map(|(_, root)| !eitri::fs::is_dir(b, Path::new(root)))
+                        .collect()
+                })
+                .expect("the store's writer thread takes a token");
+                for ((id, _), gone) in due.into_iter().zip(gone) {
+                    if gone {
                         c.execute("update holder set live = 0 where id = ?1", [id])?;
                         n += 1;
                     }

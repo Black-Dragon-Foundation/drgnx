@@ -64,7 +64,7 @@ fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
-        PathBuf::from(&share).join("sleipnir").exists(),
+        eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
         "fleet.sh test puts sleipnir in the share"
     );
     let home = sh(b, runner, "echo $HOME");
@@ -682,7 +682,7 @@ mod sync_rows {
                 .await
                 .unwrap_or_default();
             assert!(patch.contains("+from the runner"), "{patch:?}");
-            assert!(job_dir.join("returned.outputs").exists());
+            assert!(eitri::fs::present_async(&job_dir.join("returned.outputs")).await);
             let back = back.expect("what came back");
             let lines = returned::take_back(b, &job_dir,&back, false, &|_, _| Ok(()));
             assert_eq!(

@@ -244,7 +244,10 @@ async fn a_real_kernel_lives(
         exit.signal != Some(libc::SIGKILL) && exit.code.is_none_or(|c| c == 0),
         "an orderly shutdown ends the kernel by itself: {exit:?}"
     );
-    assert!(!file.exists(), "the connection file goes with the kernel");
+    assert!(
+        !eitri::fs::present_async(&file).await,
+        "the connection file goes with the kernel"
+    );
     // SAFETY: signal 0 only tests for existence
     assert!(
         unsafe { libc::kill(-pid, 0) } != 0,

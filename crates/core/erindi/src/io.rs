@@ -72,6 +72,8 @@ impl Io {
 
     /// Runs until the link is closed.
     pub(crate) async fn run(mut self) {
+        // the watch on the socket's nearest folder is set before the first dial
+        self.appears.rearm().await;
         loop {
             match self.machine.state().clone() {
                 State::Connecting { .. } => self.dial().await,
@@ -286,7 +288,7 @@ impl Io {
                 },
                 () = stund::sleep(wake.saturating_duration_since(now)) => self.expire(),
                 () = self.appears.changed() => {
-                    if self.socket_came() {
+                    if self.socket_came().await {
                         self.machine.retry();
                         self.publish();
                         return;
@@ -304,7 +306,7 @@ impl Io {
                 None => self.stop(CloseReason::AppExit),
             },
             () = self.appears.changed() => {
-                if self.socket_came() {
+                if self.socket_came().await {
                     self.machine.restart();
                     self.publish();
                 }
@@ -314,9 +316,9 @@ impl Io {
 
     /// The folder changed: the watch moves to the nearest folder that exists, then the socket is looked for (an event
     /// of the folder's making may have come before the watch reached into it).
-    fn socket_came(&mut self) -> bool {
-        self.appears.rearm();
-        self.appears.here()
+    async fn socket_came(&mut self) -> bool {
+        self.appears.rearm().await;
+        self.appears.here().await
     }
 
     /// The subscription on the next send: every cursor as it stands, before any call that was queued.

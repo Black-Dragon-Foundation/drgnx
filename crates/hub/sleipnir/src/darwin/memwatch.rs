@@ -384,7 +384,8 @@ mod tests {
                 } else {
                     &[]
                 };
-                let mut spec = crate::linux::run::spec(std::path::Path::new("sleep"), &["30"], env);
+                let mut spec =
+                    crate::linux::run::spec(b, std::path::Path::new("sleep"), &["30"], env);
                 spec.new_session = own_session;
                 pool.block_on(draugr::spawn(spec)).unwrap()
             };

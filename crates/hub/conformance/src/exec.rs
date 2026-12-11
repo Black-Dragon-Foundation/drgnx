@@ -2273,7 +2273,7 @@ impl Runner<'_> {
         }
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
         // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
-        let written = if path.exists() {
+        let written = if eitri::fs::present(b, &path) {
             eitri::fs::write_in_place(b, &path, text)
         } else {
             eitri::fs::write(b, &path, text)

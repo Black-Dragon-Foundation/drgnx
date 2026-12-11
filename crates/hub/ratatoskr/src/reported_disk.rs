@@ -106,7 +106,7 @@ fn with_journals(b: &saman::Blocking, file: &Path) -> u64 {
         let mut name = file.as_os_str().to_owned();
         name.push(suffix);
         let path = PathBuf::from(name);
-        if path.exists() {
+        if eitri::fs::present(b, &path) {
             total += eitri::tree_blocks(b, &path, &|| false).map_or(0, |s| s.bytes);
         }
     }
@@ -205,7 +205,10 @@ mod tests {
             let policy = reg.hub_policy(full.total, None);
             let done = reg.run_sources(b, full, &policy, &BTreeSet::new(), 2_000_000_000);
             assert!(done.is_empty(), "{done:?}");
-            assert!(repo.exists() && vectors.join("0123456789abcdef.db").exists());
+            assert!(
+                eitri::fs::present(b, &repo)
+                    && eitri::fs::present(b, vectors.join("0123456789abcdef.db"))
+            );
         })
         .unwrap();
     }

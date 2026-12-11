@@ -954,7 +954,7 @@ impl Host {
         Some((path, range))
     }
 
-    fn resolve(&self, mut c: TcpStream) {
+    fn resolve(&self, b: &saman::Blocking, mut c: TcpStream) {
         let Some((path, _)) = self.request(&mut c, "resolve") else {
             return;
         };
@@ -966,7 +966,7 @@ impl Host {
             Some(url) => url.clone(),
             None => format!("http://127.0.0.1:{}/{file}?sig=1", self.cdn_port),
         };
-        let found = self.location.is_some() || self.dir.join(file).is_file();
+        let found = self.location.is_some() || eitri::fs::is_file(b, self.dir.join(file));
         let head = if found {
             format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\n")
         } else {
@@ -1233,7 +1233,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     // (at most a minute: a mock its test left behind ends by itself)
     if let Some(f) = value(&["--start-hold"]) {
         let begun = stund::Instant::now();
-        while !std::path::Path::new(&f).exists() {
+        while !eitri::fs::present(b, std::path::Path::new(&f)) {
             if begun.elapsed() > Duration::from_secs(60) {
                 die("--start-hold: FILE never came");
             }
@@ -1259,7 +1259,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
                 log: &log,
                 order: &order,
             };
-            llama_serve(sock, &l);
+            llama_serve(b, sock, &l);
         })
         .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
     }
@@ -1280,7 +1280,7 @@ struct Order {
 impl Order {
     /// Waits for this request's turn (with `--serial`), then, for a held one, for its file; the turn ends with the
     /// returned ticket ([`Order::done`]).
-    fn wait(&self, inputs: &[String]) -> Option<u64> {
+    fn wait(&self, b: &saman::Blocking, inputs: &[String]) -> Option<u64> {
         let ticket = self.serial.then(|| {
             let mut t = saman::lock(&self.tickets);
             let mine = t.0;
@@ -1295,7 +1295,7 @@ impl Order {
             && inputs.iter().all(|t| t.starts_with("slow"))
         {
             let n = self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            while !dir.join(format!("go-{n}")).exists() {
+            while !eitri::fs::present(b, dir.join(format!("go-{n}"))) {
                 stund::sleep_blocking(Duration::from_millis(10));
             }
         }
@@ -1325,7 +1325,7 @@ struct Llama<'a> {
 }
 
 /// One request on SOCK to the llama-server stand-in L.
-fn llama_serve(mut sock: TcpStream, l: &Llama<'_>) {
+fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
     let Llama {
         b: b2,
         dims,
@@ -1394,10 +1394,10 @@ fn llama_serve(mut sock: TcpStream, l: &Llama<'_>) {
                 _ => vec![],
             };
             log_line(log, &json!({"arrive": inputs}));
-            let ticket = order.wait(&inputs);
+            let ticket = order.wait(b3, &inputs);
             log_line(log, &json!({"embed": inputs}));
             if let Some(f) = crash_once
-                && !std::path::Path::new(f).exists()
+                && !eitri::fs::present(b3, std::path::Path::new(f))
             {
                 annall::done(eitri::fs::write(b2, f, b"crashed"), "the crash marker");
                 std::process::exit(1);
@@ -1464,7 +1464,7 @@ fn hf(b2: &saman::Blocking, args: &[String]) {
     });
     for sock in front.incoming().flatten() {
         let host = host.clone();
-        go(move |_| host.resolve(sock));
+        go(move |b| host.resolve(b, sock));
     }
 }
 

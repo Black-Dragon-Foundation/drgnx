@@ -106,7 +106,7 @@ fn the_stderr_sink_writes_json_lines_to_stderr_and_makes_no_file() {
             "{line}"
         );
         assert!(
-            !stig::state().join("log").join(annall::LOG_FILE).exists(),
+            !eitri::fs::present(b, stig::state().join("log").join(annall::LOG_FILE)),
             "the stderr sink makes no log file"
         );
     })

@@ -10,7 +10,8 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// is under the real path of the system's: `list` refuses a root with a link in its path, as the hub never gives it one
 /// (it canonicalizes the root first), and macOS's temp dir is under /var, a link to /private/var.
 fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir =
+        tempfile::tempdir_in(eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap()).unwrap();
     git(b, dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);
@@ -498,7 +499,8 @@ fn coverage_flags_nonempty_file_without_chunks() {
 #[test]
 fn a_git_call_that_fails_is_an_error_naming_it() {
     saman::entry(|b| {
-        let d = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let d = tempfile::tempdir_in(eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap())
+            .unwrap();
         let e = hrafn::files::ignored_dirs(b, &d.path().join("not-a-repository")).unwrap_err();
         assert!(e.to_string().contains("git ls-files"), "{e}");
     })

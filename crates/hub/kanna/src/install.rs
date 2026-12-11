@@ -798,7 +798,7 @@ mod tests {
                         .unwrap(),
                     b"data"
                 );
-                assert!(!done.dir.join("download.zip").exists());
+                assert!(!eitri::fs::present_async(&done.dir.join("download.zip")).await);
                 assert_eq!(leftovers(b, tmp.path()), [V]);
                 let marker: InstalledFile = serde_json::from_str(
                     &eitri::fs::read_to_string_async(done.dir.join("installed.json"))
@@ -909,7 +909,10 @@ mod tests {
                         assert!(matches!(err, InstallError::Unsafe(_)), "{what}: {err}");
                     }
                     assert_eq!(leftovers(b, tmp.path()), Vec::<String>::new(), "{what}");
-                    assert!(!target.exists(), "{what}: wrote outside");
+                    assert!(
+                        !eitri::fs::present_async(&target).await,
+                        "{what}: wrote outside"
+                    );
                 }
             })
         })
@@ -997,7 +1000,7 @@ mod tests {
                     eitri::fs::read_async(&done.binary).await.unwrap(),
                     b"#!/bin/sh\necho hi\n"
                 );
-                assert!(!done.dir.join("junk").exists());
+                assert!(!eitri::fs::present_async(&done.dir.join("junk")).await);
                 assert_eq!(leftovers(b, tmp.path()), [V]);
                 assert_eq!(installed_on_fs(&data).await, 1);
                 // and a version folder with no marker (a crash between the steps) is replaced too
@@ -1008,7 +1011,7 @@ mod tests {
                     .await
                     .unwrap();
                 let done = run(tmp.path(), &pins, &base, None).await.unwrap();
-                assert!(!done.already && !done.dir.join("junk").exists());
+                assert!(!done.already && !eitri::fs::present_async(&done.dir.join("junk")).await);
             })
         })
         .unwrap();

@@ -259,6 +259,23 @@ pub struct HubStatus {
     /// is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pressure: Vec<StorePressure>,
+    /// The parts that are down or reduced and still answer (`runners/local`, `search/embed`); empty when every part
+    /// works as it should. Read from each part's own state when asked, never kept here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub degraded: Vec<Degraded>,
+}
+
+/// A part of the hub that is down or reduced and still answers: its state, never a silent fallback. A part with no row
+/// here works as it should.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Degraded {
+    /// The part: `runners/local` (this machine's job admission), `search/embed` (the built-in embedder).
+    pub part: String,
+    /// `probe-down` or `probe-missing` (jobs admitted by count), `cpu-fallback` (the embedder lost its GPU).
+    pub kind: String,
+    /// The reason in words.
+    pub why: String,
 }
 
 /// One store thread's pressure (`urdr::pressure`): the state its thread judged from its own commits, and when.

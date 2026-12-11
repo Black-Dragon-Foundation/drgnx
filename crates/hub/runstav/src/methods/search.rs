@@ -247,6 +247,15 @@ pub struct Lag {
     pub built_from: String,
 }
 
+/// One notice of an answer: a typed kind and the reason in words.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueryNotice {
+    /// `no-model`, `embed-down`, `rerank` or `cpu-fallback`.
+    pub kind: String,
+    pub detail: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryAnswer {
@@ -258,9 +267,10 @@ pub struct QueryAnswer {
     /// That model as the user reads it (`granite-embedding-small-english-r2`); what a client prints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Why there are no vectors, or what else the reader should know.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
+    /// What the reader must know: a part that did not answer (no model, an embedder down, the reranker, the CPU path).
+    /// Empty: every part that should answer did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<QueryNotice>,
     /// The line that ends a text answer, about the vectors, e.g. "vectors: pending: 12 chunks in 3 files (…); their text is still found by exact, keyword and symbol search".
     pub lag_line: String,
     pub view: QueryView,

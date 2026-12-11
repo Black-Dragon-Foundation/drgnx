@@ -428,7 +428,7 @@ fn the_spec_makes_the_session_dir_it_binds() {
         assert_eq!(spec.run.map(|r| r.source), Some(dir.clone()));
         let mode = eitri::fs::metadata(b, &dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700, "{mode:o}");
-        assert!(spec.sockets.iter().all(|s| !s.exists()));
+        assert!(spec.sockets.iter().all(|s| !eitri::fs::present(b, s)));
     })
     .unwrap();
 }
@@ -537,7 +537,10 @@ fn a_chat_in_a_project_reads_it_and_writes_only_its_scratch() {
         assert!(spec.env.iter().any(|(k, _)| k == "HTTPS_PROXY"));
         for rel in PROTECTED_RO {
             if !rel.starts_with(".git") {
-                assert!(!project.join(rel).exists(), "{rel} was made in the project");
+                assert!(
+                    !eitri::fs::present(b, project.join(rel)),
+                    "{rel} was made in the project"
+                );
             }
         }
         // a plain checkout's git folder is inside the project: nothing more is bound but the login dir
@@ -625,7 +628,7 @@ fn a_project_chat_keeps_its_claude_project_folder_apart_from_yours() {
             "{:?}",
             full.binds
         );
-        assert!(own.is_dir());
+        assert!(eitri::fs::is_dir(b, &own));
         let reduced = fx.spec(b, &plan, &shape);
         for spec in [&full, &reduced] {
             assert!(
@@ -661,9 +664,14 @@ fn the_real_protected_list_is_pinned_in_the_worktree() {
                 "{rel}: {:?}",
                 spec.binds
             );
-            assert!(want.exists(), "{rel} is made so it can be pinned");
+            assert!(
+                eitri::fs::present(b2, &want),
+                "{rel} is made so it can be pinned"
+            );
         }
-        assert!(fx.p("wt/.envrc").is_file() && fx.p("wt/.claude").is_dir());
+        assert!(
+            eitri::fs::is_file(b2, fx.p("wt/.envrc")) && eitri::fs::is_dir(b2, fx.p("wt/.claude"))
+        );
     })
     .unwrap();
 }
@@ -847,11 +855,20 @@ fn a_snapshot_workers_git_folder_is_its_own_and_the_source_repo_is_not_given() {
                 .all(|p| !p.starts_with(fx.p("repo")))
         );
         // the stubs the hub made for the lock's files go with the session, unless the agent filled them
-        assert!(wt.join(".envrc").is_file() && wt.join("mise.toml").is_file());
+        assert!(
+            eitri::fs::is_file(b2, wt.join(".envrc"))
+                && eitri::fs::is_file(b2, wt.join("mise.toml"))
+        );
         eitri::fs::write(b2, wt.join("mise.toml"), "[tools]\n").unwrap();
         crate::remove_stubs(b2, &scratch_path(&env, "S1"), &wt);
-        assert!(!wt.join(".envrc").exists(), "an empty stub is removed");
-        assert!(wt.join("mise.toml").exists(), "a file with content stays");
+        assert!(
+            !eitri::fs::present(b2, wt.join(".envrc")),
+            "an empty stub is removed"
+        );
+        assert!(
+            eitri::fs::present(b2, wt.join("mise.toml")),
+            "a file with content stays"
+        );
     })
     .unwrap();
 }
@@ -1062,7 +1079,7 @@ fn a_program_the_sandbox_does_not_show_is_refused_by_its_path() {
 fn system_sh(b: &saman::Blocking) -> PathBuf {
     ["/usr/bin", "/bin"]
         .iter()
-        .find(|d| Path::new(d).join("sh").exists())
+        .find(|d| eitri::fs::present(b, Path::new(d).join("sh")))
         .and_then(|d| sandbox::true_name(b, Path::new(d)))
         .unwrap()
         .join("sh")
