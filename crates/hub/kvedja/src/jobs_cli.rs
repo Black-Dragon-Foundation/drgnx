@@ -33,12 +33,14 @@ use runstav::paths::Env;
 use serde_json::{Value, json};
 
 use crate::cli::ENSURE_TIMEOUT;
-use crate::client::Client;
+use crate::client::{Client, Patient, Wait, watchdog_holds};
 use leidangr::runners::check;
 use leidangr::runners::green::{self, Green};
 
-/// How long one call to the hub may take.
-const CALL: Duration = Duration::from_secs(30);
+/// How long a call waits before it asks the hub's watchdog whether the hub is held alive: a slice, never a budget. A
+/// busy hub (an artifact made, a check frozen) answers late, and a late answer is still the answer; a hub that is gone
+/// ends the call as unavailable.
+const SLICE: Duration = Duration::from_secs(5);
 /// How often a waiting check asks where its stages stand.
 const POLL: Duration = Duration::from_secs(2);
 
@@ -1141,6 +1143,21 @@ fn project_line(p: &Value) -> String {
     )
 }
 
+/// A followed check that ended without its result: the hub went away (or answered an error). The check is in the hub's
+/// store, so what to run next is said: the same command, without `--fresh`, joins the stages that still run. The exit is
+/// 75 (no result), never a verdict on the check.
+fn fail_following(check: &str, e: villa::Error) -> i32 {
+    if e.kind() == villa::Kind::Unavailable {
+        annall::err_line(&format!(
+            "ratatoskr jobs: the check {check} has no result here: {e}. Its jobs are in the hub's store: run `ratatoskr \
+             jobs checks` to see where it stands, and the same `ratatoskr jobs check` command again, without --fresh, to \
+             wait for it"
+        ));
+        return 75;
+    }
+    fail("the check", e)
+}
+
 fn say(line: &str) {
     annall::out_line(line);
 }
@@ -1158,25 +1175,34 @@ fn fail(what: &str, e: impl std::fmt::Display) -> i32 {
     1
 }
 
-fn call(client: &mut Client, method: &str, params: Value) -> villa::Result<Value> {
-    client.call(method, params, CALL)
+/// The hub as a followed check needs it: the patient connection, or a test's fake.
+trait CheckHub {
+    /// METHOD with PARAMS, waited for as long as the hub is held alive.
+    fn call(&mut self, method: &str, params: Value) -> villa::Result<Value>;
+    /// The next change of the job store (or its resync), or POLL passing without one.
+    fn changed(&mut self) -> villa::Result<()>;
+}
+
+impl CheckHub for Patient<'_> {
+    fn call(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        Patient::call(self, method, params)
+    }
+
+    /// The wait is the hub's event, and POLL only bounds it for what time alone changes (a wait that has gone on for ten
+    /// minutes).
+    fn changed(&mut self) -> villa::Result<()> {
+        self.event(POLL).map(drop)
+    }
 }
 
 /// This connection follows the job store on the hub's change bus: from now on every commit to a job is an event on it
-/// ([`wait_change`]). The first delivery is a resync to where the store is.
-fn follow_jobs(client: &mut Client) -> villa::Result<()> {
-    call(
-        client,
+/// ([`CheckHub::changed`]). The first delivery is a resync to where the store is.
+fn follow_jobs(hub: &mut dyn CheckHub) -> villa::Result<()> {
+    hub.call(
         "bus/subscribe",
         json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
     )
     .map(drop)
-}
-
-/// Wait for the next change of the job store (or its resync), or until POLL has passed: the wait is the hub's event, and
-/// POLL only bounds it for what time alone changes (a wait that has gone on for ten minutes).
-fn wait_change(client: &mut Client) -> villa::Result<()> {
-    client.event(POLL).map(drop)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(v: Value) -> villa::Result<T> {
@@ -1186,7 +1212,7 @@ fn decode<T: serde::de::DeserializeOwned>(v: Value) -> villa::Result<T> {
 /// A check followed to its end: its stages' state printed as it changes, then `summary.txt` and the logs in OUT.
 fn follow_check(
     b: &saman::Blocking,
-    client: &mut Client,
+    hub: &mut dyn CheckHub,
     started: &CheckStarted,
     tag: &str,
     out: &Path,
@@ -1199,13 +1225,9 @@ fn follow_check(
     let mut heard: Vec<(String, u64)> = vec![];
     // the stages whose logs are in OUT already
     let mut logs_written: Vec<String> = vec![];
-    follow_jobs(client)?;
+    follow_jobs(hub)?;
     let state: CheckState = loop {
-        let s: CheckState = decode(call(
-            client,
-            "jobs/check-state",
-            json!({"check": started.check}),
-        )?)?;
+        let s: CheckState = decode(hub.call("jobs/check-state", json!({"check": started.check}))?)?;
         let now = eykt::clock::wall_secs() as u64;
         for st in &s.stages {
             if st.state.starts_with("queued") {
@@ -1272,7 +1294,7 @@ fn follow_check(
         if s.done {
             break s;
         }
-        wait_change(client)?;
+        hub.changed()?;
     };
     eitri::fs::create_dir_all(b, out)?;
     for st in &state.stages {
@@ -1289,7 +1311,7 @@ fn follow_check(
     Ok(code)
 }
 
-fn retire(b: &saman::Blocking, names: &[String], cwd: &Path, client: &mut Client) -> i32 {
+fn retire(b: &saman::Blocking, names: &[String], cwd: &Path, hub: &mut Patient<'_>) -> i32 {
     let mut gone = vec![];
     let mut code = 0;
     for n in names {
@@ -1303,7 +1325,7 @@ fn retire(b: &saman::Blocking, names: &[String], cwd: &Path, client: &mut Client
         }
     }
     if !gone.is_empty() {
-        match call(client, "jobs/retire", json!({"paths": gone})) {
+        match hub.call("jobs/retire", json!({"paths": gone})) {
             Ok(v) => say(&format!(
                 "released {} item(s) the hub held for them",
                 v.get("released").and_then(Value::as_u64).unwrap_or(0)
@@ -1343,12 +1365,23 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     if hub != 0 {
         return hub;
     }
-    let mut client = match Client::user(b, env, Duration::from_secs(5)) {
-        Ok(c) => c,
+    // every wait on the hub is for as long as its watchdog holds it alive (the control socket's `health`), never a deadline
+    let socket = runstav::paths::socket_path(b, env);
+    let ctl = crate::control::client::ctl_of(&socket);
+    let mut alive = || watchdog_holds(b, &ctl, SLICE);
+    let connected = {
+        let mut wait = Wait::While {
+            slice: SLICE,
+            alive: &mut alive,
+        };
+        Client::user_waiting(b, &socket, Duration::from_secs(5), &mut wait)
+    };
+    let mut hub = match connected {
+        Ok(c) => Patient::new(c, SLICE, &mut alive),
         Err(e) => return fail("the hub", e),
     };
     if let Sub::Retire { names } = &cmd.sub {
-        return retire(b, names, &cwd, &mut client);
+        return retire(b, names, &cwd, &mut hub);
     }
     let Some((method, params)) = cmd.request(b, &cwd) else {
         return 2;
@@ -1357,24 +1390,27 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     if let Sub::Status { once: false } = &cmd.sub
         && !cmd.json
     {
-        if let Err(e) = follow_jobs(&mut client) {
+        if let Err(e) = follow_jobs(&mut hub) {
             return fail("the hub", e);
         }
         // a change of a job's test progress wakes the frame too (every running job)
-        if let Err(e) = call(&mut client, "jobs/tests/subscribe", json!({"ids": []})) {
+        if let Err(e) = hub.call("jobs/tests/subscribe", json!({"ids": []})) {
             return fail("the hub", e);
         }
         loop {
-            match call(&mut client, method, params.clone()).and_then(decode::<JobsStatus>) {
+            match hub
+                .call(method, params.clone())
+                .and_then(decode::<JobsStatus>)
+            {
                 Ok(s) => annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status(&s))),
                 Err(e) => return fail("the hub", e),
             }
-            if let Err(e) = wait_change(&mut client) {
+            if let Err(e) = hub.changed() {
                 return fail("the hub", e);
             }
         }
     }
-    let answer = match call(&mut client, method, params) {
+    let answer = match hub.call(method, params) {
         Ok(a) => a,
         // `green` exits 2 when it could not ask (no hub, no answer): never read as green or as missing
         Err(e) => {
@@ -1407,9 +1443,9 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                 .clone()
                 .map(|o| cwd.join(o))
                 .unwrap_or_else(|| cwd.join(".claude/tmp/check").join(&tag));
-            match follow_check(b, &mut client, &started, &tag, &out) {
+            match follow_check(b, &mut hub, &started, &tag, &out) {
                 Ok(code) => code,
-                Err(e) => fail("the check", e),
+                Err(e) => fail_following(&started.check, e),
             }
         }
         _ if cmd.json => {
@@ -1434,7 +1470,8 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             Ok(w) => {
                 annall::out_text(&render_why(&w));
                 // a running job's tests, when its stage names a reader of them
-                if let Ok(a) = call(&mut client, "jobs/tests", json!({"id": id}))
+                if let Ok(a) = hub
+                    .call("jobs/tests", json!({"id": id}))
                     .and_then(decode::<runstav::methods::runners::TestsAnswer>)
                     && let Some(p) = a.progress
                 {
@@ -1579,7 +1616,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
-        Sub::Log { id, follow } => log_flow(&mut client, id, *follow, &answer),
+        Sub::Log { id, follow } => log_flow(&mut hub, id, *follow, &answer),
         Sub::Stop { id } => {
             say(&format!("stopped {id}"));
             0
@@ -1596,7 +1633,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
 }
 
 /// `jobs log J`: the end of the log; with `-f` its lines as they come, until the job ends.
-fn log_flow(client: &mut Client, id: &str, follow: bool, tail: &Value) -> i32 {
+fn log_flow(hub: &mut Patient<'_>, id: &str, follow: bool, tail: &Value) -> i32 {
     let print = |v: &Value| {
         for l in v
             .get("lines")
@@ -1614,7 +1651,7 @@ fn log_flow(client: &mut Client, id: &str, follow: bool, tail: &Value) -> i32 {
         return 0;
     }
     // the hub pushes the log (`exec/log/subscribe`): no polling, each byte printed once
-    match crate::jobs_log::follow(&mut crate::jobs_log::Wire::new(client), id, &mut |s| {
+    match crate::jobs_log::follow(&mut crate::jobs_log::Wire::new(hub), id, &mut |s| {
         annall::out_text(s)
     }) {
         Ok(code) => code,
@@ -2170,6 +2207,94 @@ mod tests {
             (text.as_str(), code),
             ("build rc=no-result\nnextest rc=100\n", 75)
         );
+    }
+
+    /// A hub that answers `jobs/check-state` with each of STATES in turn (the last one for good) and says a change
+    /// after each; after GONE_AFTER calls every call ends as unavailable (the hub went away).
+    struct FakeHub {
+        states: std::collections::VecDeque<CheckState>,
+        gone_after: usize,
+        calls: usize,
+    }
+
+    impl CheckHub for FakeHub {
+        fn call(&mut self, method: &str, _: Value) -> villa::Result<Value> {
+            self.calls += 1;
+            if self.calls > self.gone_after {
+                return Err(villa::Error::unavailable("the hub closed the connection"));
+            }
+            if method != "jobs/check-state" {
+                return Ok(json!({}));
+            }
+            let s = if self.states.len() > 1 {
+                self.states.pop_front().unwrap()
+            } else {
+                self.states[0].clone()
+            };
+            Ok(serde_json::to_value(s).unwrap())
+        }
+
+        fn changed(&mut self) -> villa::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn started() -> CheckStarted {
+        CheckStarted {
+            check: "c1".into(),
+            project: "p".into(),
+            stages: vec![],
+        }
+    }
+
+    /// [D] a check that takes many polls to end (longer than any deadline the old client had) ends with its own result:
+    /// the exit is 0 when every stage passed and not 0 when one failed, however long it ran
+    #[test]
+    fn a_followed_check_ends_with_its_own_result_after_many_polls() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            for (last, code) in [
+                (state(&[("fmt", "pass", Some("0"))]), 0),
+                (
+                    state(&[("fmt", "pass", Some("0")), ("nextest", "fail", Some("100"))]),
+                    1,
+                ),
+            ] {
+                let mut running = state(&[("fmt", "queued: waits for artifact", None)]);
+                running.done = false;
+                let mut states: std::collections::VecDeque<CheckState> =
+                    std::iter::repeat_n(running, 50).collect();
+                states.push_back(last);
+                let mut hub = FakeHub {
+                    states,
+                    gone_after: usize::MAX,
+                    calls: 0,
+                };
+                let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
+                assert_eq!(got.unwrap(), code);
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] a hub that goes away while the check runs ends the follow as unavailable (never as a result), and the exit is
+    /// 75 with the command that follows
+    #[test]
+    fn a_followed_check_ends_as_unavailable_when_the_hub_goes_away() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut running = state(&[("fmt", "running on desktop", None)]);
+            running.done = false;
+            let mut hub = FakeHub {
+                states: [running].into(),
+                gone_after: 4,
+                calls: 0,
+            };
+            let e = follow_check(b, &mut hub, &started(), "t", &d.path().join("out")).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+            assert_eq!(fail_following("c1", e), 75);
+        })
+        .unwrap();
     }
 
     /// [D] pure

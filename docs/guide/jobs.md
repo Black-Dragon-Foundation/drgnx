@@ -37,6 +37,12 @@ snapshot, whatever you edit meanwhile.
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
+- `--wait` ends only with the check's own result. It never gives up on a clock: a hub that is busy (it makes an
+  artifact, it freezes a tree) answers late, and the command waits for as long as the hub's watchdog holds the hub
+  alive. If the hub goes away, the command ends with exit 75 (no result) and says so; the check is in the hub's store.
+  `ratatoskr jobs checks` shows where it stands. Run the same `jobs check` command again, without `--fresh`, to wait for
+  it: the stages that still run are joined, so no second run starts. (The same wait holds for `jobs log -f` and
+  `jobs green`.) Press Ctrl-C to stop waiting; the check goes on in the hub.
 - A stage that uses an artifact runs where it is cheapest to run with its artifact present: where the artifact is,
   or where a copy or a build of it is faster than waiting (see [Runners](runners.md), "Artifacts go where the job
   runs"). While its artifact is made present, its row says `inputs: …`. If the machine that held it is gone, the stage

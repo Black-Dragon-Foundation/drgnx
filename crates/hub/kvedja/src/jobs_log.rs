@@ -32,21 +32,19 @@ pub trait LogSource {
     }
 }
 
-/// How long one call to the hub may take.
-const CALL: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long the client waits for an event before it asks the hub whether the job ended (an end the hub could not
 /// deliver is not sent again).
 const SILENT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The hub's side of a followed log as a user connection gives it: events that come while a call waits are kept, so
 /// none is lost.
-pub struct Wire<'a> {
-    client: &'a mut crate::client::Client,
+pub struct Wire<'a, 'b> {
+    client: &'a mut crate::client::Patient<'b>,
     held: std::collections::VecDeque<LogEvent>,
 }
 
-impl<'a> Wire<'a> {
-    pub fn new(client: &'a mut crate::client::Client) -> Wire<'a> {
+impl<'a, 'b> Wire<'a, 'b> {
+    pub fn new(client: &'a mut crate::client::Patient<'b>) -> Wire<'a, 'b> {
         Wire {
             client,
             held: Default::default(),
@@ -60,12 +58,11 @@ impl<'a> Wire<'a> {
         params: serde_json::Value,
     ) -> villa::Result<serde_json::Value> {
         let held = &mut self.held;
-        self.client
-            .call_keeping(method, params, CALL, &mut |name, data| {
-                if let Some(e) = event_of(&name, data) {
-                    held.push_back(e);
-                }
-            })
+        self.client.call_keeping(method, params, &mut |name, data| {
+            if let Some(e) = event_of(&name, data) {
+                held.push_back(e);
+            }
+        })
     }
 }
 
@@ -83,7 +80,7 @@ fn decode<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> villa::Result
     serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("the hub's answer: {e}")))
 }
 
-impl LogSource for Wire<'_> {
+impl LogSource for Wire<'_, '_> {
     fn subscribe(&mut self, id: &str, at: u64) -> villa::Result<LogSubscribed> {
         // the connection hears the hub's events only once it asked for them
         self.call("subscribe", serde_json::json!({}))?;

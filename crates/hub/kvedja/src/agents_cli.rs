@@ -422,17 +422,6 @@ impl Calls for Patient<'_> {
     }
 }
 
-/// Whether the hub's watchdog holds the hub alive, read from the control socket CTL's `health` (a thread of its own
-/// answers it while the hub's runtime is blocked): the beats are not stalled. A socket that cannot be reached is a hub
-/// that is gone; one that does not answer in time is a hub the watchdog has not judged, and is held (the wait of the
-/// agent CLI's hook is what bounds that).
-fn watchdog_holds(b: &saman::Blocking, ctl: &Path) -> bool {
-    match crate::control::client::ask(b, ctl, "health", HOOK_SLICE) {
-        Ok(v) => v["ok"].as_bool().unwrap_or(true),
-        Err(e) => e.kind() == villa::Kind::Timeout,
-    }
-}
-
 /// The setting KEY as the hub holds it for PROJECT.
 fn setting<T: DeserializeOwned>(c: &mut dyn Calls, key: &str, project: &Path) -> villa::Result<T> {
     let v = c.call(
@@ -486,7 +475,7 @@ fn handle(
 ) -> villa::Result<Done> {
     let socket = runstav::paths::socket_path(b, env);
     let ctl = crate::control::client::ctl_of(&socket);
-    let mut alive = || watchdog_holds(b, &ctl);
+    let mut alive = || crate::client::watchdog_holds(b, &ctl, HOOK_SLICE);
     let client = {
         let mut wait = Wait::While {
             slice: HOOK_SLICE,
